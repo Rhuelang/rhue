@@ -18,6 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Number, boolean and vector properties on userdata and handle classes get read and written without a native call. Anything else, wrong types and busy objects included, takes the old path and errors the same way.
 - Fix: Passing a host object to a registered function costs one allocation less, and keeping objects pinned for the host doesn't use SipHash anymore.
 - Fix: Setting a property on a host object stopped pinning the object just to skip past it.
+- Fix: Making a closure is cheaper when it captures locals nothing ever writes. They get copied in when the closure's made, so there's no open upvalue to track and close later.
+- Fix: A closure that would come out the same every time gets made once and reused, like Luau's `DUPCLOSURE`: one capturing nothing, or only top-level locals nothing writes. That means `mk() == mk()` is now `true` for `local function mk() return function() end end`, same as in Luau.
+- Fix: Saved chunks are format 5 now. Format 4 chunks (everything 1.0 to 3.0 saved) still load, and an older Rhue refuses a format 5 chunk instead of misreading it.
 
 ## [3.0.0] - 2026-11-28
 

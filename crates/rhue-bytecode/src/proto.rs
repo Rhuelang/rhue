@@ -29,6 +29,10 @@ pub struct UpvalDesc {
     /// `true`: capture the enclosing function's register `index`. `false`:
     /// share the enclosing function's own upvalue `index`.
     pub in_stack: bool,
+    /// With `in_stack`: copy the register when the closure gets made instead
+    /// of sharing it. The compiler sets it for locals nothing ever writes, so
+    /// there's no difference to see, just no open upvalue to track and close.
+    pub by_value: bool,
     pub index: u8,
     /// The variable's name, for disassembly and debugging.
     pub name: Rc<str>,
@@ -146,6 +150,10 @@ pub struct Proto {
     pub source: Rc<SourceFile>,
     /// Shapes for `DUPTABLE`, one per table constructor with constant keys.
     pub templates: Vec<TableTemplate>,
+    /// Closures of this can be shared: `CLOSURE` hands back the last one when
+    /// its captures are the same (Luau's `DUPCLOSURE`). The compiler sets it
+    /// following Luau's rule, see the resolver's `is_shared`.
+    pub shared: bool,
     /// The VM's lookup hints (see [`InlineCache`]).
     pub cache: InlineCache,
     /// Set once [`verify_once`](crate::verify_once) has checked this tree.

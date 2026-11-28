@@ -323,8 +323,31 @@ fn closures_capture_registers_and_upvalues() {
 fn close_is_emitted_only_for_captured_locals() {
     let plain = code("do local x = 1 end");
     assert!(!plain.iter().any(|l| l.starts_with("CLOSE")), "{plain:?}");
-    let captured = code("local f do local x = 1 f = function() return x end end");
+    let captured = code("local f do local x = 1 f = function() x += 1 return x end end");
     assert!(captured.iter().any(|l| l == "CLOSE R1"), "{captured:?}");
+    // nothing writes this one, so the closure gets a copy and there's nothing
+    // to close
+    let copied = code("local f do local x = 1 f = function() return x end end");
+    assert!(!copied.iter().any(|l| l.starts_with("CLOSE")), "{copied:?}");
+}
+
+#[test]
+fn locals_nothing_writes_are_captured_by_value() {
+    let p = proto(
+        "local a = 1 local b = 2 b = 3 local function f() return a + b end",
+        true,
+    );
+    let f = &p.protos[0];
+    let kinds: Vec<_> = f
+        .upvalues
+        .iter()
+        .map(|u| (&*u.name, u.in_stack, u.by_value))
+        .collect();
+    assert_eq!(kinds, [("a", true, true), ("b", true, false)]);
+    // `b` gets written, so `f` isn't shared either
+    assert!(!f.shared);
+    let p = proto("local a = 1 local function f() return a end", true);
+    assert!(p.protos[0].shared);
 }
 
 #[test]

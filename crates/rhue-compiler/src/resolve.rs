@@ -11,6 +11,7 @@
 //! vararg function, and Luau's rule that an `until` condition can't read a
 //! local declared after a `continue`.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use rhue_common::{Diagnostic, Span, offset};
@@ -35,9 +36,26 @@ pub struct LocalInfo {
     /// Which function declared it (0 is the main chunk, then functions are
     /// numbered in source order).
     pub function: u32,
-    /// Set when an inner function refers to this local. Only captured locals
-    /// need a `CLOSE` when their scope ends.
+    /// Set when an inner function refers to this local.
     pub captured: bool,
+    /// Set when anything writes it after its declaration (an assignment, in
+    /// any function), or when its own `local function` body captures it,
+    /// since that capture happens before the local has its value. A captured
+    /// local that's never assigned gets captured by value.
+    pub assigned: bool,
+    /// Declared in the main chunk outside any loop, so it only ever has one
+    /// value per run.
+    pub top_level: bool,
+    /// The function it was declared with (`local f = function` or `local
+    /// function f`), by its body's span.
+    pub init: Option<FunctionKey>,
+}
+
+/// A function body, by its span (no two start and end in the same place).
+pub type FunctionKey = (u32, u32);
+
+fn key(func: &FunctionBody) -> FunctionKey {
+    (func.span.start, func.span.end)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,6 +64,8 @@ pub struct Resolution {
     pub names: Vec<Binding>,
     /// Indexed by `LocalId`, in declaration order.
     pub locals: Vec<LocalInfo>,
+    /// Functions whose closures can be shared, see [`is_shared`](Self::is_shared).
+    pub shared: HashSet<FunctionKey>,
 }
 
 impl Resolution {
@@ -53,9 +73,30 @@ impl Resolution {
         self.names[name.id as usize]
     }
 
-    /// Whether `name` refers to a captured local.
+    /// Whether local `id` is captured by reference: an inner function refers
+    /// to it and something writes it, so it needs an open upvalue and a
+    /// `CLOSE` when its scope ends.
     pub fn is_captured(&self, id: LocalId) -> bool {
-        self.locals[id as usize].captured
+        let l = &self.locals[id as usize];
+        l.captured && l.assigned
+    }
+
+    /// Whether closures of `func` can be shared: one made with the same
+    /// captures as the last is that one again (Luau's `DUPCLOSURE`). Luau's
+    /// rule, so `==` on closures comes out the same: nothing it captures is
+    /// ever written, and each one is a top-level local of the main chunk or
+    /// holds a function that's shared itself. That keeps it to closures that
+    /// would come out the same every time anyway, instead of ones that only
+    /// happen to match (two loop iterations' copies of equal values).
+    pub fn is_shared(&self, func: &FunctionBody) -> bool {
+        self.shared.contains(&key(func))
+    }
+
+    /// Whether local `id` is captured but never written, so closures can copy
+    /// its value when they're made.
+    pub fn by_value(&self, id: LocalId) -> bool {
+        let l = &self.locals[id as usize];
+        l.captured && !l.assigned
     }
 }
 
@@ -64,10 +105,14 @@ pub fn resolve(chunk: &Chunk) -> Result<Resolution, Vec<Diagnostic>> {
         out: Resolution {
             names: vec![Binding::Global; chunk.name_count as usize],
             locals: Vec::new(),
+            shared: HashSet::new(),
         },
+        captures: HashMap::new(),
+        functions_seen: Vec::new(),
         scopes: vec![Vec::new()],
         functions: vec![FunctionCtx {
             id: 0,
+            key: None,
             is_vararg: true,
             loops: Vec::new(),
         }],
@@ -76,6 +121,7 @@ pub fn resolve(chunk: &Chunk) -> Result<Resolution, Vec<Diagnostic>> {
         in_type: 0,
     };
     r.block_body(&chunk.body);
+    r.find_shared();
     if r.errors.is_empty() {
         Ok(r.out)
     } else {
@@ -92,12 +138,18 @@ struct LoopCtx {
 
 struct FunctionCtx {
     id: u32,
+    /// `None` for the main chunk.
+    key: Option<FunctionKey>,
     is_vararg: bool,
     loops: Vec<LoopCtx>,
 }
 
 struct Resolver {
     out: Resolution,
+    /// The locals each function captures, its nested functions' included.
+    captures: HashMap<FunctionKey, Vec<LocalId>>,
+    /// Every function body, in the order they came up.
+    functions_seen: Vec<FunctionKey>,
     scopes: Vec<Vec<(Rc<str>, LocalId)>>,
     functions: Vec<FunctionCtx>,
     next_function: u32,
@@ -115,13 +167,23 @@ impl Resolver {
     }
 
     fn declare(&mut self, name: &Name) {
+        self.declare_with(name, None);
+    }
+
+    fn declare_with(&mut self, name: &Name, init: Option<&FunctionBody>) {
         let id = offset(self.out.locals.len());
-        let function = self.func().id;
+        let (function, top_level) = {
+            let f = self.func();
+            (f.id, f.id == 0 && f.loops.is_empty())
+        };
         self.out.locals.push(LocalInfo {
             name: name.text.clone(),
             span: name.span,
             function,
             captured: false,
+            assigned: false,
+            top_level,
+            init: init.map(key),
         });
         self.out.names[name.id as usize] = Binding::Local(id);
         self.scopes
@@ -147,6 +209,55 @@ impl Resolver {
             let local = &mut self.out.locals[id as usize];
             if local.function != current && !in_type {
                 local.captured = true;
+                // every function between here and the declaring one captures it
+                let declared_in = local.function;
+                for f in self.functions.iter().rev() {
+                    if f.id == declared_in {
+                        break;
+                    }
+                    if let Some(k) = f.key {
+                        let list = self.captures.entry(k).or_default();
+                        if !list.contains(&id) {
+                            list.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An assignment target, marking a local it names as assigned.
+    fn target(&mut self, t: &Expr) {
+        self.expr(t);
+        if let ExprKind::Name(n) = &t.kind
+            && let Binding::Local(id) = self.out.names[n.id as usize]
+        {
+            self.out.locals[id as usize].assigned = true;
+        }
+    }
+
+    /// Fills in [`Resolution::shared`] once every capture is known.
+    fn find_shared(&mut self) {
+        fn shared(f: FunctionKey, r: &Resolver, memo: &mut HashMap<FunctionKey, bool>) -> bool {
+            if let Some(&known) = memo.get(&f) {
+                return known;
+            }
+            // anything that loops back here doesn't get shared
+            memo.insert(f, false);
+            let ok = r.captures.get(&f).is_none_or(|ids| {
+                ids.iter().all(|&id| {
+                    let l = &r.out.locals[id as usize];
+                    !l.assigned
+                        && (l.top_level || l.init.is_some_and(|g| g == f || shared(g, r, memo)))
+                })
+            });
+            memo.insert(f, ok);
+            ok
+        }
+        let mut memo = HashMap::new();
+        for f in self.functions_seen.clone() {
+            if shared(f, self, &mut memo) {
+                self.out.shared.insert(f);
             }
         }
     }
@@ -176,8 +287,10 @@ impl Resolver {
     fn function(&mut self, func: &FunctionBody) {
         let id = self.next_function;
         self.next_function += 1;
+        self.functions_seen.push(key(func));
         self.functions.push(FunctionCtx {
             id,
+            key: Some(key(func)),
             is_vararg: func.is_vararg,
             loops: Vec::new(),
         });
@@ -266,8 +379,12 @@ impl Resolver {
                 for t in types.iter().flatten() {
                     self.type_expr(t);
                 }
-                for n in names {
-                    self.declare(n);
+                for (i, n) in names.iter().enumerate() {
+                    let init = match values.get(i).map(|v| &v.kind) {
+                        Some(ExprKind::Function(f)) => Some(&**f),
+                        _ => None,
+                    };
+                    self.declare_with(n, init);
                 }
             }
             StmtKind::Assign { targets, values } => {
@@ -275,22 +392,30 @@ impl Resolver {
                     self.expr(v);
                 }
                 for t in targets {
-                    self.expr(t);
+                    self.target(t);
                 }
             }
             StmtKind::CompoundAssign { target, value, .. } => {
                 self.expr(value);
-                self.expr(target);
+                self.target(target);
             }
             StmtKind::Call(call) => self.expr(call),
             StmtKind::Function { target, func } => {
-                self.expr(target);
+                self.target(target);
                 self.function(func);
             }
             StmtKind::LocalFunction { name, func } => {
                 // declared first so the body can call itself
-                self.declare(name);
+                self.declare_with(name, Some(func));
                 self.function(func);
+                // the body captured it before the closure got stored in it
+                let Binding::Local(id) = self.out.names[name.id as usize] else {
+                    unreachable!("just declared")
+                };
+                let local = &mut self.out.locals[id as usize];
+                if local.captured {
+                    local.assigned = true;
+                }
             }
             StmtKind::Do(body) => self.block(body),
             StmtKind::While { cond, body } => {

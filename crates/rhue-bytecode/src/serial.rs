@@ -6,11 +6,12 @@
 //! types   := 0 | 1 returns:str [name:str type:str] [alias:str]
 //! proto   := flags:u8 [name:str] code:[u32] constants:[constant]
 //!            spans:[span] max_stack:u8 num_params:u8 protos:[proto]
-//!            upvalues:[in_stack:u8 index:u8 name:str]
+//!            upvalues:[kind:u8 index:u8 name:str]
 //!            locals:[name:str reg:u8 start:uv end:uv]
 //!            [templates:[array:uv hash:uv keys:[uv]]] span
-//!            (templates when flag 4 is set)
+//!            (templates when flag 4 is set, flag 8 is shared closures)
 //! constant:= 0 f64 | 1 str
+//! kind    := 0 parent's upvalue | 1 register | 2 register, by value (5 on)
 //! span    := start:uv len:uv
 //! str     := len:uv bytes          [x] := count:uv x*
 //! ```
@@ -39,7 +40,11 @@ pub const MAGIC: &[u8; 5] = b"\x1bRhue";
 /// Bumped whenever the encoding or instruction set changes. Chunks from any
 /// other version get refused instead of misread. Formats 1 to 3 never shipped,
 /// so 4 is the first one any release reads.
-pub const FORMAT_VERSION: u8 = 4;
+pub const FORMAT_VERSION: u8 = 5;
+
+/// The oldest format this still reads. 5 only added an upvalue kind (captured
+/// by value), so a format 4 chunk loads as it is.
+pub const OLDEST_FORMAT: u8 = 4;
 
 /// The types saved with a chunk, as Luau type syntax.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,20 +126,25 @@ pub fn write_chunk(proto: &Proto, types: Option<&ChunkTypes>) -> Vec<u8> {
 /// Reads a chunk and the types saved with it (none for chunks saved without).
 /// Not verified.
 pub fn read_chunk(bytes: &[u8]) -> Result<(Rc<Proto>, Option<ChunkTypes>), LoadError> {
-    let mut r = Reader { bytes, pos: 0 };
+    let mut r = Reader {
+        bytes,
+        pos: 0,
+        version: FORMAT_VERSION,
+    };
     if !is_chunk(bytes) {
         return Err(r.fail("not a compiled Rhue chunk"));
     }
     r.pos = MAGIC.len();
     let version = r.u8()?;
-    if version != FORMAT_VERSION {
+    if !(OLDEST_FORMAT..=FORMAT_VERSION).contains(&version) {
         return Err(LoadError {
             offset: MAGIC.len(),
             message: format!(
-                "compiled for bytecode format {version}, but this Rhue reads format {FORMAT_VERSION}"
+                "compiled for bytecode format {version}, but this Rhue reads formats {OLDEST_FORMAT} to {FORMAT_VERSION}"
             ),
         });
     }
+    r.version = version;
     let name = r.str()?;
     let text = r.str()?;
     let types = match r.u8()? {
@@ -195,7 +205,8 @@ impl Writer {
     fn proto(&mut self, p: &Proto) {
         let flags = p.is_vararg as u8
             | (p.name.is_some() as u8) << 1
-            | (!p.templates.is_empty() as u8) << 2;
+            | (!p.templates.is_empty() as u8) << 2
+            | (p.shared as u8) << 3;
         self.0.push(flags);
         if let Some(name) = &p.name {
             self.str(name);
@@ -229,7 +240,11 @@ impl Writer {
         }
         self.uv(p.upvalues.len() as u64);
         for up in &p.upvalues {
-            self.0.push(up.in_stack as u8);
+            self.0.push(match (up.in_stack, up.by_value) {
+                (false, _) => 0,
+                (true, false) => 1,
+                (true, true) => 2,
+            });
             self.0.push(up.index);
             self.str(&up.name);
         }
@@ -258,6 +273,8 @@ impl Writer {
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// The chunk's format.
+    version: u8,
 }
 
 impl Reader<'_> {
@@ -337,7 +354,9 @@ impl Reader<'_> {
         }
         let text_len = rhue_common::offset(source.text.len());
         let flags = self.u8()?;
-        if flags & !0b111 != 0 {
+        // flag 8 (shared closures) came with format 5
+        let known = if self.version >= 5 { 0b1111 } else { 0b111 };
+        if flags & !known != 0 {
             return Err(self.fail("unknown prototype flags"));
         }
         let name = if flags & 2 != 0 {
@@ -378,15 +397,17 @@ impl Reader<'_> {
         let n = self.count(3)?;
         let mut upvalues = Vec::with_capacity(n);
         for _ in 0..n {
-            let in_stack = match self.u8()? {
-                0 => false,
-                1 => true,
+            let (in_stack, by_value) = match self.u8()? {
+                0 => (false, false),
+                1 => (true, false),
+                2 if self.version >= 5 => (true, true),
                 _ => return Err(self.fail("bad upvalue kind")),
             };
             let index = self.u8()?;
             let name = self.str()?;
             upvalues.push(UpvalDesc {
                 in_stack,
+                by_value,
                 index,
                 name,
             });
@@ -430,6 +451,7 @@ impl Reader<'_> {
             max_stack,
             num_params,
             is_vararg: flags & 1 != 0,
+            shared: flags & 8 != 0,
             protos,
             upvalues,
             locals,

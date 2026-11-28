@@ -1061,6 +1061,33 @@ const REG_WINDOW: usize = 256 + 8;
 /// A native's arguments, copied off the stack (inline for up to 8).
 type ArgBuf = SmallVec<[Value; 8]>;
 
+/// Whether closure `last` captured what a new closure of the same prototype,
+/// made under `parent` with registers `regs`, would: the same shared cells, and
+/// copies of identical values.
+fn same_captures(last: &LuaClosure, parent: &LuaClosure, regs: &[Value]) -> bool {
+    last.proto
+        .upvalues
+        .iter()
+        .zip(last.upvalues.iter())
+        .all(|(d, cell)| {
+            if !d.in_stack {
+                Rc::ptr_eq(cell, &parent.upvalues[d.index as usize])
+            } else {
+                d.by_value
+                    && matches!(cell.get(), Upvalue::Closed(v) if identical(v, regs[d.index as usize]))
+            }
+        })
+}
+
+/// The same value, bit for bit (`0` and `-0` aren't, a NaN is itself).
+fn identical(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        (Value::Vector(x), Value::Vector(y)) => x.map(f32::to_bits) == y.map(f32::to_bits),
+        _ => a == b,
+    }
+}
+
 impl Default for Vm {
     fn default() -> Self {
         Self::new()
@@ -1894,28 +1921,51 @@ impl Vm {
     /// `CLOSURE`, a closure over nested prototype `index` of `parent` capturing
     /// registers from the frame at `base`. Kept out of line so the dispatch
     /// loop stays small.
+    ///
+    /// For a prototype the compiler marked `shared`, the last closure made
+    /// here comes back instead of a new one when it captured the same cells
+    /// and identical copies, like Luau's `DUPCLOSURE`.
     #[inline(never)]
     fn new_closure(&mut self, parent: &LuaClosure, index: usize, base: usize) -> FnRef {
-        let child = parent.proto.protos[index].clone();
+        let child = &parent.proto.protos[index];
+        let tree = &parent.tree.children[index];
+        if child.shared
+            && let Some(r) = tree.last_closure.get()
+            && let Some(Function::Lua(last)) = self.heap.live_function(r)
+            && Rc::ptr_eq(&last.proto, child)
+            && last.env == parent.env
+            && same_captures(last, parent, &self.stack[base..])
+        {
+            return r;
+        }
+        let mut reusable = child.shared;
         let upvalues: Rc<[UpvalRef]> = child
             .upvalues
             .iter()
             .map(|d| {
-                if d.in_stack {
-                    self.find_upvalue(base + d.index as usize)
-                } else {
+                if !d.in_stack {
                     parent.upvalues[d.index as usize].clone()
+                } else if d.by_value {
+                    let v = self.stack[base + d.index as usize];
+                    self.heap.alloc_upvalue(Upvalue::Closed(v))
+                } else {
+                    reusable = false;
+                    self.find_upvalue(base + d.index as usize)
                 }
             })
             .collect();
-        let tree = parent.tree.children[index].clone();
-        self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
-            proto: child,
+        let tree = tree.clone();
+        let r = self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
+            proto: child.clone(),
             upvalues,
             constants: tree.values.clone(),
-            tree,
+            tree: tree.clone(),
             env: parent.env,
-        })))
+        })));
+        if reusable {
+            tree.last_closure.set(Some(r));
+        }
+        r
     }
 
     /// Runs a main-chunk prototype to the end and returns what it returned.

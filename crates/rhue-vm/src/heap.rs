@@ -287,6 +287,10 @@ pub struct Constants {
     /// The collection that last marked this tree (so a tree shared by a ton of
     /// closures only gets walked once per collection).
     marked: Cell<u64>,
+    /// The last closure `CLOSURE` made of this prototype, if it only captured
+    /// copies and shared cells, so the next one can be it again. Weak: it
+    /// doesn't keep the closure alive, the handle just goes stale.
+    pub(crate) last_closure: Cell<Option<FnRef>>,
 }
 
 impl Constants {
@@ -295,6 +299,7 @@ impl Constants {
             values,
             children,
             marked: Cell::new(u64::MAX),
+            last_closure: Cell::new(None),
         }
     }
 
@@ -367,6 +372,16 @@ impl<T> Slab<T> {
             "stale {what} handle (a VM or GC bug)"
         );
         slot.value.as_ref().expect("live slot")
+    }
+
+    /// The value at a handle, or `None` if it's been freed (and maybe reused).
+    fn try_get(&self, index: u32, generation: u32) -> Option<&T> {
+        let slot = self.slots.get(index as usize)?;
+        if slot.generation == generation {
+            slot.value.as_ref()
+        } else {
+            None
+        }
     }
 
     fn get_mut(&mut self, index: u32, generation: u32, what: &str) -> &mut T {
@@ -718,6 +733,12 @@ impl Heap {
 
     pub fn function(&self, r: FnRef) -> &Function {
         self.functions.get(r.index, r.generation, "function")
+    }
+
+    /// [`function`](Self::function) for a handle that might be stale (a weak
+    /// cache's).
+    pub(crate) fn live_function(&self, r: FnRef) -> Option<&Function> {
+        self.functions.try_get(r.index, r.generation)
     }
 
     /// Puts `cl` in function `r`'s slot, so every handle to it runs `cl` from
