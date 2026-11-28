@@ -1,6 +1,6 @@
 //! Runs the benchmark scripts in `bench/` under Rhue, Luau (through mlua,
 //! interpreter only, optimization level 2) and Rhai (ports in
-//! `bench/compare/rhai/`, where one exists), checks every result against
+//! `bench/compare/rhai/`, one per script), checks every result against
 //! the script's `-- expect:` line, and reports the fastest of N runs.
 //!
 //! Each program is compiled once outside the timing; each timed run starts
@@ -116,6 +116,10 @@ fn main() {
             check("rhai", r.1.clone());
             r.0
         });
+        if rhai.is_none() {
+            eprintln!("{name}: no Rhai port at {}", rhai_src.display());
+            failed = true;
+        }
 
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         measured.push((name.clone(), ms(rhue.0), ms(luau.0), rhai.map(ms)));

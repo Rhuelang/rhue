@@ -397,8 +397,32 @@ fn other_chunk_formats_are_refused() {
         let mut old = bytes.clone();
         old[MAGIC.len()] = version;
         let err = Engine::new().add_module_bytes("m", &old).unwrap_err();
-        assert!(err.to_string().contains("reads format 4"), "{err}");
+        assert!(err.to_string().contains("reads formats 4 to 5"), "{err}");
     }
+}
+
+#[test]
+fn format_4_chunks_still_load() {
+    use rhue_bytecode::MAGIC;
+    // 5 only added by-value captures and shared closures, so a chunk using
+    // neither reads the same as 4 (what 1.0 to 3.0 saved). no functions in
+    // here, any function capturing nothing is shared now
+    let src = "local M = {answer = 6 * 7}
+return M";
+    let mut bytes = Engine::new().compile_to_bytes("m", src).unwrap();
+    bytes[MAGIC.len()] = 4;
+    let mut e = Engine::new();
+    e.add_module_bytes("m", &bytes).unwrap();
+    let n: f64 = e.eval_as("return require('m').answer").unwrap();
+    assert_eq!(n, 42.0);
+    // and a 5 feature in a 4 chunk is refused, not misread
+    let src = "local M = {}
+function M.f() end
+return M";
+    let mut bytes = Engine::new().compile_to_bytes("m", src).unwrap();
+    bytes[MAGIC.len()] = 4;
+    let err = Engine::new().add_module_bytes("m", &bytes).unwrap_err();
+    assert!(err.to_string().contains("unknown prototype flags"), "{err}");
 }
 
 #[test]

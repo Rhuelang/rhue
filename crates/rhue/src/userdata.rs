@@ -236,7 +236,7 @@ fn receiver<T: UserData>(
     let first = args.first().copied().unwrap_or(rhue_vm::Value::Nil);
     if let rhue_vm::Value::UserData(u) = first
         && let Ok(cell) = cx
-            .vm
+            .vm_ref()
             .heap()
             .userdata(u)
             .data
@@ -295,6 +295,15 @@ impl<T: UserData> TypeBuilder<'_, T> {
             &ty,
         );
         let field: Rc<str> = Rc::from(name);
+        let get = Rc::new(get);
+        // numbers and such get read without a native call
+        let plain: Option<rhue_vm::FieldGet> = V::is_plain().then(|| {
+            let get = get.clone();
+            Rc::new(move |data: &dyn std::any::Any| {
+                let this = data.downcast_ref::<RefCell<T>>()?.try_borrow().ok()?;
+                get(&this).into_raw()
+            }) as rhue_vm::FieldGet
+        });
         let native: NativeFn = Rc::new(move |ctx, args| {
             run_native(ctx, &args[..1], 1, |cx, _, out| {
                 let this = receiver::<T>(cx, &args[..1], &field)?;
@@ -303,7 +312,7 @@ impl<T: UserData> TypeBuilder<'_, T> {
                 Ok(())
             })
         });
-        self.vm.add_getter(self.ty, name, native);
+        self.vm.add_field_getter(self.ty, name, native, plain);
         self
     }
 
@@ -320,11 +329,28 @@ impl<T: UserData> TypeBuilder<'_, T> {
             &ty,
         );
         let field: Rc<str> = Rc::from(name);
+        let set = Rc::new(set);
+        // and written the same way, anything else (wrong type, object busy)
+        // goes through the native for its error
+        let plain: Option<rhue_vm::FieldSet> = V::is_plain().then(|| {
+            let set = set.clone();
+            Rc::new(move |data: &dyn std::any::Any, v: rhue_vm::Value| {
+                let (Some(cell), Some(v)) = (data.downcast_ref::<RefCell<T>>(), V::from_raw(v))
+                else {
+                    return false;
+                };
+                let Ok(mut this) = cell.try_borrow_mut() else {
+                    return false;
+                };
+                set(&mut this, v);
+                true
+            }) as rhue_vm::FieldSet
+        });
         let native: NativeFn = Rc::new(move |ctx, args| {
             run_native(ctx, args, 1, |cx, args_in, _| {
                 let this = receiver::<T>(cx, args, &field)?;
                 // skip the receiver, the value is argument #2
-                let _ = Value::from_arg(args_in, cx);
+                args_in.skip();
                 let v = V::from_arg(args_in, cx).map_err(|e| {
                     ScriptError::new(format!(
                         "invalid value for '{field}' of {} ({})",
@@ -336,7 +362,7 @@ impl<T: UserData> TypeBuilder<'_, T> {
                 Ok(())
             })
         });
-        self.vm.add_setter(self.ty, name, native);
+        self.vm.add_field_setter(self.ty, name, native, plain);
         self
     }
 
@@ -690,6 +716,7 @@ impl<H: 'static> ClassBuilder<'_, H> {
         &mut self,
         name: &str,
         get: impl Fn(&mut Context<'_>, &H, &mut rhue_vm::Rets) -> Result<(), ScriptError> + 'static,
+        plain: Option<rhue_vm::FieldGet>,
     ) {
         let ty = self.id();
         let field: Rc<str> = Rc::from(name);
@@ -700,7 +727,7 @@ impl<H: 'static> ClassBuilder<'_, H> {
                 get(cx, &this, out)
             })
         });
-        self.vm.add_getter(ty, name, native);
+        self.vm.add_field_getter(ty, name, native, plain);
     }
 
     /// `set` gets the arguments with the receiver skipped, so the value is
@@ -709,6 +736,7 @@ impl<H: 'static> ClassBuilder<'_, H> {
         &mut self,
         name: &str,
         set: impl Fn(&mut Context<'_>, &H, &mut Args, &str, &str) -> Result<(), ScriptError> + 'static,
+        plain: Option<rhue_vm::FieldSet>,
     ) {
         let ty = self.id();
         let field: Rc<str> = Rc::from(name);
@@ -717,11 +745,11 @@ impl<H: 'static> ClassBuilder<'_, H> {
             run_native(ctx, args, 1, |cx, args_in, _| {
                 let this = handle_receiver::<H>(cx, args, &field, &class)?;
                 // skip the receiver, the value is argument #2
-                let _ = Value::from_arg(args_in, cx);
+                args_in.skip();
                 set(cx, &this, args_in, &field, &class)
             })
         });
-        self.vm.add_setter(ty, name, native);
+        self.vm.add_field_setter(ty, name, native, plain);
     }
 
     /// A read-only property: `obj.name` returns `get(&obj)`.
@@ -730,7 +758,14 @@ impl<H: 'static> ClassBuilder<'_, H> {
         name: &str,
         get: impl Fn(&H) -> V + 'static,
     ) -> &mut Self {
-        self.getter_with(name, move |_, h| Ok(get(h)))
+        let get = Rc::new(get);
+        // numbers and such get read without a native call
+        let plain = V::is_plain().then(|| {
+            let get = get.clone();
+            Rc::new(move |data: &dyn std::any::Any| get(data.downcast_ref::<H>()?).into_raw())
+                as rhue_vm::FieldGet
+        });
+        self.add_getter(name, move |_, h| Ok(get(h)), plain)
     }
 
     /// A read-only property whose getter takes the [`Context`] and can fail.
@@ -740,6 +775,15 @@ impl<H: 'static> ClassBuilder<'_, H> {
         name: &str,
         get: impl Fn(&mut Context<'_>, &H) -> Result<V, ScriptError> + 'static,
     ) -> &mut Self {
+        self.add_getter(name, get, None)
+    }
+
+    fn add_getter<V: IntoValue>(
+        &mut self,
+        name: &str,
+        get: impl Fn(&mut Context<'_>, &H) -> Result<V, ScriptError> + 'static,
+        plain: Option<rhue_vm::FieldGet>,
+    ) -> &mut Self {
         self.id();
         V::declare_types(self.vm);
         let luau = V::luau_type();
@@ -747,20 +791,41 @@ impl<H: 'static> ClassBuilder<'_, H> {
             crate::type_env(self.vm).declare_property(&self.name, name, &luau, false),
             &luau,
         );
-        self.install_getter(name, move |cx, h, out| {
-            let v = get(cx, h)?;
-            crate::convert::IntoValues::lower_into(v, cx, out);
-            Ok(())
-        });
+        self.install_getter(
+            name,
+            move |cx, h, out| {
+                let v = get(cx, h)?;
+                crate::convert::IntoValues::lower_into(v, cx, out);
+                Ok(())
+            },
+            plain,
+        );
         self
     }
 
     /// Makes a property writable: `obj.name = v` calls `set(&obj, v)`.
     pub fn setter<V: FromValue>(&mut self, name: &str, set: impl Fn(&H, V) + 'static) -> &mut Self {
-        self.setter_with(name, move |_, h, v| {
-            set(h, v);
-            Ok(())
-        })
+        let set = Rc::new(set);
+        // and written the same way, anything else goes through the native for
+        // its error
+        let plain = V::is_plain().then(|| {
+            let set = set.clone();
+            Rc::new(move |data: &dyn std::any::Any, v: rhue_vm::Value| {
+                let (Some(h), Some(v)) = (data.downcast_ref::<H>(), V::from_raw(v)) else {
+                    return false;
+                };
+                set(h, v);
+                true
+            }) as rhue_vm::FieldSet
+        });
+        self.add_setter(
+            name,
+            move |_, h, v| {
+                set(h, v);
+                Ok(())
+            },
+            plain,
+        )
     }
 
     /// Makes a property writable, with a setter that takes the [`Context`]
@@ -772,6 +837,15 @@ impl<H: 'static> ClassBuilder<'_, H> {
         name: &str,
         set: impl Fn(&mut Context<'_>, &H, V) -> Result<(), ScriptError> + 'static,
     ) -> &mut Self {
+        self.add_setter(name, set, None)
+    }
+
+    fn add_setter<V: FromValue>(
+        &mut self,
+        name: &str,
+        set: impl Fn(&mut Context<'_>, &H, V) -> Result<(), ScriptError> + 'static,
+        plain: Option<rhue_vm::FieldSet>,
+    ) -> &mut Self {
         self.id();
         V::declare_types(self.vm);
         let luau = V::luau_type();
@@ -779,15 +853,19 @@ impl<H: 'static> ClassBuilder<'_, H> {
             crate::type_env(self.vm).declare_property(&self.name, name, &luau, true),
             &luau,
         );
-        self.install_setter(name, move |cx, h, args, field, class| {
-            let v = V::from_arg(args, cx).map_err(|e| {
-                ScriptError::new(format!(
-                    "invalid value for '{field}' of {class} ({})",
-                    e.error
-                ))
-            })?;
-            set(cx, h, v)
-        });
+        self.install_setter(
+            name,
+            move |cx, h, args, field, class| {
+                let v = V::from_arg(args, cx).map_err(|e| {
+                    ScriptError::new(format!(
+                        "invalid value for '{field}' of {class} ({})",
+                        e.error
+                    ))
+                })?;
+                set(cx, h, v)
+            },
+            plain,
+        );
         self
     }
 
@@ -821,11 +899,15 @@ impl<H: 'static> ClassBuilder<'_, H> {
             |env, class| env.declare_property(class, name, ty, false),
             ty,
         )?;
-        self.install_getter(name, move |cx, h, out| {
-            let v = get(cx, h)?;
-            out.push(cx.lower(v));
-            Ok(())
-        });
+        self.install_getter(
+            name,
+            move |cx, h, out| {
+                let v = get(cx, h)?;
+                out.push(cx.lower(v));
+                Ok(())
+            },
+            None,
+        );
         Ok(self)
     }
 
@@ -845,10 +927,14 @@ impl<H: 'static> ClassBuilder<'_, H> {
     ) -> Result<&mut Self, crate::Error> {
         self.id();
         self.declare_dyn(|env, class| env.declare_property(class, name, ty, true), ty)?;
-        self.install_setter(name, move |cx, h, args, _, _| {
-            let v = Value::from_arg(args, cx).unwrap_or(Value::Nil);
-            set(cx, h, v)
-        });
+        self.install_setter(
+            name,
+            move |cx, h, args, _, _| {
+                let v = Value::from_arg(args, cx).unwrap_or(Value::Nil);
+                set(cx, h, v)
+            },
+            None,
+        );
         Ok(self)
     }
 
@@ -954,7 +1040,7 @@ impl<H: 'static> ClassBuilder<'_, H> {
                 let Some(&rhue_vm::Value::String(k)) = args.get(1) else {
                     return Ok(());
                 };
-                let name = cx.vm.heap().get_rc(k);
+                let name = cx.vm_ref().heap().get_rc(k);
                 if let Some(v) = hook(cx, &this, &name)? {
                     let v = cx.lower(v);
                     out.push(v);
@@ -990,7 +1076,7 @@ fn handle_receiver<H: 'static>(
 ) -> Result<Rc<H>, ScriptError> {
     let first = args.first().copied().unwrap_or(rhue_vm::Value::Nil);
     if let rhue_vm::Value::UserData(u) = first
-        && let Ok(h) = cx.vm.heap().userdata(u).data.clone().downcast::<H>()
+        && let Ok(h) = cx.vm_ref().heap().userdata(u).data.clone().downcast::<H>()
     {
         return Ok(h);
     }

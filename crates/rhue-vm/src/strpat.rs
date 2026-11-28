@@ -15,20 +15,25 @@ use std::rc::Rc;
 
 use smallvec::smallvec;
 
-use crate::pattern::{self, Capture, Matcher};
+use crate::pattern::{self, Capture, Matcher, Start};
 use crate::{Meter, NativeCtx, NativeError, Rets, Value};
 
 use crate::stdlib::{bad_arg, opt_int, text_arg};
 
 type R = Result<Rets, NativeError>;
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+/// `bytes` as a script string. Borrowed when it's valid UTF-8, which it almost
+/// always is, so only a cut through a character pays for the lossy copy
+fn str_value(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => ctx.string(s),
+        Err(_) => ctx.string(&String::from_utf8_lossy(bytes)),
+    }
 }
 
 fn capture_value(ctx: &mut NativeCtx<'_>, src: &[u8], c: Capture) -> Value {
     match c {
-        Capture::Str(a, b) => ctx.string(&text(&src[a..b])),
+        Capture::Str(a, b) => str_value(ctx, &src[a..b]),
         Capture::Pos(p) => Value::Number((p + 1) as f64),
     }
 }
@@ -143,8 +148,13 @@ fn next_match(
     meter: &Meter,
 ) -> Result<Option<(usize, usize, Vec<Capture>)>, String> {
     let mut m = Matcher::new(src, pat, meter);
+    let start = m.start(0);
     let mut s = from;
     while s <= src.len() {
+        match m.next_start(start, s) {
+            Some(next) => s = next,
+            None => break,
+        }
         if let Some(e) = m.try_at(s, 0)?
             && Some(e) != last
         {
@@ -190,8 +200,12 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     ctx.return_budget(&meter);
     let (out, n) = result?;
     ctx.reserve(out.len())?;
-    let result = text(&out);
-    Ok(smallvec![ctx.string(&result), Value::Number(n as f64)])
+    // nothing replaced, the subject comes back as it was
+    let result = match args[0] {
+        Value::String(_) if n == 0 => args[0],
+        _ => str_value(ctx, &out),
+    };
+    Ok(smallvec![result, Value::Number(n as f64)])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -207,10 +221,23 @@ fn gsub_loop(
     repl_text: Option<&str>,
 ) -> Result<(Vec<u8>, usize), NativeError> {
     let mut m = Matcher::new(src, pat, meter);
+    let start = if anchor { Start::Anywhere } else { m.start(p) };
     let mut out: Vec<u8> = Vec::with_capacity(src.len());
     let (mut i, mut n) = (0usize, 0usize);
     let mut last: Option<usize> = None;
     while n < max {
+        // copy over what can't start a match in one go
+        match m.next_start(start, i) {
+            Some(next) => {
+                out.extend_from_slice(&src[i..next.min(src.len())]);
+                i = next;
+            }
+            None => {
+                out.extend_from_slice(&src[i..]);
+                i = src.len();
+                break;
+            }
+        }
         let found = m.try_at(i, p).map_err(|e| meter.fail(e))?;
         match found {
             Some(e) if Some(e) != last => {

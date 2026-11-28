@@ -76,7 +76,7 @@ pub(crate) fn suspend(
             "'{name}' is async, so the script has to run with eval_async, call_async or as a task"
         )));
     };
-    if !cx.vm.resumed_by_host() {
+    if !cx.vm().resumed_by_host() {
         return Err(ScriptError::new(format!(
             "'{name}' is async and can't be called inside a coroutine (use task.spawn instead)"
         )));

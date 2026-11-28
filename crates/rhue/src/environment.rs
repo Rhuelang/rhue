@@ -72,7 +72,7 @@ impl Environment {
 
 /// The environment whose globals are `table`, if it's still around.
 pub(crate) fn find(cx: &mut Context<'_>, table: rhue_vm::TableRef) -> Option<Environment> {
-    let shared = modules::host(cx.vm)
+    let shared = modules::host(cx.vm())
         .environments
         .iter()
         .find(|(t, _)| *t == table)

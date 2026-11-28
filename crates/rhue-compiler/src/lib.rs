@@ -910,6 +910,7 @@ impl Compiler<'_> {
         child.proto.span = func.span;
         child.proto.source = self.fs.proto.source.clone();
         child.proto.is_vararg = func.is_vararg;
+        child.proto.shared = self.res.is_shared(func);
         child.proto.num_params = u8::try_from(func.params.len())
             .map_err(|_| error("too many parameters", func.span, "the limit is 255"))?;
         let parent = std::mem::replace(&mut self.fs, child);
@@ -1745,10 +1746,11 @@ fn upvalue_index(
         return Some(u8::try_from(i).map_err(|_| ()));
     }
     let (parent, rest) = parents.split_last_mut()?;
-    let (in_stack, index) = match parent.local_regs.get(&id) {
-        Some(&reg) => (true, reg),
+    let (in_stack, by_value, index) = match parent.local_regs.get(&id) {
+        // a local nothing writes can be copied, no open upvalue needed
+        Some(&reg) => (true, res.by_value(id), reg),
         None => match upvalue_index(rest, parent, id, res)? {
-            Ok(i) => (false, i),
+            Ok(i) => (false, false, i),
             Err(()) => return Some(Err(())),
         },
     };
@@ -1758,6 +1760,7 @@ fn upvalue_index(
     fs.upvalue_ids.push(id);
     fs.proto.upvalues.push(UpvalDesc {
         in_stack,
+        by_value,
         index,
         name: res.locals[id as usize].name.clone(),
     });

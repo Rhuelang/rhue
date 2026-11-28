@@ -379,15 +379,101 @@ fn shadowed_and_reassigned_upvalues() {
 }
 
 #[test]
+fn closures_get_shared_where_luau_shares_them() {
+    // captures of top-level locals nothing writes: shared
+    assert_eq!(
+        one(
+            "local k = 2 local function mk() return function(x) return x * k end end
+             return mk() == mk()"
+        ),
+        Value::Bool(true)
+    );
+    // a local that gets written: not shared, each closure sees the cell
+    assert_eq!(
+        run(
+            "local k = 2 local function mk() return function(x) return x * k end end
+             local a = mk() k = 3 local b = mk() return a == b, a(1), b(1)"
+        ),
+        [Value::Bool(false), n(3.0), n(3.0)]
+    );
+    // copies made in a loop or a function aren't shared even when they're
+    // equal, Luau only shares what's the same every run
+    assert_eq!(
+        one(
+            "local fs = {} for i = 1, 2 do local one = 1 fs[i] = function() return one end end
+             return fs[1] == fs[2]"
+        ),
+        Value::Bool(false)
+    );
+    assert_eq!(
+        one("local function mk(v) return function() return v end end return mk(1) == mk(1)"),
+        Value::Bool(false)
+    );
+    // but a shared function captured as a local still counts
+    assert_eq!(
+        one("local function mk()
+                 local function helper() return 1 end
+                 return function() return helper() end
+             end
+             return mk() == mk()"),
+        Value::Bool(true)
+    );
+}
+
+#[test]
+fn locals_nothing_writes_get_copied_into_closures() {
+    // every iteration's copy, and the value at the time the closure was made
+    assert_eq!(
+        nums(
+            "local fs = {} for i = 1, 3 do local d = i * 10 fs[i] = function() return d + i end end
+              return fs[1](), fs[2](), fs[3]()"
+        ),
+        [11.0, 22.0, 33.0]
+    );
+    // a local function calling itself captures itself before it's assigned,
+    // so that one stays a reference
+    assert_eq!(
+        one(
+            "local function fact(n) return if n <= 1 then 1 else n * fact(n - 1) end return fact(5)"
+        ),
+        n(120.0)
+    );
+    assert_eq!(
+        one("local function outer()
+                 local function walk(n) return function() return if n == 0 then 0 else walk(n - 1)() + 1 end end
+                 return walk(3)()
+             end
+             return outer()"),
+        n(3.0)
+    );
+    // written after the closure was made, in the closure, or by `function x()`
+    assert_eq!(
+        nums(
+            "local x = 1 local f = function() return x end x = 2
+              local y = 1 local g = function() y += 1 return y end g()
+              local z local h = function() return z() end function z() return 7 end
+              return f(), g(), h()"
+        ),
+        [2.0, 3.0, 7.0]
+    );
+    // declared without a value and never written: nil, copied
+    assert_eq!(
+        one("local w local f = function() return w end return f()"),
+        Value::Nil
+    );
+}
+
+#[test]
 fn functions_are_values() {
     assert_eq!(one("local function f() end return type(f)"), s("function"));
     assert_eq!(
         one("local function f() end local g = f return f == g"),
         Value::Bool(true)
     );
+    // a closure that captures nothing is shared, same as Luau
     assert_eq!(
         one("local function mk() return function() end end return mk() == mk()"),
-        Value::Bool(false)
+        Value::Bool(true)
     );
     assert_eq!(one("return type(print)"), s("function"));
     assert!(

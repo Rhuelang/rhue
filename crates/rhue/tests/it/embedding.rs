@@ -719,6 +719,73 @@ fn userdata_as_parameters_and_results() {
 }
 
 #[test]
+fn plain_fields_keep_the_full_accessors_errors() {
+    // numbers, booleans and vectors get read and written without a native
+    // call, anything that shortcut can't take goes the long way and errors
+    // the same as before
+    #[derive(UserData, Clone)]
+    struct Probe {
+        count: u8,
+        at: [f32; 3],
+        tag: Option<f64>,
+        on: bool,
+    }
+    let [mut e, _] = engines();
+    e.register_type::<Probe>().method(
+        "each",
+        |cx: &mut Context, _: &Probe, f: Function| -> Result<(), ScriptError> {
+            cx.call::<()>(&f, ())
+        },
+    );
+    e.set_global(
+        "p",
+        Probe {
+            count: 1,
+            at: [1.0, 2.0, 3.0],
+            tag: None,
+            on: false,
+        },
+    );
+    assert_eq!(
+        e.eval_as::<f64>(
+            "p.count = 200 p.at = vector.create(4, 5, 6) p.tag = 0.5 p.on = true
+             return p.count + p.at.y + p.tag + (if p.on then 1 else 0)"
+        )
+        .unwrap(),
+        206.5
+    );
+    e.eval("p.tag = nil").unwrap();
+    assert_eq!(e.eval_as::<Option<f64>>("return p.tag").unwrap(), None);
+    assert_eq!(
+        eval_err(&mut e, "p.count = 1.5"),
+        "invalid value for 'count' of Probe (integer (u8) expected, got number 1.5)"
+    );
+    assert_eq!(
+        eval_err(&mut e, "p.count = 300"),
+        "invalid value for 'count' of Probe (integer (u8) expected, got number 300)"
+    );
+    assert_eq!(
+        eval_err(&mut e, "p.at = 1"),
+        "invalid value for 'at' of Probe (vector expected, got number)"
+    );
+    assert_eq!(
+        eval_err(&mut e, "p.tag = 'x'"),
+        "invalid value for 'tag' of Probe (number? expected, got string)"
+    );
+    // a shared method keeps the object borrowed, so reads work and writes don't
+    assert_eq!(
+        e.eval_as::<f64>("local n p:each(function() n = p.count end) return n")
+            .unwrap(),
+        200.0
+    );
+    assert_eq!(
+        eval_err(&mut e, "p:each(function() p.count = 2 end)"),
+        "Probe is already in use (a method on it is still running)"
+    );
+    assert_eq!(e.eval_as::<f64>("return p.count").unwrap(), 200.0);
+}
+
+#[test]
 fn methods_can_call_back_and_reentry_is_an_error() {
     let [mut e, _] = player_engine();
     e.register_type::<Player>().method(

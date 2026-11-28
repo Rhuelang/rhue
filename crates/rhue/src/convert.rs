@@ -71,12 +71,49 @@ pub trait IntoValue {
         Self: Sized,
     {
     }
+
+    /// Whether [`into_raw`](Self::into_raw) always works, so a getter
+    /// returning this can skip the native call.
+    #[doc(hidden)]
+    fn is_plain() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    /// The VM value, for types that don't need the heap (numbers, booleans,
+    /// vectors).
+    #[doc(hidden)]
+    #[inline]
+    fn into_raw(self) -> Option<rhue_vm::Value>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// Script → Rust, for one value.
 pub trait FromValue: Sized {
     /// Converts a script value into `Self`, or says why it can't.
     fn from_value(value: Value, cx: &mut Context<'_>) -> Result<Self, ConversionError>;
+
+    /// [`from_value`](Self::from_value) straight from a VM value, for types
+    /// that don't need it lifted first (numbers, booleans, vectors). `None`
+    /// sends it the slow way, which also makes the error.
+    #[doc(hidden)]
+    #[inline]
+    fn from_raw(_value: rhue_vm::Value) -> Option<Self> {
+        None
+    }
+
+    /// Whether [`from_raw`](Self::from_raw) takes every value of the right
+    /// type, so a setter taking this can skip the native call.
+    #[doc(hidden)]
+    fn is_plain() -> bool {
+        false
+    }
 
     /// The Luau type this takes, for the type checker. `any` by default.
     fn luau_type() -> Cow<'static, str> {
@@ -115,6 +152,15 @@ impl IntoValue for bool {
         Value::Bool(self)
     }
 
+    fn is_plain() -> bool {
+        true
+    }
+
+    #[inline]
+    fn into_raw(self) -> Option<rhue_vm::Value> {
+        Some(rhue_vm::Value::Bool(self))
+    }
+
     fn luau_type() -> Cow<'static, str> {
         "boolean".into()
     }
@@ -126,6 +172,18 @@ impl FromValue for bool {
             Value::Bool(b) => Ok(b),
             other => Err(ConversionError::new("boolean", &other)),
         }
+    }
+
+    #[inline]
+    fn from_raw(value: rhue_vm::Value) -> Option<Self> {
+        match value {
+            rhue_vm::Value::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn is_plain() -> bool {
+        true
     }
 
     fn luau_type() -> Cow<'static, str> {
@@ -141,6 +199,15 @@ macro_rules! floats {
                 Value::Number(self as f64)
             }
 
+            fn is_plain() -> bool {
+                true
+            }
+
+            #[inline]
+            fn into_raw(self) -> Option<rhue_vm::Value> {
+                Some(rhue_vm::Value::Number(self as f64))
+            }
+
             fn luau_type() -> Cow<'static, str> {
                 "number".into()
             }
@@ -153,6 +220,18 @@ macro_rules! floats {
                     Value::Number(n) => Ok(n as $t),
                     other => Err(ConversionError::new("number", &other)),
                 }
+            }
+
+            #[inline]
+            fn from_raw(value: rhue_vm::Value) -> Option<Self> {
+                match value {
+                    rhue_vm::Value::Number(n) => Some(n as $t),
+                    _ => None,
+                }
+            }
+
+            fn is_plain() -> bool {
+                true
             }
 
             fn luau_type() -> Cow<'static, str> {
@@ -170,6 +249,15 @@ impl IntoValue for [f32; 3] {
         Value::Vector(self)
     }
 
+    fn is_plain() -> bool {
+        true
+    }
+
+    #[inline]
+    fn into_raw(self) -> Option<rhue_vm::Value> {
+        Some(rhue_vm::Value::Vector(self))
+    }
+
     fn luau_type() -> Cow<'static, str> {
         "vector".into()
     }
@@ -182,6 +270,18 @@ impl FromValue for [f32; 3] {
             Value::Vector(v) => Ok(v),
             other => Err(ConversionError::new("vector", &other)),
         }
+    }
+
+    #[inline]
+    fn from_raw(value: rhue_vm::Value) -> Option<Self> {
+        match value {
+            rhue_vm::Value::Vector(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn is_plain() -> bool {
+        true
     }
 
     fn luau_type() -> Cow<'static, str> {
@@ -197,6 +297,15 @@ macro_rules! integers {
                 Value::Number(self as f64)
             }
 
+            fn is_plain() -> bool {
+                true
+            }
+
+            #[inline]
+            fn into_raw(self) -> Option<rhue_vm::Value> {
+                Some(rhue_vm::Value::Number(self as f64))
+            }
+
             fn luau_type() -> Cow<'static, str> {
                 "number".into()
             }
@@ -208,7 +317,7 @@ macro_rules! integers {
             fn from_value(value: Value, _: &mut Context<'_>) -> Result<Self, ConversionError> {
                 match value {
                     Value::Number(n)
-                        if n.fract() == 0.0 && n >= <$t>::MIN as f64 && n <= <$t>::MAX as f64 =>
+                        if rhue_bytecode::is_integer(n) && n >= <$t>::MIN as f64 && n <= <$t>::MAX as f64 =>
                     {
                         Ok(n as $t)
                     }
@@ -218,6 +327,22 @@ macro_rules! integers {
                     }),
                     other => Err(ConversionError::new("number", &other)),
                 }
+            }
+
+            #[inline]
+            fn from_raw(value: rhue_vm::Value) -> Option<Self> {
+                match value {
+                    rhue_vm::Value::Number(n)
+                        if rhue_bytecode::is_integer(n) && n >= <$t>::MIN as f64 && n <= <$t>::MAX as f64 =>
+                    {
+                        Some(n as $t)
+                    }
+                    _ => None,
+                }
+            }
+
+            fn is_plain() -> bool {
+                true
             }
 
             fn luau_type() -> Cow<'static, str> {
@@ -303,6 +428,18 @@ impl<T: IntoValue> IntoValue for Option<T> {
         }
     }
 
+    fn is_plain() -> bool {
+        T::is_plain()
+    }
+
+    #[inline]
+    fn into_raw(self) -> Option<rhue_vm::Value> {
+        match self {
+            Some(v) => v.into_raw(),
+            None => Some(rhue_vm::Value::Nil),
+        }
+    }
+
     fn luau_type() -> Cow<'static, str> {
         optional(&T::luau_type()).into()
     }
@@ -322,6 +459,18 @@ impl<T: FromValue> FromValue for Option<T> {
                 got: e.got,
             }),
         }
+    }
+
+    #[inline]
+    fn from_raw(value: rhue_vm::Value) -> Option<Self> {
+        match value {
+            rhue_vm::Value::Nil => Some(None),
+            v => T::from_raw(v).map(Some),
+        }
+    }
+
+    fn is_plain() -> bool {
+        T::is_plain()
     }
 
     fn luau_type() -> Cow<'static, str> {
@@ -537,6 +686,17 @@ impl Args {
         }
     }
 
+    /// Steps over the next value without converting it (a setter's
+    /// receiver, say, which would otherwise get pinned just to be dropped).
+    #[inline]
+    pub(crate) fn skip(&mut self) {
+        match &mut self.source {
+            ArgSource::Lifted(it) => drop(it.next()),
+            ArgSource::Raw(_, at) => *at += 1,
+        }
+        self.next += 1;
+    }
+
     /// The next value, if any are left.
     #[inline]
     fn take(&mut self, cx: &mut Context<'_>) -> Option<Value> {
@@ -569,7 +729,16 @@ pub trait FromArg: Sized {
 }
 
 impl<T: FromValue> FromArg for T {
+    #[inline]
     fn from_arg(args: &mut Args, cx: &mut Context<'_>) -> Result<Self, ArgError> {
+        // numbers and such come straight off the VM's values
+        if let ArgSource::Raw(values, at) = &mut args.source
+            && let Some(v) = T::from_raw(values.get(*at).copied().unwrap_or(rhue_vm::Value::Nil))
+        {
+            *at += 1;
+            args.next += 1;
+            return Ok(v);
+        }
         let index = args.next;
         let v = match args.take(cx) {
             Some(v) => v,

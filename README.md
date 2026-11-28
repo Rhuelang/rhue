@@ -22,7 +22,7 @@ The site's at [rhue.dev](https://rhue.dev) and the API docs are on [docs.rs](htt
 
 ```toml
 [dependencies]
-rhue = "2"
+rhue = "3"
 ```
 
 ```rust
@@ -59,7 +59,7 @@ heap after churn: 82 KB
 
 ## ✨ Status
 
-3.0.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model). What's in it:
+3.1.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 made it faster). What's in it:
 
 - **Language** — Luau syntax, string interpolation, metatables and `setmetatable` classes, tail calls, coroutines, generic `for` with `__iter`, vectors
 - **Types** — gradual typing with `--!strict` and `--!nonstrict`, generics and type packs, narrowing and flow typing, read-only and write-only properties
@@ -116,20 +116,21 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 7.1 | 3.2 | – | 2.2× faster | – |
-| `callbacks` | 15.1 | 4.6 | – | 3.3× faster | – |
-| `classes` | 302 | 136 | – | 2.2× faster | – |
-| `closures` | 61.8 | 22.4 | 407 | 2.8× faster | 6.6× slower |
-| `coroutines` | 77.9 | 33.9 | – | 2.3× faster | – |
-| `fib` | 34.0 | 13.3 | 258 | 2.6× faster | 7.6× slower |
-| `loops` | 89.4 | 78.3 | 1346 | 1.1× faster | 15× slower |
-| `methods` | 154 | 70.1 | 611 | 2.2× faster | 4.0× slower |
-| `patterns` | 206 | 105 | – | 2.0× faster | – |
-| `strings` | 74.8 | 53.6 | 395 | 1.4× faster | 5.3× slower |
-| `tables` | 66.6 | 37.4 | 349 | 1.8× faster | 5.2× slower |
+| `arrays` | 5.5 | 3.1 | 35.3 | 1.8× faster | 6.4× slower |
+| `callbacks` | 12.4 | 4.5 | 93.6 | 2.8× faster | 7.5× slower |
+| `classes` | 297 | 143 | 1915 | 2.1× faster | 6.4× slower |
+| `closures` | 57.8 | 21.8 | 454 | 2.7× faster | 7.9× slower |
+| `coroutines` | 75.4 | 34.5 | 286 | 2.2× faster | 3.8× slower |
+| `fib` | 32.9 | 12.4 | 294 | 2.7× faster | 8.9× slower |
+| `instances` | 43.6 | 52.4 | 174 | 1.2× slower | 4.0× slower |
+| `loops` | 87.1 | 74.2 | 1279 | 1.2× faster | 15× slower |
+| `methods` | 164 | 69.5 | 682 | 2.4× faster | 4.2× slower |
+| `patterns` | 143 | 112 | 3318 | 1.3× faster | 23× slower |
+| `strings` | 46.8 | 43.2 | 428 | 1.1× faster | 9.1× slower |
+| `tables` | 61.9 | 33.9 | 377 | 1.8× faster | 6.1× slower |
 <!-- bench-table:end -->
 
-Measured at M23. Luau's had years of tuning and it shows, though plain arithmetic loops are about even. Rhai walks a syntax tree, so it's not close. Progress gets tracked with the instruction counts in `bench/counts.json`, older milestones' numbers are in [`docs/DESIGN.md`](docs/DESIGN.md). Also these are my own benchmarks, so they lean a bit toward what I tuned for.
+Measured after 3.0 plus four rounds of perf work, release builds with default features, on a different machine than the M23 numbers, so only the ratios carry over. Luau's had years of tuning and it shows, though plain arithmetic loops are about even, and host objects are where Rhue comes out ahead. Rhai walks a syntax tree, so it's not close. Progress gets tracked with the instruction counts in `bench/counts.json`, older milestones' numbers are in [`docs/DESIGN.md`](docs/DESIGN.md). Also these are my own benchmarks, so they lean a bit toward what I tuned for.
 
 ## 🧪 Examples
 

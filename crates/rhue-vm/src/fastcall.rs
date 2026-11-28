@@ -85,7 +85,7 @@ fn function(v: Value) -> Option<FnRef> {
 /// `n` as an integer, if it is one (what `int` in `stdlib` accepts).
 fn integer(v: Value) -> Option<i64> {
     match v {
-        Value::Number(n) if n.fract() == 0.0 => Some(n as i64),
+        Value::Number(n) if rhue_bytecode::is_integer(n) => Some(n as i64),
         _ => None,
     }
 }

@@ -108,6 +108,25 @@ local k: string = bb:Kind()",
 }
 
 #[test]
+fn number_properties_on_handles_still_error_like_before() {
+    // a plain number setter skips the native call, so the long way has to be
+    // what still catches a wrong value
+    let mut e = Engine::new();
+    let t = tree(&mut e);
+    e.extend_class(&t.shape)
+        .setter("Size", |h: &Handle, v: f64| h.size.set(v));
+    let b = e.context().create_object(&t.boxed, Handle::new("crate"));
+    e.set_global("b", b);
+    let got = e.eval("b.Size = 5 return b.Size").unwrap();
+    assert_eq!(got, [Value::Number(5.0)]);
+    let err = e.eval("b.Size = 'big'").unwrap_err().to_string();
+    assert!(
+        err.contains("invalid value for 'Size' of Shape (number expected, got string)"),
+        "{err}"
+    );
+}
+
+#[test]
 fn errors_name_the_class() {
     let mut e = Engine::new();
     let t = tree(&mut e);

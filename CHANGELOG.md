@@ -6,6 +6,28 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.1.0] - 2026-11-28
+
+Faster, four rounds of perf work after 3.0. Host objects got the most out of it: `instances` runs in about half the instructions it did, and Rhue beats Luau there now. It's a minor, nothing in the API changed, but two things can show. Closures that capture nothing compare equal now, the way they do in Luau, and saved chunks are format 5 (4 still loads).
+
+- Fix: Faster table indexing with numbers. Checking a key was a whole number went through libm on most x86-64 builds.
+- Fix: The collector runs less often for scripts that make lots of closures. They were being charged for constants they share.
+- Fix: `..`, string interpolation and `tostring` allocate less, and whole numbers format without going through float formatting.
+- Fix: `string.match`, `gmatch` and `gsub` stop copying every capture twice, and `gsub` hands back the original string when it replaced nothing.
+- Fix: Tail calls don't allocate anymore once a few have run.
+- Fix: Appending to a list (`t[#t + 1] = v`, `table.move` onto the end) skips the hash part when there isn't one.
+- Fix: Registered functions are cheaper to call. The calling frame only gets moved aside when the function actually calls back into a script, and numbers, booleans and vectors convert straight from the VM's values.
+- Fix: Number, boolean and vector properties on userdata and handle classes get read and written without a native call. Anything else, wrong types and busy objects included, takes the old path and errors the same way.
+- Fix: Passing a host object to a registered function costs one allocation less, and keeping objects pinned for the host doesn't use SipHash anymore.
+- Fix: Setting a property on a host object stopped pinning the object just to skip past it.
+- Fix: Making a closure is cheaper when it captures locals nothing ever writes. They get copied in when the closure's made, so there's no open upvalue to track and close later.
+- Fix: A closure that would come out the same every time gets made once and reused, like Luau's `DUPCLOSURE`: one capturing nothing, or only top-level locals nothing writes. That means `mk() == mk()` is now `true` for `local function mk() return function() end end`, same as in Luau.
+- Fix: Saved chunks are format 5 now. Format 4 chunks (everything 1.0 to 3.0 saved) still load, and an older Rhue refuses a format 5 chunk instead of misreading it.
+- Fix: `string.find`, `match`, `gmatch` and `gsub` skip straight to where a match could start when the pattern begins with a plain character, a class like `%d` or a set, instead of trying every position.
+- Fix: Builtins with a fast path (`math.floor`, `math.max` and friends) put their result straight into place when the call wants one value.
+- Fix: Script functions called from natives (a `table.sort` comparator, a `gsub` replacement function) hand back their results without going through a growable list.
+- Fix: The README said to add `rhue = "2"`, it says `"3"` now.
+
 ## [3.0.0] - 2026-11-28
 
 The class model. One Rust type can stand behind a whole tree of classes now, host objects keep their identity, they can have operators, and definitions files let the tools check scripts without the host. Plus everything that was going to be 2.3, since that never got its own release.

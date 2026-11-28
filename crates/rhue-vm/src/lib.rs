@@ -64,7 +64,7 @@ pub use smallvec::{SmallVec, smallvec};
 pub use table::{Key, KeyError, Table};
 pub use value::{Value, vector_text};
 
-use rhue_bytecode::{ArithOp, Constant, Instr, Op, Proto, arith, format_number};
+use rhue_bytecode::{ArithOp, Constant, Instr, Op, Proto, arith, format_number, write_number};
 use rhue_common::{Diagnostic, SourceFile, Span};
 
 /// Max call depth before `stack overflow`, unless a host sets a lower one
@@ -247,16 +247,57 @@ impl Drop for NativeCtx<'_> {
     }
 }
 
+/// A native's calling frame, split off from its [`NativeCtx`] so the host
+/// layer can hold the VM and park the frame later, only when it needs to.
+#[doc(hidden)]
+pub struct Parker<'a> {
+    caller: Option<&'a mut Frame>,
+    parked: &'a mut bool,
+}
+
+impl Parker<'_> {
+    /// Moves the calling frame into `vm`'s frame list (once). `vm` has to be
+    /// the one the native runs in.
+    #[inline]
+    pub fn park(&mut self, vm: &mut Vm) {
+        if !*self.parked
+            && let Some(f) = self.caller.as_deref_mut()
+        {
+            park_frame(vm, f);
+            *self.parked = true;
+        }
+    }
+}
+
+#[inline(never)]
+fn park_frame(vm: &mut Vm, f: &mut Frame) {
+    let placeholder = vm.placeholder_frame(f.closure);
+    vm.frames.push(std::mem::replace(f, placeholder));
+}
+
 impl NativeCtx<'_> {
     /// Moves the calling frame into the VM's frame list (once).
     fn park(&mut self) {
         if !self.parked
             && let Some(f) = self.caller.as_deref_mut()
         {
-            let placeholder = self.vm.placeholder_frame(f.closure);
-            self.vm.frames.push(std::mem::replace(f, placeholder));
+            park_frame(self.vm, f);
             self.parked = true;
         }
+    }
+
+    /// The VM without parking the caller, plus what parks it later. Whoever
+    /// holds the VM has to park before running a script, collecting garbage
+    /// or looking at the call stack.
+    #[doc(hidden)]
+    pub fn split(&mut self) -> (&mut Vm, Parker<'_>) {
+        (
+            self.vm,
+            Parker {
+                caller: self.caller.as_deref_mut(),
+                parked: &mut self.parked,
+            },
+        )
     }
 
     pub fn heap(&self) -> &Heap {
@@ -446,6 +487,19 @@ impl TailTrail {
 
 const ALL_RESULTS: u32 = u32::MAX;
 
+/// The VM's scratch buffer, emptied. One that got huge gets dropped instead of
+/// holding on to its memory (a free function so the register window can stay
+/// borrowed)
+#[inline]
+fn take_scratch(scratch: &mut String) -> String {
+    let mut out = std::mem::take(scratch);
+    if out.capacity() > 64 * 1024 {
+        out = String::new();
+    }
+    out.clear();
+    out
+}
+
 impl Frame {
     /// The values this frame keeps alive besides its registers.
     pub(crate) fn for_each_root(&self, mut mark: impl FnMut(Value)) {
@@ -576,10 +630,32 @@ pub const CLASS_OPERATORS: [&str; 16] = [
 enum Member {
     Method(Value),
     Property {
-        get: Option<NativeFn>,
-        set: Option<NativeFn>,
+        get: Option<Accessor<FieldGet>>,
+        set: Option<Accessor<FieldSet>>,
     },
 }
+
+/// A property's getter or setter: the native, plus maybe a shortcut that
+/// skips the native call for the values it can handle.
+#[derive(Clone)]
+struct Accessor<F> {
+    full: NativeFn,
+    field: Option<F>,
+}
+
+impl<F> Accessor<F> {
+    fn new(full: NativeFn, field: Option<F>) -> Self {
+        Accessor { full, field }
+    }
+}
+
+/// A getter that reads a host object's data directly, no native call. `None`
+/// hands the read to the property's full getter (which also makes any error).
+pub type FieldGet = Rc<dyn Fn(&dyn std::any::Any) -> Option<Value>>;
+
+/// A setter that writes a host object's data directly. `false` hands the write
+/// to the full setter.
+pub type FieldSet = Rc<dyn Fn(&dyn std::any::Any, Value) -> bool>;
 
 impl Class {
     fn member(&self, k: StrRef) -> Option<&Member> {
@@ -603,7 +679,7 @@ impl Class {
     }
 }
 
-type PinTable = Rc<RefCell<HashMap<PinKey, usize>>>;
+type PinTable = Rc<RefCell<FxHashMap<PinKey, usize>>>;
 
 /// The bit marking an instruction cache cell as a userdata method's class and
 /// slot, see [`ud_method`].
@@ -839,7 +915,7 @@ impl Interrupt {
 /// holds it. Unpins on drop.
 pub struct Pin {
     key: PinKey,
-    pins: Weak<RefCell<HashMap<PinKey, usize>>>,
+    pins: Weak<RefCell<FxHashMap<PinKey, usize>>>,
     vm_id: u64,
 }
 
@@ -859,10 +935,10 @@ impl Drop for Pin {
     fn drop(&mut self) {
         if let Some(pins) = self.pins.upgrade() {
             let mut pins = pins.borrow_mut();
-            if let Some(n) = pins.get_mut(&self.key) {
-                *n -= 1;
-                if *n == 0 {
-                    pins.remove(&self.key);
+            if let std::collections::hash_map::Entry::Occupied(mut n) = pins.entry(self.key) {
+                *n.get_mut() -= 1;
+                if *n.get() == 0 {
+                    n.remove();
                 }
             }
         }
@@ -886,6 +962,16 @@ pub struct Vm {
     /// Open upvalues sorted by stack index (new ones are almost always above
     /// the old ones, so it's a push).
     open_upvalues: Vec<(usize, UpvalRef)>,
+    /// Trails from returned frames, so tail calls don't malloc a new one each
+    /// time
+    #[expect(
+        clippy::vec_box,
+        reason = "frames hold the box, so handing a pooled one back is what saves the malloc"
+    )]
+    trail_pool: Vec<Box<TailTrail>>,
+    /// Where `..` and interpolation build their result, kept between uses so a
+    /// result that's already interned costs no allocation at all
+    scratch: String,
     instruction_limit: Option<u64>,
     /// How deep calls can nest in one thread ([`Vm::set_max_call_depth`]).
     max_frames: usize,
@@ -957,7 +1043,7 @@ pub struct Vm {
     ud_types: Vec<Class>,
     ud_type_ids: HashMap<std::any::TypeId, u32>,
     /// What the host put on `vector` past `x`, `y` and `z`.
-    vector_members: HashMap<StrRef, Member>,
+    vector_members: FxHashMap<StrRef, Member>,
     /// Data the embedding layer keeps with the VM (the `rhue` crate keeps its
     /// type-checking environment here).
     host_data: Option<Box<dyn std::any::Any>>,
@@ -978,6 +1064,33 @@ const REG_WINDOW: usize = 256 + 8;
 
 /// A native's arguments, copied off the stack (inline for up to 8).
 type ArgBuf = SmallVec<[Value; 8]>;
+
+/// Whether closure `last` captured what a new closure of the same prototype,
+/// made under `parent` with registers `regs`, would: the same shared cells, and
+/// copies of identical values.
+fn same_captures(last: &LuaClosure, parent: &LuaClosure, regs: &[Value]) -> bool {
+    last.proto
+        .upvalues
+        .iter()
+        .zip(last.upvalues.iter())
+        .all(|(d, cell)| {
+            if !d.in_stack {
+                Rc::ptr_eq(cell, &parent.upvalues[d.index as usize])
+            } else {
+                d.by_value
+                    && matches!(cell.get(), Upvalue::Closed(v) if identical(v, regs[d.index as usize]))
+            }
+        })
+}
+
+/// The same value, bit for bit (`0` and `-0` aren't, a NaN is itself).
+fn identical(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.to_bits() == y.to_bits(),
+        (Value::Vector(x), Value::Vector(y)) => x.map(f32::to_bits) == y.map(f32::to_bits),
+        _ => a == b,
+    }
+}
 
 impl Default for Vm {
     fn default() -> Self {
@@ -1023,10 +1136,12 @@ impl Vm {
             stack_top: 0,
             frames: Vec::new(),
             open_upvalues: Vec::new(),
+            trail_pool: Vec::new(),
+            scratch: String::new(),
             instruction_limit: None,
             max_frames: MAX_FRAMES,
             output: Box::new(|line| println!("{line}")),
-            pins: Rc::new(RefCell::new(HashMap::new())),
+            pins: Rc::new(RefCell::new(FxHashMap::default())),
             string_methods: None,
             internal_roots: Vec::new(),
             native_roots: Vec::new(),
@@ -1046,7 +1161,7 @@ impl Vm {
             }),
             ud_types: Vec::new(),
             ud_type_ids: HashMap::new(),
-            vector_members: HashMap::new(),
+            vector_members: FxHashMap::default(),
             host_data: None,
         }
     }
@@ -1541,15 +1656,25 @@ impl Vm {
 
     /// `obj.name` calls `get(obj)` and takes its first result.
     pub fn add_getter(&mut self, ty: u32, name: &str, get: NativeFn) {
+        self.add_field_getter(ty, name, get, None);
+    }
+
+    /// [`add_getter`](Self::add_getter) with a shortcut that reads the object
+    /// without calling `get`, see [`FieldGet`].
+    pub fn add_field_getter(
+        &mut self,
+        ty: u32,
+        name: &str,
+        get: NativeFn,
+        field: Option<FieldGet>,
+    ) {
+        let get = Some(Accessor::new(get, field));
         self.change_member(ty, name, |old| match old {
             Some(Member::Property { set, .. }) => Member::Property {
-                get: Some(get),
+                get,
                 set: set.clone(),
             },
-            _ => Member::Property {
-                get: Some(get),
-                set: None,
-            },
+            _ => Member::Property { get, set: None },
         });
     }
 
@@ -1566,7 +1691,7 @@ impl Vm {
         self.vector_members.insert(
             k,
             Member::Property {
-                get: Some(get),
+                get: Some(Accessor::new(get, None)),
                 set: None,
             },
         );
@@ -1584,7 +1709,7 @@ impl Vm {
         let get = match key {
             Value::String(k) => match self.vector_members.get(&k) {
                 Some(Member::Method(m)) => return Ok(*m),
-                Some(Member::Property { get: Some(get), .. }) => Some(get.clone()),
+                Some(Member::Property { get: Some(get), .. }) => Some(get.full.clone()),
                 _ => None,
             },
             _ => None,
@@ -1601,15 +1726,25 @@ impl Vm {
 
     /// `obj.name = v` calls `set(obj, v)`.
     pub fn add_setter(&mut self, ty: u32, name: &str, set: NativeFn) {
+        self.add_field_setter(ty, name, set, None);
+    }
+
+    /// [`add_setter`](Self::add_setter) with a shortcut that writes the
+    /// object without calling `set`, see [`FieldSet`].
+    pub fn add_field_setter(
+        &mut self,
+        ty: u32,
+        name: &str,
+        set: NativeFn,
+        field: Option<FieldSet>,
+    ) {
+        let set = Some(Accessor::new(set, field));
         self.change_member(ty, name, |old| match old {
             Some(Member::Property { get, .. }) => Member::Property {
                 get: get.clone(),
-                set: Some(set),
+                set,
             },
-            _ => Member::Property {
-                get: None,
-                set: Some(set),
-            },
+            _ => Member::Property { get: None, set },
         });
     }
 
@@ -1664,7 +1799,14 @@ impl Vm {
         };
         let get = match ty.member(k) {
             Some(Member::Method(m)) => return Ok(*m),
-            Some(Member::Property { get: Some(get), .. }) => get.clone(),
+            Some(Member::Property { get: Some(get), .. }) => {
+                if let Some(field) = &get.field
+                    && let Some(v) = field(&*self.heap.userdata(u).data)
+                {
+                    return Ok(v);
+                }
+                get.full.clone()
+            }
             Some(Member::Property { get: None, .. }) => return Err(self.no_member(f, pc, u, k)),
             None => match ty.index.clone() {
                 Some(hook) => return self.ud_index_hook(f, pc, u, k, &hook),
@@ -1724,7 +1866,14 @@ impl Vm {
             return Err(self.throw(f, pc, msg));
         };
         let set = match ty.member(k) {
-            Some(Member::Property { set: Some(set), .. }) => set.clone(),
+            Some(Member::Property { set: Some(set), .. }) => {
+                if let Some(field) = &set.field
+                    && field(&*self.heap.userdata(u).data, value)
+                {
+                    return Ok(());
+                }
+                set.full.clone()
+            }
             other => {
                 let what = match other {
                     Some(Member::Property { .. }) => "a read-only member",
@@ -1776,28 +1925,51 @@ impl Vm {
     /// `CLOSURE`, a closure over nested prototype `index` of `parent` capturing
     /// registers from the frame at `base`. Kept out of line so the dispatch
     /// loop stays small.
+    ///
+    /// For a prototype the compiler marked `shared`, the last closure made
+    /// here comes back instead of a new one when it captured the same cells
+    /// and identical copies, like Luau's `DUPCLOSURE`.
     #[inline(never)]
     fn new_closure(&mut self, parent: &LuaClosure, index: usize, base: usize) -> FnRef {
-        let child = parent.proto.protos[index].clone();
+        let child = &parent.proto.protos[index];
+        let tree = &parent.tree.children[index];
+        if child.shared
+            && let Some(r) = tree.last_closure.get()
+            && let Some(Function::Lua(last)) = self.heap.live_function(r)
+            && Rc::ptr_eq(&last.proto, child)
+            && last.env == parent.env
+            && same_captures(last, parent, &self.stack[base..])
+        {
+            return r;
+        }
+        let mut reusable = child.shared;
         let upvalues: Rc<[UpvalRef]> = child
             .upvalues
             .iter()
             .map(|d| {
-                if d.in_stack {
-                    self.find_upvalue(base + d.index as usize)
-                } else {
+                if !d.in_stack {
                     parent.upvalues[d.index as usize].clone()
+                } else if d.by_value {
+                    let v = self.stack[base + d.index as usize];
+                    self.heap.alloc_upvalue(Upvalue::Closed(v))
+                } else {
+                    reusable = false;
+                    self.find_upvalue(base + d.index as usize)
                 }
             })
             .collect();
-        let tree = parent.tree.children[index].clone();
-        self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
-            proto: child,
+        let tree = tree.clone();
+        let r = self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
+            proto: child.clone(),
             upvalues,
             constants: tree.values.clone(),
-            tree,
+            tree: tree.clone(),
             env: parent.env,
-        })))
+        })));
+        if reusable {
+            tree.last_closure.set(Some(r));
+        }
+        r
     }
 
     /// Runs a main-chunk prototype to the end and returns what it returned.
@@ -2736,6 +2908,12 @@ impl Vm {
                     let mut args = [Value::Nil; 3];
                     args[..nargs].copy_from_slice(&self.stack[func_slot + 1..][..nargs]);
                     if let Some(out) = fast(self, &args[..nargs]) {
+                        // one result into the callee's slot, almost every
+                        // `math.floor(x)`. the slot's in the frame already
+                        if let (Fast::One(v), Some(1)) = (out, want) {
+                            self.stack[func_slot] = v;
+                            return Ok(());
+                        }
                         let end = match out {
                             Fast::One(v) => self.place_results(func_slot, &[v], want),
                             Fast::Two(v, w) => self.place_results(func_slot, &[v, w], want),
@@ -2818,7 +2996,11 @@ impl Vm {
         frame.protected = f.protected;
         frame.xpcall = f.xpcall;
         frame.cond = f.cond;
-        let mut trail = f.trail.take().unwrap_or_default();
+        let mut trail = f
+            .trail
+            .take()
+            .or_else(|| self.trail_pool.pop())
+            .unwrap_or_default();
         trail.push(TailSite {
             closure: f.closure,
             pc: f.pc as u32,
@@ -2827,6 +3009,14 @@ impl Vm {
         frame.trail = Some(trail);
         *f = frame;
         Ok(())
+    }
+
+    #[inline(never)]
+    fn recycle_trail(&mut self, mut trail: Box<TailTrail>) {
+        if self.trail_pool.len() < 16 {
+            *trail = TailTrail::default();
+            self.trail_pool.push(trail);
+        }
     }
 
     /// `pcall(g, ...)`, calls `g` so errors come back as `false, value` instead
@@ -3288,11 +3478,11 @@ impl Vm {
                                 return Err(self.out_of_memory(f, at));
                             }
                         }
-                        let mut out = String::new();
+                        let mut out = take_scratch(&mut self.scratch);
                         for v in [l, r] {
                             match v {
                                 Value::String(s) => out.push_str(self.heap.get(s)),
-                                Value::Number(n) => out.push_str(&format_number(n)),
+                                Value::Number(n) => write_number(&mut out, n),
                                 _ => {
                                     sync!();
                                     self.concat_meta(f, at, (l, r), base + a)?;
@@ -3300,7 +3490,8 @@ impl Vm {
                                 }
                             }
                         }
-                        regs[a] = Value::String(self.heap.intern_owned(out));
+                        regs[a] = Value::String(self.heap.intern(&out));
+                        self.scratch = out;
                         gc!();
                     }
 
@@ -3688,11 +3879,11 @@ impl Vm {
                         if self.heap.would_exceed(size) {
                             return Err(self.out_of_memory(f, at));
                         }
-                        let mut out = String::new();
+                        let mut out = take_scratch(&mut self.scratch);
                         for i in 0..c {
                             match self.stack[from + i] {
                                 Value::String(s) => out.push_str(self.heap.get(s)),
-                                Value::Number(x) => out.push_str(&format_number(x)),
+                                Value::Number(x) => write_number(&mut out, x),
                                 // might have `__tostring`
                                 v @ (Value::Table(_) | Value::UserData(_))
                                     if self.metatable_of(v).is_some() =>
@@ -3706,7 +3897,8 @@ impl Vm {
                                 other => out.push_str(&self.display(other)),
                             }
                         }
-                        self.stack[base + a] = Value::String(self.heap.intern_owned(out));
+                        self.stack[base + a] = Value::String(self.heap.intern(&out));
+                        self.scratch = out;
                         gc!();
                     }
                     Op::TailCall => {
@@ -3738,7 +3930,17 @@ impl Vm {
                         let end = if c != 0 { *top } else { a + b };
                         self.close_upvalues(base);
                         if self.frames.len() == self.boundary {
-                            let mut values = Rets::with_capacity(end - a + 1);
+                            let n = end - a;
+                            if n <= 3 && !f.protected {
+                                // a callback's few results (a sort comparator's
+                                // one), by hand into the inline buffer
+                                let mut buf = [Value::Nil; 3];
+                                for (i, slot) in buf.iter_mut().enumerate().take(n) {
+                                    *slot = self.stack[a + i];
+                                }
+                                return Ok(Rets::from_buf_and_len(buf, n));
+                            }
+                            let mut values = Rets::with_capacity(n + 1);
                             if f.protected {
                                 values.push(Value::Bool(true));
                             }
@@ -3773,6 +3975,9 @@ impl Vm {
                             None => *top = ret_to + count,
                         }
                         let cond = f.cond;
+                        if let Some(trail) = f.trail.take() {
+                            self.recycle_trail(trail);
+                        }
                         *f = self.frames.pop().expect("frames above the boundary");
                         // a comparison metamethod, its result picks the jump
                         if let Some(expect) = cond {

@@ -70,6 +70,54 @@ pub fn floor(x: f64) -> f64 {
     }
 }
 
+/// `x.fract() == 0.0` without the libm `trunc` that `fract` turns into, same
+/// as [`floor`]. False for infinities and NaN, true for -0.0.
+#[inline]
+pub fn is_integer(x: f64) -> bool {
+    // from 2^52 up every finite double is an integer
+    if x.abs() < 4_503_599_627_370_496.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "under 2^52, checked just above"
+        )]
+        let t = x as i64 as f64;
+        t == x
+    } else {
+        x.is_finite()
+    }
+}
+
+/// [`format_number`] onto the end of `out`. Whole numbers (the usual case,
+/// `"item" .. i`) skip the float formatting and the extra `String`.
+#[inline]
+pub fn write_number(out: &mut String, n: f64) {
+    // under 2^53 a whole number prints as its digits, same as `{n}` does.
+    // -0.0 goes the slow way for its sign
+    if n.abs() < 9_007_199_254_740_992.0 && is_integer(n) && !(n == 0.0 && n.is_sign_negative()) {
+        #[expect(clippy::cast_possible_truncation, reason = "a whole number under 2^53")]
+        let i = n as i64;
+        let mut digits = [0u8; 20];
+        let mut at = digits.len();
+        let mut u = i.unsigned_abs();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (u % 10) as u8;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        if i < 0 {
+            out.push('-');
+        }
+        for &d in &digits[at..] {
+            out.push(char::from(d));
+        }
+    } else {
+        out.push_str(&format_number(n));
+    }
+}
+
 /// Formats a number like Luau's `tostring`: whole numbers print without a
 /// fraction (`3`), others use the shortest form that round-trips (`0.1`), and
 /// really big or small ones get an exponent (`1e+20`).
@@ -152,6 +200,7 @@ mod tests {
                 want.to_bits() == got.to_bits() || (want.is_nan() && got.is_nan()),
                 "floor({x:e}) = {got:e}, want {want:e}"
             );
+            assert_eq!(is_integer(x), x.fract() == 0.0, "is_integer({x:e})");
         }
     }
     use super::*;
@@ -205,5 +254,39 @@ mod tests {
             assert_eq!(format_number(n), want, "formatting {n:?}");
         }
         assert_eq!(format_number(f64::NAN), "nan");
+    }
+
+    #[test]
+    fn write_number_matches_format_number() {
+        let mut xs = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            9.0,
+            10.0,
+            -10.0,
+            1e15,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            -9_007_199_254_740_991.0,
+            1e16,
+            0.5,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..100_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            xs.push(f64::from_bits(seed));
+            xs.push((seed % 20_000_001) as f64 - 10_000_000.0);
+        }
+        for x in xs {
+            let mut out = String::from("x");
+            write_number(&mut out, x);
+            assert_eq!(out, format!("x{}", format_number(x)), "writing {x:e}");
+        }
     }
 }
