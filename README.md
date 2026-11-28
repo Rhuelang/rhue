@@ -22,7 +22,7 @@ The site's at [rhue.dev](https://rhue.dev) and the API docs are on [docs.rs](htt
 
 ```toml
 [dependencies]
-rhue = "2"
+rhue = "3"
 ```
 
 ```rust
@@ -59,7 +59,7 @@ heap after churn: 82 KB
 
 ## ✨ Status
 
-3.0.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model). What's in it:
+3.1.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 made it faster). What's in it:
 
 - **Language** — Luau syntax, string interpolation, metatables and `setmetatable` classes, tail calls, coroutines, generic `for` with `__iter`, vectors
 - **Types** — gradual typing with `--!strict` and `--!nonstrict`, generics and type packs, narrowing and flow typing, read-only and write-only properties

@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.1.0] - 2026-11-28
+
+Faster, four rounds of perf work after 3.0. Host objects got the most out of it: `instances` runs in about half the instructions it did, and Rhue beats Luau there now. It's a minor, nothing in the API changed, but two things can show. Closures that capture nothing compare equal now, the way they do in Luau, and saved chunks are format 5 (4 still loads).
 
 - Fix: Faster table indexing with numbers. Checking a key was a whole number went through libm on most x86-64 builds.
 - Fix: The collector runs less often for scripts that make lots of closures. They were being charged for constants they share.
@@ -24,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `string.find`, `match`, `gmatch` and `gsub` skip straight to where a match could start when the pattern begins with a plain character, a class like `%d` or a set, instead of trying every position.
 - Fix: Builtins with a fast path (`math.floor`, `math.max` and friends) put their result straight into place when the call wants one value.
 - Fix: Script functions called from natives (a `table.sort` comparator, a `gsub` replacement function) hand back their results without going through a growable list.
+- Fix: The README said to add `rhue = "2"`, it says `"3"` now.
 
 ## [3.0.0] - 2026-11-28
 
