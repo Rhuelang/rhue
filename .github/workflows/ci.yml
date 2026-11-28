@@ -152,6 +152,18 @@ jobs:
       # its own workspace, so nothing else builds it
       - name: Build the Luau/Rhai comparison
         run: cargo build --release --locked --manifest-path bench/compare/Cargo.toml
+      # one run each, so a missing or wrong port (results checked against the
+      # script's `-- expect:` line) fails here and not on rhue.dev
+      - name: Run the Luau/Rhai comparison
+        run: cargo run --release --locked --manifest-path bench/compare/Cargo.toml -- --runs 1
+      # the site's table wants all three numbers on every row
+      - name: Every row has Rhue, Luau and Rhai times
+        run: |
+          missing=$(jq -r '.rows[] | select([.rhue, .luau, .rhai] | map(type == "number") | all | not) | .name' bench/results.json)
+          if [ -n "$missing" ]; then
+            echo "bench/results.json rows missing a time: $missing"
+            exit 1
+          fi
 
   audit:
     name: Advisories
