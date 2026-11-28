@@ -208,7 +208,7 @@ macro_rules! integers {
             fn from_value(value: Value, _: &mut Context<'_>) -> Result<Self, ConversionError> {
                 match value {
                     Value::Number(n)
-                        if n.fract() == 0.0 && n >= <$t>::MIN as f64 && n <= <$t>::MAX as f64 =>
+                        if rhue_bytecode::is_integer(n) && n >= <$t>::MIN as f64 && n <= <$t>::MAX as f64 =>
                     {
                         Ok(n as $t)
                     }

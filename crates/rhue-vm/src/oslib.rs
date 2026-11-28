@@ -102,7 +102,7 @@ fn os_time(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut field = |name: &str, default: Option<i64>| -> Result<i64, NativeError> {
         let key = ctx.string(name);
         match ctx.heap().table(t).get(key) {
-            Value::Number(n) if n.fract() == 0.0 => Ok(n as i64),
+            Value::Number(n) if rhue_bytecode::is_integer(n) => Ok(n as i64),
             Value::Nil => default.ok_or_else(|| {
                 NativeError::Message(format!("field '{name}' missing in date table"))
             }),

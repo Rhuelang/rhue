@@ -64,7 +64,7 @@ pub use smallvec::{SmallVec, smallvec};
 pub use table::{Key, KeyError, Table};
 pub use value::{Value, vector_text};
 
-use rhue_bytecode::{ArithOp, Constant, Instr, Op, Proto, arith, format_number};
+use rhue_bytecode::{ArithOp, Constant, Instr, Op, Proto, arith, format_number, write_number};
 use rhue_common::{Diagnostic, SourceFile, Span};
 
 /// Max call depth before `stack overflow`, unless a host sets a lower one
@@ -445,6 +445,19 @@ impl TailTrail {
 }
 
 const ALL_RESULTS: u32 = u32::MAX;
+
+/// The VM's scratch buffer, emptied. One that got huge gets dropped instead of
+/// holding on to its memory (a free function so the register window can stay
+/// borrowed)
+#[inline]
+fn take_scratch(scratch: &mut String) -> String {
+    let mut out = std::mem::take(scratch);
+    if out.capacity() > 64 * 1024 {
+        out = String::new();
+    }
+    out.clear();
+    out
+}
 
 impl Frame {
     /// The values this frame keeps alive besides its registers.
@@ -886,6 +899,12 @@ pub struct Vm {
     /// Open upvalues sorted by stack index (new ones are almost always above
     /// the old ones, so it's a push).
     open_upvalues: Vec<(usize, UpvalRef)>,
+    /// Trails from returned frames, so tail calls don't malloc a new one each
+    /// time
+    trail_pool: Vec<Box<TailTrail>>,
+    /// Where `..` and interpolation build their result, kept between uses so a
+    /// result that's already interned costs no allocation at all
+    scratch: String,
     instruction_limit: Option<u64>,
     /// How deep calls can nest in one thread ([`Vm::set_max_call_depth`]).
     max_frames: usize,
@@ -1023,6 +1042,8 @@ impl Vm {
             stack_top: 0,
             frames: Vec::new(),
             open_upvalues: Vec::new(),
+            trail_pool: Vec::new(),
+            scratch: String::new(),
             instruction_limit: None,
             max_frames: MAX_FRAMES,
             output: Box::new(|line| println!("{line}")),
@@ -2818,7 +2839,11 @@ impl Vm {
         frame.protected = f.protected;
         frame.xpcall = f.xpcall;
         frame.cond = f.cond;
-        let mut trail = f.trail.take().unwrap_or_default();
+        let mut trail = f
+            .trail
+            .take()
+            .or_else(|| self.trail_pool.pop())
+            .unwrap_or_default();
         trail.push(TailSite {
             closure: f.closure,
             pc: f.pc as u32,
@@ -2827,6 +2852,14 @@ impl Vm {
         frame.trail = Some(trail);
         *f = frame;
         Ok(())
+    }
+
+    #[inline(never)]
+    fn recycle_trail(&mut self, mut trail: Box<TailTrail>) {
+        if self.trail_pool.len() < 16 {
+            *trail = TailTrail::default();
+            self.trail_pool.push(trail);
+        }
     }
 
     /// `pcall(g, ...)`, calls `g` so errors come back as `false, value` instead
@@ -3288,11 +3321,11 @@ impl Vm {
                                 return Err(self.out_of_memory(f, at));
                             }
                         }
-                        let mut out = String::new();
+                        let mut out = take_scratch(&mut self.scratch);
                         for v in [l, r] {
                             match v {
                                 Value::String(s) => out.push_str(self.heap.get(s)),
-                                Value::Number(n) => out.push_str(&format_number(n)),
+                                Value::Number(n) => write_number(&mut out, n),
                                 _ => {
                                     sync!();
                                     self.concat_meta(f, at, (l, r), base + a)?;
@@ -3300,7 +3333,8 @@ impl Vm {
                                 }
                             }
                         }
-                        regs[a] = Value::String(self.heap.intern_owned(out));
+                        regs[a] = Value::String(self.heap.intern(&out));
+                        self.scratch = out;
                         gc!();
                     }
 
@@ -3688,11 +3722,11 @@ impl Vm {
                         if self.heap.would_exceed(size) {
                             return Err(self.out_of_memory(f, at));
                         }
-                        let mut out = String::new();
+                        let mut out = take_scratch(&mut self.scratch);
                         for i in 0..c {
                             match self.stack[from + i] {
                                 Value::String(s) => out.push_str(self.heap.get(s)),
-                                Value::Number(x) => out.push_str(&format_number(x)),
+                                Value::Number(x) => write_number(&mut out, x),
                                 // might have `__tostring`
                                 v @ (Value::Table(_) | Value::UserData(_))
                                     if self.metatable_of(v).is_some() =>
@@ -3706,7 +3740,8 @@ impl Vm {
                                 other => out.push_str(&self.display(other)),
                             }
                         }
-                        self.stack[base + a] = Value::String(self.heap.intern_owned(out));
+                        self.stack[base + a] = Value::String(self.heap.intern(&out));
+                        self.scratch = out;
                         gc!();
                     }
                     Op::TailCall => {
@@ -3773,6 +3808,9 @@ impl Vm {
                             None => *top = ret_to + count,
                         }
                         let cond = f.cond;
+                        if let Some(trail) = f.trail.take() {
+                            self.recycle_trail(trail);
+                        }
                         *f = self.frames.pop().expect("frames above the boundary");
                         // a comparison metamethod, its result picks the jump
                         if let Some(expect) = cond {

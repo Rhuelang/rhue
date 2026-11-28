@@ -149,7 +149,9 @@ fn frozen() -> Result<(), KeyError> {
 )]
 fn array_index(v: Value) -> Option<usize> {
     match v {
-        Value::Number(n) if n >= 1.0 && n.fract() == 0.0 && n <= (usize::MAX >> 1) as f64 => {
+        Value::Number(n)
+            if n >= 1.0 && n <= (usize::MAX >> 1) as f64 && rhue_bytecode::is_integer(n) =>
+        {
             Some(n as usize)
         }
         _ => None,
@@ -379,6 +381,11 @@ impl Table {
                 return Ok(());
             }
             if i == n + 1 && value != Value::Nil {
+                // appending to a plain list, nothing in the hash to clean up
+                if self.hash.len() == 0 {
+                    self.array.push(value);
+                    return Ok(());
+                }
                 // it might also be in the hash part (set before the array
                 // reached it), drop that copy
                 if let Some(k) = Key::from_value(key)?
@@ -459,8 +466,23 @@ impl Table {
                 self.array.pop();
             }
         }
-        for (i, &v) in values[inside..].iter().enumerate() {
-            self.set(Value::Number((at + (inside + i) as i64) as f64), v)?;
+        let mut done = inside;
+        // carrying on right past the end of a plain list: append the values up
+        // to the first nil in one go, which is what `set` would do one at a time
+        if at >= 1
+            && (at as usize).checked_add(done) == Some(self.array.len() + 1)
+            && self.hash.len() == 0
+        {
+            let rest = &values[done..];
+            let run = rest
+                .iter()
+                .position(|v| *v == Value::Nil)
+                .unwrap_or(rest.len());
+            self.array.extend_from_slice(&rest[..run]);
+            done += run;
+        }
+        for (i, &v) in values[done..].iter().enumerate() {
+            self.set(Value::Number((at + (done + i) as i64) as f64), v)?;
         }
         Ok(())
     }

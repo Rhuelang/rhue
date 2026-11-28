@@ -1,0 +1,6 @@
+- Fix: Faster table indexing with numbers. Checking a key was a whole number went through libm on most x86-64 builds.
+- Fix: The collector runs less often for scripts that make lots of closures. They were being charged for constants they share.
+- Fix: `..`, string interpolation and `tostring` allocate less, and whole numbers format without going through float formatting.
+- Fix: `string.match`, `gmatch` and `gsub` stop copying every capture twice, and `gsub` hands back the original string when it replaced nothing.
+- Fix: Tail calls don't allocate anymore once a few have run.
+- Fix: Appending to a list (`t[#t + 1] = v`, `table.move` onto the end) skips the hash part when there isn't one.

@@ -22,13 +22,18 @@ use crate::stdlib::{bad_arg, opt_int, text_arg};
 
 type R = Result<Rets, NativeError>;
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+/// `bytes` as a script string. Borrowed when it's valid UTF-8, which it almost
+/// always is, so only a cut through a character pays for the lossy copy
+fn str_value(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => ctx.string(s),
+        Err(_) => ctx.string(&String::from_utf8_lossy(bytes)),
+    }
 }
 
 fn capture_value(ctx: &mut NativeCtx<'_>, src: &[u8], c: Capture) -> Value {
     match c {
-        Capture::Str(a, b) => ctx.string(&text(&src[a..b])),
+        Capture::Str(a, b) => str_value(ctx, &src[a..b]),
         Capture::Pos(p) => Value::Number((p + 1) as f64),
     }
 }
@@ -190,8 +195,12 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     ctx.return_budget(&meter);
     let (out, n) = result?;
     ctx.reserve(out.len())?;
-    let result = text(&out);
-    Ok(smallvec![ctx.string(&result), Value::Number(n as f64)])
+    // nothing replaced, the subject comes back as it was
+    let result = match args[0] {
+        Value::String(_) if n == 0 => args[0],
+        _ => str_value(ctx, &out),
+    };
+    Ok(smallvec![result, Value::Number(n as f64)])
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -12,7 +12,7 @@ mod proto;
 mod serial;
 mod verify;
 
-pub use arith::{ArithOp, arith, floor, format_number};
+pub use arith::{ArithOp, arith, floor, format_number, is_integer, write_number};
 pub use instr::Instr;
 pub use op::Op;
 pub use proto::{Constant, InlineCache, LocalVar, Proto, TableTemplate, UpvalDesc, Verified};

@@ -226,7 +226,7 @@ pub(crate) fn num(args: &[Value], i: usize, fname: &str) -> Result<f64, NativeEr
 
 pub(crate) fn int(args: &[Value], i: usize, fname: &str) -> Result<i64, NativeError> {
     let n = num(args, i, fname)?;
-    if n.fract() != 0.0 {
+    if !rhue_bytecode::is_integer(n) {
         return Err(NativeError::Message(format!(
             "invalid argument #{} to '{fname}' (number has no integer representation)",
             i + 1
@@ -317,6 +317,10 @@ fn tostring(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     if let Some(s) = ctx.tostring_meta(v)? {
         return Ok(smallvec![s]);
     }
+    // already a string, no need to copy it out and intern it again
+    if let Value::String(_) = v {
+        return Ok(smallvec![v]);
+    }
     let s = ctx.display(v);
     Ok(smallvec![ctx.string(&s)])
 }
@@ -354,7 +358,9 @@ fn tonumber(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let v = arg(args, 0, "tonumber")?;
     let base = match args.get(1) {
         None | Some(Value::Nil) => None,
-        Some(Value::Number(b)) if b.fract() == 0.0 && (2.0..=36.0).contains(b) => Some(*b as u32),
+        Some(Value::Number(b)) if rhue_bytecode::is_integer(*b) && (2.0..=36.0).contains(b) => {
+            Some(*b as u32)
+        }
         Some(_) => return Err("invalid argument #2 to 'tonumber' (base out of range)".into()),
     };
     let result = match (v, base) {
@@ -1027,7 +1033,7 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         let body = match conv {
             'd' | 'i' | 'u' => {
                 let n = num(args, i, "format")?;
-                if n.fract() != 0.0 {
+                if !rhue_bytecode::is_integer(n) {
                     return Err(format!(
                         "invalid argument #{} to 'format' (number has no integer representation)",
                         i + 1

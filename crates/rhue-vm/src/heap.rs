@@ -497,6 +497,9 @@ pub struct Heap {
     bytes: usize,
     /// Collect when `bytes` passes this.
     threshold: usize,
+    /// `threshold`, the limit and stress folded into one number, so the check
+    /// after every allocating instruction is a single compare
+    trigger: usize,
     /// After a collection, `threshold = live bytes * pause / 100`.
     pause_percent: usize,
     collections: u64,
@@ -522,6 +525,7 @@ impl Default for Heap {
             mode_key: None,
             bytes: 0,
             threshold: MIN_THRESHOLD,
+            trigger: MIN_THRESHOLD,
             pause_percent: 200,
             collections: 0,
             stress: false,
@@ -546,8 +550,8 @@ impl Heap {
         self.insert_string(hash, Rc::from(text))
     }
 
-    /// Like [`Heap::intern`] but takes ownership (saves a copy for freshly
-    /// built strings like concatenation results).
+    /// Same as [`Heap::intern`], for a `String` you already have. It doesn't save
+    /// a copy, `Rc<str>` needs its own allocation either way
     pub fn intern_owned(&mut self, text: String) -> StrRef {
         let hash = self.interned.hash(&text);
         if let Some(r) = self.interned.get(hash, &text) {
@@ -697,7 +701,7 @@ impl Heap {
     pub fn alloc_function(&mut self, f: Function) -> FnRef {
         self.bytes += FUNCTION_BYTES
             + match &f {
-                Function::Lua(c) => (c.upvalues.len() + c.constants.len()) * 16,
+                Function::Lua(c) => closure_bytes(c),
                 Function::Native(_) => 0,
             };
         let (index, generation) = self.functions.alloc(f);
@@ -713,12 +717,12 @@ impl Heap {
     pub(crate) fn replace_closure(&mut self, r: FnRef, cl: Rc<LuaClosure>) {
         let slot = self.functions.get_mut(r.index, r.generation, "function");
         let before = match slot {
-            Function::Lua(c) => c.upvalues.len() + c.constants.len(),
+            Function::Lua(c) => closure_bytes(c),
             Function::Native(_) => 0,
         };
-        let after = cl.upvalues.len() + cl.constants.len();
+        let after = closure_bytes(&cl);
         *slot = Function::Lua(cl);
-        self.bytes = (self.bytes + after * 16).saturating_sub(before * 16);
+        self.bytes = (self.bytes + after).saturating_sub(before);
     }
 
     /// Gives native `r` a fast path.
@@ -797,12 +801,23 @@ impl Heap {
     /// Whether enough's been allocated since the last collection.
     #[inline]
     pub fn should_collect(&self) -> bool {
-        self.stress || self.bytes >= self.threshold || self.over_limit()
+        self.bytes >= self.trigger
+    }
+
+    // stress collects at every safe point, and a limit as soon as it's passed
+    fn retrigger(&mut self) {
+        self.trigger = if self.stress {
+            0
+        } else {
+            let over = self.limit.map_or(usize::MAX, |l| l.saturating_add(1));
+            self.threshold.min(over)
+        };
     }
 
     /// Caps (roughly) how many bytes scripts can keep allocated.
     pub fn set_limit(&mut self, limit: Option<usize>) {
         self.limit = limit;
+        self.retrigger();
     }
 
     pub fn limit(&self) -> Option<usize> {
@@ -826,11 +841,13 @@ impl Heap {
     /// hunting down objects the collector can't see.
     pub fn set_stress(&mut self, on: bool) {
         self.stress = on;
+        self.retrigger();
     }
 
     /// Makes the VM collect at its next safe point (`collectgarbage()`).
     pub fn request_collection(&mut self) {
         self.threshold = 0;
+        self.retrigger();
     }
 
     /// Sets the pause. After a collection the next one starts once the heap
@@ -955,7 +972,7 @@ impl Heap {
         self.functions.sweep(&marks.functions, |f| {
             freed_bytes += FUNCTION_BYTES
                 + match &f {
-                    Function::Lua(c) => (c.upvalues.len() + c.constants.len()) * 16,
+                    Function::Lua(c) => closure_bytes(c),
                     Function::Native(_) => 0,
                 }
         });
@@ -972,9 +989,16 @@ impl Heap {
             .sweep(&marks.buffers, |b| freed_bytes += BUFFER_BYTES + b.len());
         self.bytes = self.bytes.saturating_sub(freed_bytes);
         self.threshold = (self.bytes / 100 * self.pause_percent).max(MIN_THRESHOLD);
+        self.retrigger();
         self.collections += 1;
         self.marks = marks;
     }
+}
+
+/// What a closure adds on top of `FUNCTION_BYTES`. Only its upvalues, the
+/// constants are shared by every closure from the same chunk
+fn closure_bytes(c: &LuaClosure) -> usize {
+    c.upvalues.len() * 16
 }
 
 /// Something the collector has to keep alive (and everything it references).
