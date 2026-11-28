@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use smallvec::smallvec;
 
-use crate::pattern::{self, Capture, Matcher};
+use crate::pattern::{self, Capture, Matcher, Start};
 use crate::{Meter, NativeCtx, NativeError, Rets, Value};
 
 use crate::stdlib::{bad_arg, opt_int, text_arg};
@@ -148,8 +148,13 @@ fn next_match(
     meter: &Meter,
 ) -> Result<Option<(usize, usize, Vec<Capture>)>, String> {
     let mut m = Matcher::new(src, pat, meter);
+    let start = m.start(0);
     let mut s = from;
     while s <= src.len() {
+        match m.next_start(start, s) {
+            Some(next) => s = next,
+            None => break,
+        }
         if let Some(e) = m.try_at(s, 0)?
             && Some(e) != last
         {
@@ -216,10 +221,23 @@ fn gsub_loop(
     repl_text: Option<&str>,
 ) -> Result<(Vec<u8>, usize), NativeError> {
     let mut m = Matcher::new(src, pat, meter);
+    let start = if anchor { Start::Anywhere } else { m.start(p) };
     let mut out: Vec<u8> = Vec::with_capacity(src.len());
     let (mut i, mut n) = (0usize, 0usize);
     let mut last: Option<usize> = None;
     while n < max {
+        // copy over what can't start a match in one go
+        match m.next_start(start, i) {
+            Some(next) => {
+                out.extend_from_slice(&src[i..next.min(src.len())]);
+                i = next;
+            }
+            None => {
+                out.extend_from_slice(&src[i..]);
+                i = src.len();
+                break;
+            }
+        }
         let found = m.try_at(i, p).map_err(|e| meter.fail(e))?;
         match found {
             Some(e) if Some(e) != last => {

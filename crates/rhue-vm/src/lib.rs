@@ -2904,6 +2904,12 @@ impl Vm {
                     let mut args = [Value::Nil; 3];
                     args[..nargs].copy_from_slice(&self.stack[func_slot + 1..][..nargs]);
                     if let Some(out) = fast(self, &args[..nargs]) {
+                        // one result into the callee's slot, almost every
+                        // `math.floor(x)`. the slot's in the frame already
+                        if let (Fast::One(v), Some(1)) = (out, want) {
+                            self.stack[func_slot] = v;
+                            return Ok(());
+                        }
                         let end = match out {
                             Fast::One(v) => self.place_results(func_slot, &[v], want),
                             Fast::Two(v, w) => self.place_results(func_slot, &[v, w], want),
@@ -3920,7 +3926,17 @@ impl Vm {
                         let end = if c != 0 { *top } else { a + b };
                         self.close_upvalues(base);
                         if self.frames.len() == self.boundary {
-                            let mut values = Rets::with_capacity(end - a + 1);
+                            let n = end - a;
+                            if n <= 3 && !f.protected {
+                                // a callback's few results (a sort comparator's
+                                // one), by hand into the inline buffer
+                                let mut buf = [Value::Nil; 3];
+                                for (i, slot) in buf.iter_mut().enumerate().take(n) {
+                                    *slot = self.stack[a + i];
+                                }
+                                return Ok(Rets::from_buf_and_len(buf, n));
+                            }
+                            let mut values = Rets::with_capacity(n + 1);
                             if f.protected {
                                 values.push(Value::Bool(true));
                             }

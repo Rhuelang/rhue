@@ -11,3 +11,6 @@
 - Fix: Making a closure is cheaper when it captures locals nothing ever writes. They get copied in when the closure's made, so there's no open upvalue to track and close later.
 - Fix: A closure that would come out the same every time gets made once and reused, like Luau's `DUPCLOSURE`: one capturing nothing, or only top-level locals nothing writes. That means `mk() == mk()` is now `true` for `local function mk() return function() end end`, same as in Luau.
 - Fix: Saved chunks are format 5 now. Format 4 chunks (everything 1.0 to 3.0 saved) still load, and an older Rhue refuses a format 5 chunk instead of misreading it.
+- Fix: `string.find`, `match`, `gmatch` and `gsub` skip straight to where a match could start when the pattern begins with a plain character, a class like `%d` or a set, instead of trying every position.
+- Fix: Builtins with a fast path (`math.floor`, `math.max` and friends) put their result straight into place when the call wants one value.
+- Fix: Script functions called from natives (a `table.sort` comparator, a `gsub` replacement function) hand back their results without going through a growable list.

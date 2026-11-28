@@ -50,6 +50,19 @@ pub struct Matcher<'a> {
 
 type M = Result<Option<usize>, String>;
 
+/// What the subject has to have where a match starts, from the pattern's first
+/// item, so the places it can't start get skipped without trying them.
+#[derive(Clone, Copy)]
+pub enum Start {
+    /// Could start anywhere (or the first item can match nothing).
+    Anywhere,
+    Byte(u8),
+    /// `%a` and friends.
+    Class(u8),
+    /// `[...]`, from the `[` to one past the `]`.
+    Set(usize, usize),
+}
+
 impl Drop for Matcher<'_> {
     fn drop(&mut self) {
         self.meter.give_back(self.fuel);
@@ -80,6 +93,53 @@ impl<'a> Matcher<'a> {
         self.level = 0;
         self.depth = MAX_DEPTH;
         self.do_match(s, p)
+    }
+
+    /// Where matches of the pattern from its byte `p` can start (see
+    /// [`Start`]). A malformed first item says anywhere, the match itself
+    /// reports it.
+    pub fn start(&self, p: usize) -> Start {
+        let Some(&c) = self.pat.get(p) else {
+            return Start::Anywhere;
+        };
+        let ep = match c {
+            b'(' | b'.' => return Start::Anywhere,
+            b'$' if p + 1 == self.pat.len() => return Start::Anywhere,
+            ESC => match self.pat.get(p + 1) {
+                None | Some(b'b' | b'f' | b'0'..=b'9') => return Start::Anywhere,
+                Some(_) => p + 2,
+            },
+            b'[' => match self.class_end(p) {
+                Ok(ep) => ep,
+                Err(_) => return Start::Anywhere,
+            },
+            _ => p + 1,
+        };
+        // a quantifier that takes zero of it means the next item could start
+        if matches!(self.pat_at(ep), b'*' | b'-' | b'?') {
+            return Start::Anywhere;
+        }
+        match c {
+            ESC => Start::Class(self.pat[p + 1]),
+            b'[' => Start::Set(p, ep),
+            _ => Start::Byte(c),
+        }
+    }
+
+    /// The first byte from `s` on where a match could start, `None` if there's
+    /// nowhere left. [`Start::Anywhere`] gives `s` back, even past the end,
+    /// since an empty match can go there.
+    pub fn next_start(&self, start: Start, s: usize) -> Option<usize> {
+        let rest = || self.src.get(s..).unwrap_or(&[]);
+        let at = match start {
+            Start::Anywhere => return Some(s),
+            Start::Byte(b) => rest().iter().position(|&c| c == b),
+            Start::Class(class) => rest().iter().position(|&c| match_class(c, class)),
+            Start::Set(p, ep) => rest()
+                .iter()
+                .position(|&c| self.match_bracket(c, p, ep - 1)),
+        };
+        at.map(|i| s + i)
     }
 
     /// The pattern's own captures from the last match (none if it has no
@@ -435,8 +495,15 @@ pub fn find(
         (false, 0)
     };
     let mut m = Matcher::new(src, pat, meter);
+    let start = m.start(p);
     let mut s = init;
     loop {
+        if !anchor {
+            match m.next_start(start, s) {
+                Some(next) => s = next,
+                None => return Ok(None),
+            }
+        }
         if let Some(e) = m.try_at(s, p)? {
             return Ok(Some((s, e, m.explicit_captures()?)));
         }
@@ -465,6 +532,66 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn skipping_ahead_finds_what_trying_everywhere_finds() {
+        // `find` jumps to where the first item can match. trying every
+        // position has to give the same answer
+        let pats = [
+            "flag",
+            "%d+",
+            "%a+",
+            "%w",
+            "[aeiou]+",
+            "[^a-z ]",
+            "[%d%-]+",
+            "%%",
+            "%]",
+            "x*y",
+            "a-b",
+            "b?c",
+            "%s%d",
+            "%Ua",
+            ".a",
+            "(%a)%1",
+            "%f[%w]%w+",
+            "%bxy",
+            "a$",
+            "$a",
+            "[]]",
+            "[a-]",
+            "%.",
+            "k%d*=",
+        ];
+        let subjects = [
+            "",
+            "a",
+            "flag",
+            "key1 = value 22 ; flag0",
+            "xx yy %% ]] -12-",
+            "AaBb aab cc",
+            "no digits here",
+            "x(y)z bxyy",
+            "$a a$",
+            "a-b ab b",
+            "k= k12=",
+        ];
+        let meter = Meter::unlimited();
+        for pat in pats {
+            for src in subjects {
+                for init in 0..=src.len() {
+                    let got = find(src.as_bytes(), pat.as_bytes(), init, &meter).unwrap();
+                    let mut m = Matcher::new(src.as_bytes(), pat.as_bytes(), &meter);
+                    let want = (init..=src.len()).find_map(|s| {
+                        m.try_at(s, 0)
+                            .unwrap()
+                            .map(|e| (s, e, m.explicit_captures().unwrap()))
+                    });
+                    assert_eq!(got, want, "find({src:?}, {pat:?}, {init})");
+                }
+            }
+        }
     }
 
     #[test]
