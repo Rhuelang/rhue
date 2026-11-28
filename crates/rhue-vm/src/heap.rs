@@ -646,6 +646,14 @@ impl Heap {
         &self.ud_type_names[self.userdata(r).type_id as usize].0
     }
 
+    /// [`userdata_type_name`](Self::userdata_type_name), shared instead of
+    /// copied.
+    pub fn userdata_type_name_rc(&self, r: UdRef) -> Rc<str> {
+        self.ud_type_names[self.userdata(r).type_id as usize]
+            .0
+            .clone()
+    }
+
     /// A userdata's own class name (`"Box"`), what `tostring` shows.
     pub fn userdata_class_name(&self, r: UdRef) -> &str {
         &self.ud_type_names[self.userdata(r).type_id as usize].1

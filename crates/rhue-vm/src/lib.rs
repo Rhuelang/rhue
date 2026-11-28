@@ -247,16 +247,57 @@ impl Drop for NativeCtx<'_> {
     }
 }
 
+/// A native's calling frame, split off from its [`NativeCtx`] so the host
+/// layer can hold the VM and park the frame later, only when it needs to.
+#[doc(hidden)]
+pub struct Parker<'a> {
+    caller: Option<&'a mut Frame>,
+    parked: &'a mut bool,
+}
+
+impl Parker<'_> {
+    /// Moves the calling frame into `vm`'s frame list (once). `vm` has to be
+    /// the one the native runs in.
+    #[inline]
+    pub fn park(&mut self, vm: &mut Vm) {
+        if !*self.parked
+            && let Some(f) = self.caller.as_deref_mut()
+        {
+            park_frame(vm, f);
+            *self.parked = true;
+        }
+    }
+}
+
+#[inline(never)]
+fn park_frame(vm: &mut Vm, f: &mut Frame) {
+    let placeholder = vm.placeholder_frame(f.closure);
+    vm.frames.push(std::mem::replace(f, placeholder));
+}
+
 impl NativeCtx<'_> {
     /// Moves the calling frame into the VM's frame list (once).
     fn park(&mut self) {
         if !self.parked
             && let Some(f) = self.caller.as_deref_mut()
         {
-            let placeholder = self.vm.placeholder_frame(f.closure);
-            self.vm.frames.push(std::mem::replace(f, placeholder));
+            park_frame(self.vm, f);
             self.parked = true;
         }
+    }
+
+    /// The VM without parking the caller, plus what parks it later. Whoever
+    /// holds the VM has to park before running a script, collecting garbage
+    /// or looking at the call stack.
+    #[doc(hidden)]
+    pub fn split(&mut self) -> (&mut Vm, Parker<'_>) {
+        (
+            self.vm,
+            Parker {
+                caller: self.caller.as_deref_mut(),
+                parked: &mut self.parked,
+            },
+        )
     }
 
     pub fn heap(&self) -> &Heap {
@@ -589,10 +630,32 @@ pub const CLASS_OPERATORS: [&str; 16] = [
 enum Member {
     Method(Value),
     Property {
-        get: Option<NativeFn>,
-        set: Option<NativeFn>,
+        get: Option<Accessor<FieldGet>>,
+        set: Option<Accessor<FieldSet>>,
     },
 }
+
+/// A property's getter or setter: the native, plus maybe a shortcut that
+/// skips the native call for the values it can handle.
+#[derive(Clone)]
+struct Accessor<F> {
+    full: NativeFn,
+    field: Option<F>,
+}
+
+impl<F> Accessor<F> {
+    fn new(full: NativeFn, field: Option<F>) -> Self {
+        Accessor { full, field }
+    }
+}
+
+/// A getter that reads a host object's data directly, no native call. `None`
+/// hands the read to the property's full getter (which also makes any error).
+pub type FieldGet = Rc<dyn Fn(&dyn std::any::Any) -> Option<Value>>;
+
+/// A setter that writes a host object's data directly. `false` hands the write
+/// to the full setter.
+pub type FieldSet = Rc<dyn Fn(&dyn std::any::Any, Value) -> bool>;
 
 impl Class {
     fn member(&self, k: StrRef) -> Option<&Member> {
@@ -616,7 +679,7 @@ impl Class {
     }
 }
 
-type PinTable = Rc<RefCell<HashMap<PinKey, usize>>>;
+type PinTable = Rc<RefCell<FxHashMap<PinKey, usize>>>;
 
 /// The bit marking an instruction cache cell as a userdata method's class and
 /// slot, see [`ud_method`].
@@ -852,7 +915,7 @@ impl Interrupt {
 /// holds it. Unpins on drop.
 pub struct Pin {
     key: PinKey,
-    pins: Weak<RefCell<HashMap<PinKey, usize>>>,
+    pins: Weak<RefCell<FxHashMap<PinKey, usize>>>,
     vm_id: u64,
 }
 
@@ -872,10 +935,10 @@ impl Drop for Pin {
     fn drop(&mut self) {
         if let Some(pins) = self.pins.upgrade() {
             let mut pins = pins.borrow_mut();
-            if let Some(n) = pins.get_mut(&self.key) {
-                *n -= 1;
-                if *n == 0 {
-                    pins.remove(&self.key);
+            if let std::collections::hash_map::Entry::Occupied(mut n) = pins.entry(self.key) {
+                *n.get_mut() -= 1;
+                if *n.get() == 0 {
+                    n.remove();
                 }
             }
         }
@@ -976,7 +1039,7 @@ pub struct Vm {
     ud_types: Vec<Class>,
     ud_type_ids: HashMap<std::any::TypeId, u32>,
     /// What the host put on `vector` past `x`, `y` and `z`.
-    vector_members: HashMap<StrRef, Member>,
+    vector_members: FxHashMap<StrRef, Member>,
     /// Data the embedding layer keeps with the VM (the `rhue` crate keeps its
     /// type-checking environment here).
     host_data: Option<Box<dyn std::any::Any>>,
@@ -1047,7 +1110,7 @@ impl Vm {
             instruction_limit: None,
             max_frames: MAX_FRAMES,
             output: Box::new(|line| println!("{line}")),
-            pins: Rc::new(RefCell::new(HashMap::new())),
+            pins: Rc::new(RefCell::new(FxHashMap::default())),
             string_methods: None,
             internal_roots: Vec::new(),
             native_roots: Vec::new(),
@@ -1067,7 +1130,7 @@ impl Vm {
             }),
             ud_types: Vec::new(),
             ud_type_ids: HashMap::new(),
-            vector_members: HashMap::new(),
+            vector_members: FxHashMap::default(),
             host_data: None,
         }
     }
@@ -1562,15 +1625,25 @@ impl Vm {
 
     /// `obj.name` calls `get(obj)` and takes its first result.
     pub fn add_getter(&mut self, ty: u32, name: &str, get: NativeFn) {
+        self.add_field_getter(ty, name, get, None);
+    }
+
+    /// [`add_getter`](Self::add_getter) with a shortcut that reads the object
+    /// without calling `get`, see [`FieldGet`].
+    pub fn add_field_getter(
+        &mut self,
+        ty: u32,
+        name: &str,
+        get: NativeFn,
+        field: Option<FieldGet>,
+    ) {
+        let get = Some(Accessor::new(get, field));
         self.change_member(ty, name, |old| match old {
             Some(Member::Property { set, .. }) => Member::Property {
-                get: Some(get),
+                get,
                 set: set.clone(),
             },
-            _ => Member::Property {
-                get: Some(get),
-                set: None,
-            },
+            _ => Member::Property { get, set: None },
         });
     }
 
@@ -1587,7 +1660,7 @@ impl Vm {
         self.vector_members.insert(
             k,
             Member::Property {
-                get: Some(get),
+                get: Some(Accessor::new(get, None)),
                 set: None,
             },
         );
@@ -1605,7 +1678,7 @@ impl Vm {
         let get = match key {
             Value::String(k) => match self.vector_members.get(&k) {
                 Some(Member::Method(m)) => return Ok(*m),
-                Some(Member::Property { get: Some(get), .. }) => Some(get.clone()),
+                Some(Member::Property { get: Some(get), .. }) => Some(get.full.clone()),
                 _ => None,
             },
             _ => None,
@@ -1622,15 +1695,25 @@ impl Vm {
 
     /// `obj.name = v` calls `set(obj, v)`.
     pub fn add_setter(&mut self, ty: u32, name: &str, set: NativeFn) {
+        self.add_field_setter(ty, name, set, None);
+    }
+
+    /// [`add_setter`](Self::add_setter) with a shortcut that writes the
+    /// object without calling `set`, see [`FieldSet`].
+    pub fn add_field_setter(
+        &mut self,
+        ty: u32,
+        name: &str,
+        set: NativeFn,
+        field: Option<FieldSet>,
+    ) {
+        let set = Some(Accessor::new(set, field));
         self.change_member(ty, name, |old| match old {
             Some(Member::Property { get, .. }) => Member::Property {
                 get: get.clone(),
-                set: Some(set),
+                set,
             },
-            _ => Member::Property {
-                get: None,
-                set: Some(set),
-            },
+            _ => Member::Property { get: None, set },
         });
     }
 
@@ -1685,7 +1768,14 @@ impl Vm {
         };
         let get = match ty.member(k) {
             Some(Member::Method(m)) => return Ok(*m),
-            Some(Member::Property { get: Some(get), .. }) => get.clone(),
+            Some(Member::Property { get: Some(get), .. }) => {
+                if let Some(field) = &get.field
+                    && let Some(v) = field(&*self.heap.userdata(u).data)
+                {
+                    return Ok(v);
+                }
+                get.full.clone()
+            }
             Some(Member::Property { get: None, .. }) => return Err(self.no_member(f, pc, u, k)),
             None => match ty.index.clone() {
                 Some(hook) => return self.ud_index_hook(f, pc, u, k, &hook),
@@ -1745,7 +1835,14 @@ impl Vm {
             return Err(self.throw(f, pc, msg));
         };
         let set = match ty.member(k) {
-            Some(Member::Property { set: Some(set), .. }) => set.clone(),
+            Some(Member::Property { set: Some(set), .. }) => {
+                if let Some(field) = &set.field
+                    && field(&*self.heap.userdata(u).data, value)
+                {
+                    return Ok(());
+                }
+                set.full.clone()
+            }
             other => {
                 let what = match other {
                     Some(Member::Property { .. }) => "a read-only member",

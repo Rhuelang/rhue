@@ -14,6 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `string.match`, `gmatch` and `gsub` stop copying every capture twice, and `gsub` hands back the original string when it replaced nothing.
 - Fix: Tail calls don't allocate anymore once a few have run.
 - Fix: Appending to a list (`t[#t + 1] = v`, `table.move` onto the end) skips the hash part when there isn't one.
+- Fix: Registered functions are cheaper to call. The calling frame only gets moved aside when the function actually calls back into a script, and numbers, booleans and vectors convert straight from the VM's values.
+- Fix: Number, boolean and vector properties on userdata and handle classes get read and written without a native call. Anything else, wrong types and busy objects included, takes the old path and errors the same way.
+- Fix: Passing a host object to a registered function costs one allocation less, and keeping objects pinned for the host doesn't use SipHash anymore.
+- Fix: Setting a property on a host object stopped pinning the object just to skip past it.
 
 ## [3.0.0] - 2026-11-28
 

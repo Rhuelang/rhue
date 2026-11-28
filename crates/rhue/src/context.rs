@@ -17,12 +17,51 @@ use crate::{AnyUserData, Buffer, Function, Table, Thread, Value};
 /// parameter, and the host gets one from
 /// [`Engine::context`](crate::Engine::context).
 pub struct Context<'a> {
-    pub(crate) vm: &'a mut rhue_vm::Vm,
+    raw: &'a mut rhue_vm::Vm,
+    /// Inside a native, the calling frame that still has to be parked before
+    /// the VM can run anything (see [`vm`](Self::vm)).
+    parker: Option<rhue_vm::Parker<'a>>,
 }
 
 impl<'a> Context<'a> {
     pub(crate) fn new(vm: &'a mut rhue_vm::Vm) -> Self {
-        Context { vm }
+        Context {
+            raw: vm,
+            parker: None,
+        }
+    }
+
+    /// A native's context. The caller's frame only gets parked once something
+    /// asks for the whole VM, so natives that just convert numbers skip it.
+    #[inline]
+    pub(crate) fn native(ctx: &'a mut rhue_vm::NativeCtx<'_>) -> Self {
+        let (raw, parker) = ctx.split();
+        Context {
+            raw,
+            parker: Some(parker),
+        }
+    }
+
+    /// The whole VM, free to run scripts and collect.
+    #[inline]
+    pub(crate) fn vm(&mut self) -> &mut rhue_vm::Vm {
+        if let Some(p) = &mut self.parker {
+            p.park(self.raw);
+        }
+        self.raw
+    }
+
+    /// The VM for reading.
+    #[inline]
+    pub(crate) fn vm_ref(&self) -> &rhue_vm::Vm {
+        self.raw
+    }
+
+    /// The VM without parking, for calls that only make or read objects. Not
+    /// for anything that can run a script, collect or look at the call stack.
+    #[inline]
+    pub(crate) fn vm_unparked(&mut self) -> &mut rhue_vm::Vm {
+        self.raw
     }
 
     /// Calls a function and converts its results. Inside a native, an error
@@ -50,7 +89,7 @@ impl<'a> Context<'a> {
             .map(|v| self.lower(v))
             .collect();
         let results = self
-            .vm
+            .vm()
             .try_call(f, &args)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
@@ -61,7 +100,7 @@ impl<'a> Context<'a> {
     /// `bytes` more would go over the engine's memory limit. Natives that build
     /// something big should call this first.
     pub fn reserve(&self, bytes: usize) -> Result<(), ScriptError> {
-        if self.vm.would_exceed(bytes) {
+        if self.vm_ref().would_exceed(bytes) {
             Err(ScriptError(Repr::OutOfMemory))
         } else {
             Ok(())
@@ -74,7 +113,7 @@ impl<'a> Context<'a> {
     /// they notice an [`interrupt`](crate::InterruptHandle). Fails with an error
     /// scripts can't catch once the budget's gone.
     pub fn charge(&mut self, n: u64) -> Result<(), ScriptError> {
-        self.vm.charge(n).map_err(|e| match e {
+        self.vm().charge(n).map_err(|e| match e {
             NativeError::Uncatchable(m) => ScriptError(Repr::Uncatchable(m)),
             other => unreachable!("charge only stops scripts: {other:?}"),
         })
@@ -83,7 +122,7 @@ impl<'a> Context<'a> {
     /// A new coroutine that runs `func` when it's first resumed.
     pub fn create_thread(&mut self, func: &Function) -> Thread {
         let body = self.lower(Value::Function(func.clone()));
-        let t = self.vm.new_thread(body);
+        let t = self.vm().new_thread(body);
         let Value::Thread(t) = self.lift(t) else {
             unreachable!("new_thread makes a thread")
         };
@@ -105,7 +144,7 @@ impl<'a> Context<'a> {
             .map(|v| self.lower(v))
             .collect();
         let results = self
-            .vm
+            .vm()
             .resume(co.r, &args)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
@@ -125,7 +164,7 @@ impl<'a> Context<'a> {
         let error = error.into_value(self);
         let error = self.lower(error);
         let results = self
-            .vm
+            .vm()
             .resume_error(co.r, error)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
@@ -135,7 +174,7 @@ impl<'a> Context<'a> {
     /// The coroutine running right now, or `None` on the main thread (where
     /// nothing can yield).
     pub fn current_thread(&mut self) -> Option<Thread> {
-        let t = self.vm.running_coroutine()?;
+        let t = self.vm().running_coroutine()?;
         match self.lift(rhue_vm::Value::Thread(t)) {
             Value::Thread(t) => Some(t),
             _ => unreachable!("lifting a thread gives a thread"),
@@ -146,12 +185,12 @@ impl<'a> Context<'a> {
     /// does nothing).
     pub fn close_thread(&mut self, co: &Thread) -> Result<(), ScriptError> {
         self.check_owner(&co.pin);
-        self.vm.close_thread(co.r).map_err(ScriptError::new)
+        self.vm().close_thread(co.r).map_err(ScriptError::new)
     }
 
     /// `"suspended"`, `"running"`, `"normal"` or `"dead"`.
     pub fn thread_status(&self, co: &Thread) -> &'static str {
-        self.vm.thread_status(co.r).name()
+        self.vm_ref().thread_status(co.r).name()
     }
 
     /// Hangs `data` on a thread, replacing what was there, so a native can
@@ -160,20 +199,20 @@ impl<'a> Context<'a> {
     /// that keeps the thread alive.
     pub fn set_thread_data<T: std::any::Any>(&mut self, co: &Thread, data: T) {
         self.check_owner(&co.pin);
-        self.vm.set_thread_data(co.r, Some(Rc::new(data)));
+        self.vm().set_thread_data(co.r, Some(Rc::new(data)));
     }
 
     /// What [`set_thread_data`](Self::set_thread_data) hung on a thread, if
     /// it's a `T`.
     pub fn thread_data<T: std::any::Any>(&self, co: &Thread) -> Option<Rc<T>> {
-        self.vm.thread_data(co.r)?.downcast().ok()
+        self.vm_ref().thread_data(co.r)?.downcast().ok()
     }
 
     /// The environment of the script function that called this native, if it
     /// runs in one (see [`Engine::create_environment`](crate::Engine::create_environment)).
     /// `None` on the engine's own globals, or outside a native.
     pub fn caller_environment(&mut self) -> Option<crate::Environment> {
-        let table = self.vm.caller_env()?;
+        let table = self.vm().caller_env()?;
         crate::environment::find(self, table)
     }
 
@@ -191,7 +230,7 @@ impl<'a> Context<'a> {
     /// [`InterruptHandle`](crate::InterruptHandle)) or one that's already dead.
     pub fn kill_thread(&mut self, co: &Thread) -> bool {
         self.check_owner(&co.pin);
-        self.vm.kill_thread(co.r)
+        self.vm().kill_thread(co.r)
     }
 
     /// [`kill_thread`](Self::kill_thread), but a thread that's running keeps
@@ -200,12 +239,12 @@ impl<'a> Context<'a> {
     /// dies right away.
     pub fn cancel_thread(&mut self, co: &Thread) -> bool {
         self.check_owner(&co.pin);
-        self.vm.cancel_thread(co.r)
+        self.vm().cancel_thread(co.r)
     }
 
     /// How a thread ended, or `None` while it's alive.
     pub fn thread_end(&self, co: &Thread) -> Option<crate::ThreadEnd> {
-        self.vm.thread_end(co.r)
+        self.vm_ref().thread_end(co.r)
     }
 
     /// [`Engine::reload_module`](crate::Engine::reload_module) from inside a
@@ -216,7 +255,7 @@ impl<'a> Context<'a> {
         name: &str,
         source: &str,
     ) -> Result<crate::Reloaded, crate::Error> {
-        crate::modules::reload(self.vm, name, source)
+        crate::modules::reload(self.vm(), name, source)
     }
 
     /// Calls the global function `name`.
@@ -233,7 +272,7 @@ impl<'a> Context<'a> {
 
     /// Reads a global, converted to `T`.
     pub fn global<T: FromValue>(&mut self, name: &str) -> Result<T, ScriptError> {
-        let v = self.vm.global(name);
+        let v = self.vm().global(name);
         let v = self.lift(v);
         T::from_value(v, self).map_err(|e| ScriptError::new(format!("global '{name}': {e}")))
     }
@@ -242,14 +281,14 @@ impl<'a> Context<'a> {
     pub fn set_global(&mut self, name: &str, value: impl IntoValue) {
         let v = value.into_value(self);
         let v = self.lower(v);
-        self.vm.set_global(name, v);
+        self.vm().set_global(name, v);
     }
 
     /// Wraps a Rust function as a script function value (without making it a
     /// global), like for handing a callback back to a script.
     pub fn create_function<M>(&mut self, name: &str, f: impl crate::IntoNative<M>) -> Function {
         let native = f.into_native(Rc::from(name));
-        let v = self.vm.native(name, native);
+        let v = self.vm().native(name, native);
         let Value::Function(f) = self.lift(v) else {
             unreachable!("native returns a function")
         };
@@ -259,7 +298,7 @@ impl<'a> Context<'a> {
     /// A buffer holding a copy of `bytes`, like `buffer.fromstring` would make
     /// (but any bytes).
     pub fn create_buffer(&mut self, bytes: &[u8]) -> Buffer {
-        let r = self.vm.heap_mut().alloc_buffer(bytes.into());
+        let r = self.vm_unparked().heap_mut().alloc_buffer(bytes.into());
         let Value::Buffer(b) = self.lift(rhue_vm::Value::Buffer(r)) else {
             unreachable!("lifting a buffer gives a buffer")
         };
@@ -269,7 +308,7 @@ impl<'a> Context<'a> {
     /// A copy of a buffer's bytes.
     pub fn buffer_bytes(&self, b: &Buffer) -> Vec<u8> {
         self.check_owner(&b.pin);
-        self.vm.heap().buffer(b.r).to_vec()
+        self.vm_ref().heap().buffer(b.r).to_vec()
     }
 
     /// Copies `bytes` into a buffer at `offset`, an error if they don't fit.
@@ -280,7 +319,7 @@ impl<'a> Context<'a> {
         bytes: &[u8],
     ) -> Result<(), ScriptError> {
         self.check_owner(&b.pin);
-        let buf = self.vm.heap_mut().buffer_mut(b.r);
+        let buf = self.vm_unparked().heap_mut().buffer_mut(b.r);
         let end = offset
             .checked_add(bytes.len())
             .filter(|&e| e <= buf.len())
@@ -291,7 +330,10 @@ impl<'a> Context<'a> {
 
     /// A new, empty table.
     pub fn new_table(&mut self) -> Table {
-        let t = self.vm.heap_mut().alloc_table(rhue_vm::Table::default());
+        let t = self
+            .vm_unparked()
+            .heap_mut()
+            .alloc_table(rhue_vm::Table::default());
         self.table_handle(t)
     }
 
@@ -301,7 +343,7 @@ impl<'a> Context<'a> {
             let v = self.lower(v);
             let _ = table.set(rhue_vm::Value::Number((i + 1) as f64), v);
         }
-        let t = self.vm.heap_mut().alloc_table(table);
+        let t = self.vm_unparked().heap_mut().alloc_table(table);
         self.table_handle(t)
     }
 
@@ -316,7 +358,7 @@ impl<'a> Context<'a> {
     pub(crate) fn raw_get(&mut self, t: &Table, key: Value) -> Value {
         let key = self.lower(key);
         let r = self.table_ref(t);
-        let v = self.vm.heap().table(r).get(key);
+        let v = self.vm_ref().heap().table(r).get(key);
         self.lift(v)
     }
 
@@ -330,7 +372,7 @@ impl<'a> Context<'a> {
         let (key, value) = (key.into_value(self), value.into_value(self));
         let (key, value) = (self.lower(key), self.lower(value));
         let r = self.table_ref(t);
-        self.vm
+        self.vm()
             .heap_mut()
             .with_table(r, |tbl| tbl.set(key, value))
             .map_err(|e| ScriptError::new(e.message()))
@@ -339,14 +381,14 @@ impl<'a> Context<'a> {
     /// `#t`.
     pub fn len(&self, t: &Table) -> usize {
         let r = self.table_ref(t);
-        self.vm.heap().table(r).len()
+        self.vm_ref().heap().table(r).len()
     }
 
     /// Every global variable, by name.
     pub fn globals_table(&mut self) -> Vec<(String, Value)> {
-        let raw: Vec<_> = self.vm.globals().collect();
+        let raw: Vec<_> = self.vm().globals().collect();
         raw.into_iter()
-            .map(|(k, v)| (self.vm.heap().get(k).to_string(), self.lift(v)))
+            .map(|(k, v)| (self.vm_ref().heap().get(k).to_string(), self.lift(v)))
             .collect()
     }
 
@@ -355,7 +397,7 @@ impl<'a> Context<'a> {
         let r = self.table_ref(t);
         let mut out = Vec::new();
         let mut key = rhue_vm::Value::Nil;
-        while let Ok(Some((k, v))) = self.vm.heap().table(r).next(key) {
+        while let Ok(Some((k, v))) = self.vm_ref().heap().table(r).next(key) {
             out.push((k, v));
             key = k;
         }
@@ -373,10 +415,10 @@ impl<'a> Context<'a> {
     pub fn create_object<H: 'static>(&mut self, class: &crate::Class<H>, handle: H) -> Value {
         assert_eq!(
             class.vm,
-            self.vm.id(),
+            self.vm_ref().id(),
             "a class from one Engine was used in another"
         );
-        let v = self.vm.new_userdata(class.id, Rc::new(handle));
+        let v = self.vm_unparked().new_userdata(class.id, Rc::new(handle));
         self.lift(v)
     }
 
@@ -400,18 +442,20 @@ impl<'a> Context<'a> {
     ) -> Value {
         assert_eq!(
             class.vm,
-            self.vm.id(),
+            self.vm_ref().id(),
             "a class from one Engine was used in another"
         );
-        let v = self.vm.interned_userdata(class.id, id, || Rc::new(make()));
+        let v = self
+            .vm_unparked()
+            .interned_userdata(class.id, id, || Rc::new(make()));
         self.lift(v)
     }
 
     /// Moves `value` into the VM as userdata of type `T`.
     pub fn create_userdata<T: UserData>(&mut self, value: T) -> Ud<T> {
-        let ty = crate::userdata::type_id_of::<T>(self.vm);
+        let ty = crate::userdata::type_id_of::<T>(self.vm_unparked());
         let cell = Rc::new(std::cell::RefCell::new(value));
-        let v = self.vm.new_userdata(ty, cell.clone());
+        let v = self.vm_unparked().new_userdata(ty, cell.clone());
         let Value::UserData(any) = self.lift(v) else {
             unreachable!("new_userdata returns userdata")
         };
@@ -423,7 +467,7 @@ impl<'a> Context<'a> {
     fn check_owner(&self, pin: &rhue_vm::Pin) {
         assert_eq!(
             pin.vm_id(),
-            self.vm.id(),
+            self.vm_ref().id(),
             "a function, table or userdata from one Engine was passed to another"
         );
     }
@@ -441,7 +485,7 @@ impl<'a> Context<'a> {
         Table {
             r,
             pin: Rc::new(
-                self.vm
+                self.vm_ref()
                     .pin(rhue_vm::Value::Table(r))
                     .expect("tables can be pinned"),
             ),
@@ -455,7 +499,7 @@ impl<'a> Context<'a> {
             Value::Nil => rhue_vm::Value::Nil,
             Value::Bool(b) => rhue_vm::Value::Bool(b),
             Value::Number(n) => rhue_vm::Value::Number(n),
-            Value::String(s) => self.vm.string(&s),
+            Value::String(s) => self.vm_unparked().string(&s),
             Value::Function(f) => {
                 self.check_owner(&f.pin);
                 rhue_vm::Value::Function(f.r)
@@ -480,20 +524,20 @@ impl<'a> Context<'a> {
     /// VM value → host value (copying strings, pinning heap objects).
     #[inline]
     pub(crate) fn lift(&self, v: rhue_vm::Value) -> Value {
-        let pin = || Rc::new(self.vm.pin(v).expect("heap objects can be pinned"));
+        let pin = || Rc::new(self.vm_ref().pin(v).expect("heap objects can be pinned"));
         match v {
             rhue_vm::Value::Nil => Value::Nil,
             rhue_vm::Value::Bool(b) => Value::Bool(b),
             rhue_vm::Value::Number(n) => Value::Number(n),
-            rhue_vm::Value::String(s) => Value::String(self.vm.heap().get_rc(s)),
+            rhue_vm::Value::String(s) => Value::String(self.vm_ref().heap().get_rc(s)),
             rhue_vm::Value::Function(r) => Value::Function(Function { r, pin: pin() }),
             rhue_vm::Value::Table(r) => Value::Table(Table { r, pin: pin() }),
             rhue_vm::Value::UserData(r) => {
-                let heap = self.vm.heap();
+                let heap = self.vm_ref().heap();
                 Value::UserData(AnyUserData {
                     r,
                     data: heap.userdata(r).data.clone(),
-                    type_name: Rc::from(heap.userdata_type_name(r)),
+                    type_name: heap.userdata_type_name_rc(r),
                     pin: pin(),
                 })
             }

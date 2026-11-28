@@ -340,13 +340,13 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
 
 /// The `require` global.
 pub(crate) fn require(cx: &mut Context<'_>, name: String) -> Result<Value, ScriptError> {
-    let key = cx.vm.string(&name);
-    let cache = loaded_table(cx.vm);
-    let cached = cx.vm.heap().table(cache).get(key);
+    let key = cx.vm().string(&name);
+    let cache = loaded_table(cx.vm());
+    let cached = cx.vm().heap().table(cache).get(key);
     if cached != rhue_vm::Value::Nil {
         return Ok(cx.lift(cached));
     }
-    let state = host(cx.vm);
+    let state = host(cx.vm());
     if let Some(at) = state.loading.iter().position(|m| *m == name) {
         let mut cycle: Vec<&str> = state.loading[at..].iter().map(String::as_str).collect();
         cycle.push(&name);
@@ -365,7 +365,7 @@ pub(crate) fn require(cx: &mut Context<'_>, name: String) -> Result<Value, Scrip
             let Some(source) = state.source_of(&name) else {
                 return Err(ScriptError::new(format!("module '{name}' not found")));
             };
-            compile(cx.vm, &name, &source)
+            compile(cx.vm(), &name, &source)
                 .map(|(p, _)| p)
                 .map_err(|e| {
                     ScriptError::new(format!(
@@ -375,18 +375,18 @@ pub(crate) fn require(cx: &mut Context<'_>, name: String) -> Result<Value, Scrip
                 })?
         }
     };
-    host(cx.vm).loading.push(name.clone());
-    let f = cx.vm.load(&proto);
-    let name_value = cx.vm.string(&name);
-    let result = cx.vm.try_call(f, &[name_value]);
-    host(cx.vm).loading.pop();
+    host(cx.vm()).loading.push(name.clone());
+    let f = cx.vm().load(&proto);
+    let name_value = cx.vm().string(&name);
+    let result = cx.vm().try_call(f, &[name_value]);
+    host(cx.vm()).loading.pop();
     let values = result.map_err(|r| ScriptError(crate::context::Repr::Thrown(Box::new(r))))?;
     let value = match values.first().copied() {
         None | Some(rhue_vm::Value::Nil) => rhue_vm::Value::Bool(true),
         Some(v) => v,
     };
-    let key = cx.vm.string(&name);
-    let _ = cx.vm.heap_mut().with_table(cache, |t| t.set(key, value));
+    let key = cx.vm().string(&name);
+    let _ = cx.vm().heap_mut().with_table(cache, |t| t.set(key, value));
     Ok(cx.lift(value))
 }
 
