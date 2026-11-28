@@ -116,20 +116,21 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 7.1 | 3.2 | – | 2.2× faster | – |
-| `callbacks` | 15.1 | 4.6 | – | 3.3× faster | – |
-| `classes` | 302 | 136 | – | 2.2× faster | – |
-| `closures` | 61.8 | 22.4 | 407 | 2.8× faster | 6.6× slower |
-| `coroutines` | 77.9 | 33.9 | – | 2.3× faster | – |
-| `fib` | 34.0 | 13.3 | 258 | 2.6× faster | 7.6× slower |
-| `loops` | 89.4 | 78.3 | 1346 | 1.1× faster | 15× slower |
-| `methods` | 154 | 70.1 | 611 | 2.2× faster | 4.0× slower |
-| `patterns` | 206 | 105 | – | 2.0× faster | – |
-| `strings` | 74.8 | 53.6 | 395 | 1.4× faster | 5.3× slower |
-| `tables` | 66.6 | 37.4 | 349 | 1.8× faster | 5.2× slower |
+| `arrays` | 7.0 | 3.7 | – | 1.9× faster | – |
+| `callbacks` | 16.6 | 5.5 | – | 3.0× faster | – |
+| `classes` | 359 | 167 | – | 2.1× faster | – |
+| `closures` | 71.6 | 27.8 | 548 | 2.6× faster | 7.7× slower |
+| `coroutines` | 83.8 | 38.5 | – | 2.2× faster | – |
+| `fib` | 37.0 | 14.4 | 337 | 2.6× faster | 9.1× slower |
+| `instances` | 96.6 | 62.6 | 204 | 1.5× faster | 2.1× slower |
+| `loops` | 97.9 | 83.0 | 1424 | 1.2× faster | 15× slower |
+| `methods` | 187 | 78.2 | 782 | 2.4× faster | 4.2× slower |
+| `patterns` | 184 | 129 | – | 1.4× faster | – |
+| `strings` | 60.3 | 56.6 | 496 | 1.1× faster | 8.2× slower |
+| `tables` | 62.9 | 37.0 | 418 | 1.7× faster | 6.6× slower |
 <!-- bench-table:end -->
 
-Measured at M23. Luau's had years of tuning and it shows, though plain arithmetic loops are about even. Rhai walks a syntax tree, so it's not close. Progress gets tracked with the instruction counts in `bench/counts.json`, older milestones' numbers are in [`docs/DESIGN.md`](docs/DESIGN.md). Also these are my own benchmarks, so they lean a bit toward what I tuned for.
+Measured after 3.0, on a different machine than the M23 numbers, so only the ratios carry over. Luau's had years of tuning and it shows, though plain arithmetic loops are about even. Rhai walks a syntax tree, so it's not close. Progress gets tracked with the instruction counts in `bench/counts.json`, older milestones' numbers are in [`docs/DESIGN.md`](docs/DESIGN.md). Also these are my own benchmarks, so they lean a bit toward what I tuned for.
 
 ## 🧪 Examples
 
