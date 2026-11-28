@@ -964,6 +964,10 @@ pub struct Vm {
     open_upvalues: Vec<(usize, UpvalRef)>,
     /// Trails from returned frames, so tail calls don't malloc a new one each
     /// time
+    #[expect(
+        clippy::vec_box,
+        reason = "frames hold the box, so handing a pooled one back is what saves the malloc"
+    )]
     trail_pool: Vec<Box<TailTrail>>,
     /// Where `..` and interpolation build their result, kept between uses so a
     /// result that's already interned costs no allocation at all
