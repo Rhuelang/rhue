@@ -187,8 +187,8 @@ fn bench_table(results: &Value) -> Result<String, String> {
         let luau = row["luau"].as_f64();
         let rhai = row["rhai"].as_f64();
         let ms = |v: Option<f64>| v.map_or("–".to_string(), shown_ms);
-        let luau_vs = luau.map_or("–".to_string(), |l| format!("{} faster", times(rhue / l)));
-        let rhai_vs = rhai.map_or("–".to_string(), |r| format!("{} slower", times(r / rhue)));
+        let luau_vs = luau.map_or("–".to_string(), |l| versus(rhue, l));
+        let rhai_vs = rhai.map_or("–".to_string(), |r| versus(rhue, r));
         out.push_str(&format!(
             "| `{name}` | {} | {} | {} | {luau_vs} | {rhai_vs} |\n",
             shown_ms(rhue),
@@ -206,6 +206,16 @@ fn shown_ms(ms: f64) -> String {
         format!("{ms:.0}")
     } else {
         format!("{ms:.1}")
+    }
+}
+
+/// How the other engine's time compares to Rhue's, `2.1× faster` or `1.2×
+/// slower` (it's not always Luau that wins anymore).
+fn versus(rhue: f64, other: f64) -> String {
+    if other <= rhue {
+        format!("{} faster", times(rhue / other))
+    } else {
+        format!("{} slower", times(other / rhue))
     }
 }
 
