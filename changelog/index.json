@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.2.0.md",
+      "tag": "3.2.0",
+      "title": "Cheaper calls and lookups",
+      "version": "3.2.0",
+      "date": "2026-11-29"
+    },
+    {
       "file": "v3.1.0.md",
       "tag": "3.1.0",
       "title": "Faster",

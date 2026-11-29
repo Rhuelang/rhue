@@ -1,3 +1,0 @@
-- Fix: Calling a script function from a script is cheaper. Its frame got smaller and gets built where it goes instead of being moved there, so recursive code like `fib` runs in about 9% fewer instructions.
-- Fix: `math.floor`, `string.sub` and other library functions get looked up once and cached, instead of twice per call. Anything that could change the answer (reassigning the global, a table that isn't frozen, an environment) still looks them up every time.
-- Fix: Saved chunks are format 6 now. Format 5 and 4 chunks still load, and an older Rhue refuses a format 6 chunk instead of misreading it.
