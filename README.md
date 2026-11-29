@@ -116,18 +116,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 5.9 | 3.2 | 38.2 | 1.8× faster | 6.5× slower |
-| `callbacks` | 10.6 | 4.7 | 93.4 | 2.3× faster | 8.8× slower |
-| `classes` | 276 | 134 | 1903 | 2.1× faster | 6.9× slower |
-| `closures` | 47.6 | 21.6 | 447 | 2.2× faster | 9.4× slower |
-| `coroutines` | 64.5 | 35.4 | 269 | 1.8× faster | 4.2× slower |
-| `fib` | 25.9 | 11.8 | 292 | 2.2× faster | 11× slower |
-| `instances` | 40.5 | 52.8 | 170 | 1.3× slower | 4.2× slower |
-| `loops` | 81.4 | 73.4 | 1231 | 1.1× faster | 15× slower |
-| `methods` | 140 | 69.4 | 674 | 2.0× faster | 4.8× slower |
-| `patterns` | 134 | 114 | 3317 | 1.2× faster | 25× slower |
-| `strings` | 44.2 | 41.9 | 427 | 1.1× faster | 9.7× slower |
-| `tables` | 57.5 | 34.5 | 371 | 1.7× faster | 6.5× slower |
+| `arrays` | 5.6 | 3.0 | 39.5 | 1.9× faster | 7.1× slower |
+| `callbacks` | 10.7 | 4.5 | 87.8 | 2.4× faster | 8.2× slower |
+| `classes` | 291 | 140 | 1726 | 2.1× faster | 5.9× slower |
+| `closures` | 46.3 | 21.3 | 435 | 2.2× faster | 9.4× slower |
+| `coroutines` | 77.9 | 38.0 | 299 | 2.1× faster | 3.8× slower |
+| `fib` | 28.2 | 12.1 | 309 | 2.3× faster | 11× slower |
+| `instances` | 50.2 | 68.2 | 190 | 1.4× slower | 3.8× slower |
+| `loops` | 75.1 | 67.2 | 1445 | 1.1× faster | 19× slower |
+| `methods` | 180 | 72.7 | 662 | 2.5× faster | 3.7× slower |
+| `patterns` | 131 | 95.0 | 3287 | 1.4× faster | 25× slower |
+| `strings` | 42.2 | 37.4 | 390 | 1.1× faster | 9.2× slower |
+| `tables` | 54.2 | 31.1 | 374 | 1.7× faster | 6.9× slower |
 <!-- bench-table:end -->
 
 Measured on 3.2.0, release builds with default features, on a different machine than the M23 numbers, so only the ratios carry over. Luau's had years of tuning and it shows, though plain arithmetic loops are about even, and host objects are where Rhue comes out ahead. Rhai walks a syntax tree, so it's not close. Progress gets tracked with the instruction counts in `bench/counts.json`, older milestones' numbers are in [`docs/DESIGN.md`](docs/DESIGN.md). Also these are my own benchmarks, so they lean a bit toward what I tuned for.
