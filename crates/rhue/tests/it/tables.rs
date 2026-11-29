@@ -612,6 +612,52 @@ fn collectgarbage_from_scripts() {
 }
 
 #[test]
+fn automatic_collection_can_be_turned_off() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    let garbage = "for i = 1, 200000 do local t = {i, tostring(i)} end";
+    e.eval(garbage).unwrap();
+    let piled = e.heap_stats();
+    assert_eq!(piled.collections, 0, "{piled:?}");
+    assert!(piled.tables >= 200000, "{piled:?}");
+    // the host collects when it suits it, between frames
+    e.gc();
+    let after = e.heap_stats();
+    assert_eq!(after.collections, 1);
+    assert!(after.tables < 50, "{after:?}");
+    // and back on, it collects on its own again
+    e.set_auto_gc(true);
+    e.eval(garbage).unwrap();
+    assert!(e.heap_stats().collections > 1);
+}
+
+#[test]
+fn the_memory_limit_still_collects_with_automatic_collection_off() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    e.set_memory_limit(Some(4 << 20));
+    // far more garbage than the limit, but little of it live at once
+    e.eval("for i = 1, 200000 do local t = {i, {i}} end")
+        .unwrap();
+    assert!(e.heap_stats().collections > 0);
+    assert!(e.memory_used() <= 4 << 20);
+    // live data over the limit still stops the script
+    let err = e
+        .eval("keep = {} for i = 1, 200000 do keep[i] = {i} end")
+        .unwrap_err();
+    assert_eq!(err.to_string(), "not enough memory");
+}
+
+#[test]
+fn collectgarbage_still_collects_with_automatic_collection_off() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    e.eval("for i = 1, 1000 do local t = {} end collectgarbage()")
+        .unwrap();
+    assert_eq!(e.heap_stats().collections, 1);
+}
+
+#[test]
 fn values_held_by_the_host_survive_collection() {
     let mut e = Engine::new();
     let t = e.eval("return {answer = 42}").unwrap().remove(0);

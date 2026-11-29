@@ -520,6 +520,9 @@ pub struct Heap {
     collections: u64,
     /// Collect at every safe point (a testing aid for finding missing roots).
     stress: bool,
+    /// Collect on our own as the heap grows. Off, only the limit, a host call
+    /// or `collectgarbage()` starts one.
+    auto: bool,
     /// The memory limit, if any (see [`Heap::set_limit`]).
     limit: Option<usize>,
 }
@@ -544,6 +547,7 @@ impl Default for Heap {
             pause_percent: 200,
             collections: 0,
             stress: false,
+            auto: true,
             limit: None,
         }
     }
@@ -835,12 +839,26 @@ impl Heap {
 
     // stress collects at every safe point, and a limit as soon as it's passed
     fn retrigger(&mut self) {
+        let over = self.limit.map_or(usize::MAX, |l| l.saturating_add(1));
         self.trigger = if self.stress {
             0
-        } else {
-            let over = self.limit.map_or(usize::MAX, |l| l.saturating_add(1));
+        } else if self.auto {
             self.threshold.min(over)
+        } else {
+            over
         };
+    }
+
+    /// Whether the heap collects on its own as it grows (on by default). Off,
+    /// a collection only runs when something asks for one or the heap goes
+    /// over its limit.
+    pub fn set_auto(&mut self, on: bool) {
+        self.auto = on;
+        self.retrigger();
+    }
+
+    pub fn auto(&self) -> bool {
+        self.auto
     }
 
     /// Caps (roughly) how many bytes scripts can keep allocated.
@@ -877,6 +895,8 @@ impl Heap {
     pub fn request_collection(&mut self) {
         self.threshold = 0;
         self.retrigger();
+        // asked for, so it runs with automatic collection off too
+        self.trigger = 0;
     }
 
     /// Sets the pause. After a collection the next one starts once the heap

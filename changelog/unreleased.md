@@ -1,1 +1,2 @@
 - Feat: `Error::traceback()` gives a runtime error's stack as frames (function, source, line), innermost first, so a host can link each one to its script instead of parsing the rendered text. Empty for errors that never ran.
+- Feat: `Engine::set_auto_gc(false)` stops the collector from running on its own, so a host can call `gc()` between frames instead. Going over the memory limit and `collectgarbage()` still collect.
