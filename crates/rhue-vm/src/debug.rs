@@ -179,12 +179,12 @@ impl Vm {
         let Some(mut hook) = self.hooks.hook.take() else {
             return Ok(());
         };
-        f.pc = pc + 1;
+        f.set_pc(pc + 1);
         let placeholder = self.placeholder_frame(f.closure);
         self.frames.push(std::mem::replace(f, placeholder));
         let result = hook(&mut DebugCtx { vm: self }, event);
         *f = self.frames.pop().expect("the hooked frame");
-        f.pc = pc;
+        f.set_pc(pc);
         // the hook might've replaced itself, keep the new one if so
         if self.hooks.hook.is_none() {
             self.hooks.hook = Some(hook);
@@ -220,7 +220,7 @@ impl DebugCtx<'_> {
     /// Frame `level` (0 = the one executing).
     pub fn frame(&self, level: usize) -> Option<FrameInfo> {
         let f = self.frames().nth(level)?;
-        let pc = f.pc.saturating_sub(1);
+        let pc = f.pc().saturating_sub(1);
         let span = f.cl.proto.spans.get(pc).copied().unwrap_or_default();
         Some(FrameInfo {
             function: if f.is_main {
@@ -243,7 +243,7 @@ impl DebugCtx<'_> {
         let Some(f) = self.frames().nth(level) else {
             return Vec::new();
         };
-        let pc = f.pc.saturating_sub(1) as u32;
+        let pc = f.pc().saturating_sub(1) as u32;
         let live: Vec<_> =
             f.cl.proto
                 .locals
@@ -257,7 +257,7 @@ impl DebugCtx<'_> {
                 let v = self
                     .vm
                     .stack
-                    .get(f.base + l.reg as usize)
+                    .get(f.base() + l.reg as usize)
                     .copied()
                     .unwrap_or(Value::Nil);
                 (l.name.clone(), v)

@@ -6,6 +6,14 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.2.0] - 2026-11-29
+
+Cheaper calls and library lookups. Script functions calling each other build frames in place now, and `math.floor` and the like get cached instead of looked up twice per call, so `natives` runs in 13% fewer instructions and `fib` in 9%, and nothing got more than 0.2% slower. Nothing in the API changed, but saved chunks are format 6 (5 and 4 still load).
+
+- Fix: Calling a script function from a script is cheaper. Its frame got smaller and gets built where it goes instead of being moved there, so recursive code like `fib` runs in about 9% fewer instructions.
+- Fix: `math.floor`, `string.sub` and other library functions get looked up once and cached, instead of twice per call. Anything that could change the answer (reassigning the global, a table that isn't frozen, an environment) still looks them up every time.
+- Fix: Saved chunks are format 6 now. Format 5 and 4 chunks still load, and an older Rhue refuses a format 6 chunk instead of misreading it.
+
 ## [3.1.0] - 2026-11-28
 
 Faster, four rounds of perf work after 3.0. Host objects got the most out of it: `instances` runs in about half the instructions it did, and Rhue beats Luau there now. It's a minor, nothing in the API changed, but two things can show. Closures that capture nothing compare equal now, the way they do in Luau, and saved chunks are format 5 (4 still loads).

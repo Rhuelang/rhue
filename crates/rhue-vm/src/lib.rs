@@ -425,6 +425,16 @@ impl NativeCtx<'_> {
     }
 }
 
+/// A `GETIMPORT`'s value (`math.floor`), good while `Vm::globals_epoch` is
+/// still `epoch`.
+#[derive(Clone, Copy)]
+struct Import {
+    global: StrRef,
+    field: StrRef,
+    value: Value,
+    epoch: u64,
+}
+
 /// A call in progress.
 pub(crate) struct Frame {
     closure: FnRef,
@@ -432,11 +442,13 @@ pub(crate) struct Frame {
     /// and leaving a frame is cheap. frames are kept small since every call
     /// moves one).
     cl: Rc<LuaClosure>,
-    pc: usize,
+    /// `u32`s (like `ret_to`) so the frame stays small, every call moves one.
+    pc: u32,
     /// Absolute stack index of register 0.
-    base: usize,
-    /// Arguments past the declared parameters, for `...`.
-    varargs: Box<[Value]>,
+    base: u32,
+    /// Arguments past the declared parameters, for `...`. Boxed twice so the
+    /// frame holds a thin pointer, almost no call has any
+    varargs: Option<Box<Box<[Value]>>>,
     /// Where results go (the callee's own slot) and how many the caller wants
     /// (`ALL_RESULTS` means all, which sets `top`).
     ret_to: u32,
@@ -509,13 +521,33 @@ impl Frame {
                 mark(Value::Function(site.closure));
             }
         }
-        for &v in self.varargs.iter() {
+        for &v in self.varargs() {
             mark(v);
         }
     }
 
     fn proto(&self) -> &Proto {
         &self.cl.proto
+    }
+
+    fn pc(&self) -> usize {
+        self.pc as usize
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "pcs stay far under u32, code is capped"
+    )]
+    fn set_pc(&mut self, pc: usize) {
+        self.pc = pc as u32;
+    }
+
+    fn base(&self) -> usize {
+        self.base as usize
+    }
+
+    fn varargs(&self) -> &[Value] {
+        self.varargs.as_deref().map_or(&[], |v| v)
     }
 
     fn ret_to(&self) -> usize {
@@ -952,6 +984,15 @@ pub struct Vm {
     heap: Heap,
     /// Insertion-ordered so `GETGLOBAL` can use inline-cache hints.
     globals: FxIndexMap<StrRef, Value>,
+    /// Bumped when a global that held a table gets reassigned or removed. That's
+    /// all that can make a cached import stale, since only frozen tables with
+    /// no metatable get cached and their fields never change.
+    globals_epoch: u64,
+    /// Cached `GETIMPORT`s. The instruction's inline cache slot holds an index
+    /// into this, plus one. Prototypes can be shared between VMs, so a hit
+    /// still checks the names.
+    imports: Vec<Import>,
+    import_ids: FxHashMap<(StrRef, StrRef), u32>,
     stack: Vec<Value>,
     /// How much of `stack` is in use, frames and pending calls live below it.
     /// Slots above it are spare (allocated for register windows, maybe stale)
@@ -1132,6 +1173,9 @@ impl Vm {
             libraries: Vec::new(),
             libraries_frozen: false,
             globals: FxIndexMap::default(),
+            globals_epoch: 0,
+            imports: Vec::new(),
+            import_ids: FxHashMap::default(),
             stack: Vec::new(),
             stack_top: 0,
             frames: Vec::new(),
@@ -1191,10 +1235,18 @@ impl Vm {
 
     pub fn set_global(&mut self, name: &str, value: Value) {
         let key = self.heap.intern(name);
-        if value == Value::Nil {
-            self.globals.swap_remove(&key);
+        self.write_global(key, value);
+    }
+
+    /// Every write to `globals` goes through here, for `globals_epoch`.
+    fn write_global(&mut self, name: StrRef, value: Value) {
+        let old = if value == Value::Nil {
+            self.globals.swap_remove(&name)
         } else {
-            self.globals.insert(key, value);
+            self.globals.insert(name, value)
+        };
+        if matches!(old, Some(Value::Table(_))) {
+            self.globals_epoch += 1;
         }
     }
 
@@ -2212,7 +2264,7 @@ impl Vm {
             cl: self.placeholder.clone(),
             pc: 0,
             base: 0,
-            varargs: Box::default(),
+            varargs: None,
             ret_to: 0,
             ret_want: ALL_RESULTS,
             protected: false,
@@ -2272,34 +2324,12 @@ impl Vm {
         protected: bool,
         is_main: bool,
     ) -> Result<Frame, String> {
-        if self.frames.len() + 1 >= self.max_frames {
-            return Err("stack overflow".into());
-        }
-        let new_base = func_slot + 1;
-        let np = cl.proto.num_params as usize;
-        let varargs = if cl.proto.is_vararg && nargs > np {
-            self.stack[new_base + np..new_base + nargs].into()
-        } else {
-            Box::default()
-        };
-        let frame_top = new_base + (cl.proto.max_stack as usize).max(nargs);
-        if !self.ensure_stack(frame_top) {
-            return Err("stack overflow".into());
-        }
-        // the register window just has to exist, it isn't in use (or rooted)
-        // past `frame_top`
-        if self.stack.len() < new_base + REG_WINDOW {
-            self.stack.resize(new_base + REG_WINDOW, Value::Nil);
-        }
-        // missing parameters are nil, registers above them start clean
-        for slot in &mut self.stack[new_base + nargs.min(np)..frame_top] {
-            *slot = Value::Nil;
-        }
+        let varargs = self.frame_setup(&cl.proto, func_slot, nargs)?;
         Ok(Frame {
             closure: callee,
             cl,
             pc: 0,
-            base: new_base,
+            base: (func_slot + 1) as u32,
             varargs,
             ret_to: func_slot as u32,
             ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
@@ -2310,6 +2340,82 @@ impl Vm {
             call_reported: false,
             trail: None,
         })
+    }
+
+    /// A plain call of Lua closure `callee`: its frame becomes `f`, and the
+    /// caller's goes on the frame stack. Built in place, not returned, since
+    /// every call moves a frame and that's most of what a call costs.
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "stack slots and pcs stay far under u32 (the stack and code are capped), opcodes are a byte"
+    )]
+    fn push_closure(
+        &mut self,
+        f: &mut Frame,
+        callee: FnRef,
+        cl: Rc<LuaClosure>,
+        func_slot: usize,
+        nargs: usize,
+        want: Option<usize>,
+    ) -> Result<(), String> {
+        let varargs = self.frame_setup(&cl.proto, func_slot, nargs)?;
+        let caller = std::mem::replace(
+            f,
+            Frame {
+                closure: callee,
+                cl,
+                pc: 0,
+                base: (func_slot + 1) as u32,
+                varargs,
+                ret_to: func_slot as u32,
+                ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
+                protected: false,
+                xpcall: false,
+                is_main: false,
+                cond: None,
+                call_reported: false,
+                trail: None,
+            },
+        );
+        self.frames.push(caller);
+        Ok(())
+    }
+
+    /// The stack side of entering a frame for `proto` at `func_slot + 1`:
+    /// room for its registers, nil in the ones the arguments don't fill, and
+    /// any arguments past its parameters, for `...`.
+    #[inline(always)]
+    fn frame_setup(
+        &mut self,
+        proto: &Proto,
+        func_slot: usize,
+        nargs: usize,
+    ) -> Result<Option<Box<Box<[Value]>>>, String> {
+        if self.frames.len() + 1 >= self.max_frames {
+            return Err("stack overflow".into());
+        }
+        let new_base = func_slot + 1;
+        let np = proto.num_params as usize;
+        let frame_top = new_base + (proto.max_stack as usize).max(nargs);
+        if !self.ensure_stack(frame_top) {
+            return Err("stack overflow".into());
+        }
+        let varargs = if proto.is_vararg && nargs > np {
+            Some(Box::new(self.stack[new_base + np..new_base + nargs].into()))
+        } else {
+            None
+        };
+        // the register window just has to exist, it isn't in use (or rooted)
+        // past `frame_top`
+        if self.stack.len() < new_base + REG_WINDOW {
+            self.stack.resize(new_base + REG_WINDOW, Value::Nil);
+        }
+        // missing parameters are nil, registers above them start clean
+        for slot in &mut self.stack[new_base + nargs.min(np)..frame_top] {
+            *slot = Value::Nil;
+        }
+        Ok(varargs)
     }
 
     /// Closes open upvalues at `from` and above. Most frames don't have any, so
@@ -2424,7 +2530,7 @@ impl Vm {
         self.frames.iter().rev().flat_map(|caller| {
             let mut entries = vec![TraceEntry {
                 function: Self::name_of(caller),
-                span: Self::span_of(caller, caller.pc.saturating_sub(1)),
+                span: Self::span_of(caller, caller.pc().saturating_sub(1)),
                 source: caller.proto().source.clone(),
             }];
             entries.extend(self.trail_trace(caller));
@@ -2706,22 +2812,22 @@ impl Vm {
     /// `JMP` after it, or takes it, like the dispatch loop would.
     fn finish_cond(&mut self, f: &mut Frame, result: bool, expect: bool) -> Result<(), Thrown> {
         if result != expect {
-            f.pc += 1;
+            f.set_pc(f.pc() + 1);
             return Ok(());
         }
-        let jump = f.cl.proto.code.get(f.pc).copied();
+        let jump = f.cl.proto.code.get(f.pc()).copied();
         if let Some(j) = jump.filter(|j| j.op() == Some(Op::Jmp)) {
             let by = j.sax();
             if by < 0 {
                 let n = by.unsigned_abs() as u64;
                 if self.budget < n {
-                    let pc = f.pc;
+                    let pc = f.pc();
                     self.charge_slow(f, pc, n)?;
                 } else {
                     self.budget -= n;
                 }
             }
-            f.pc = offset(f.pc + 1, by);
+            f.set_pc(offset(f.pc() + 1, by));
         }
         Ok(())
     }
@@ -2803,7 +2909,10 @@ impl Vm {
                     return Err(thrown);
                 }
                 Err(thrown) if !thrown.catchable => {
-                    let base = self.frames.get(self.boundary).map_or(f.base, |fr| fr.base);
+                    let base = self
+                        .frames
+                        .get(self.boundary)
+                        .map_or(f.base(), |fr| fr.base());
                     self.close_upvalues(base);
                     self.frames.truncate(self.boundary);
                     return Err(thrown);
@@ -2817,7 +2926,7 @@ impl Vm {
     /// Reaching this run's boundary passes the error on.
     fn unwind(&mut self, f: &mut Frame, top: &mut usize, thrown: Thrown) -> Result<(), Thrown> {
         loop {
-            self.close_upvalues(f.base);
+            self.close_upvalues(f.base());
             if f.protected {
                 let (dest, want, xpcall) = (f.ret_to(), f.ret_want(), f.xpcall);
                 *f = self
@@ -2866,7 +2975,29 @@ impl Vm {
                 return self.call(f, pc, func_slot, n, want, top, protected);
             }
         };
+        self.call_resolved(f, pc, callee, func_slot, nargs, want, top, protected)
+    }
+
+    /// [`call`](Self::call) once the callee is known to be a function. Its own
+    /// function only for the dispatch loop's layout (`loops` is 1% faster).
+    #[allow(clippy::too_many_arguments)]
+    fn call_resolved(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        callee: FnRef,
+        func_slot: usize,
+        nargs: usize,
+        want: Option<usize>,
+        top: &mut usize,
+        protected: bool,
+    ) -> Result<(), Thrown> {
         match self.heap.function(callee) {
+            Function::Lua(closure) if !protected => {
+                let cl = closure.clone();
+                self.push_closure(f, callee, cl, func_slot, nargs, want)
+                    .map_err(|m| self.throw(f, pc, m))
+            }
             Function::Lua(closure) => {
                 let cl = closure.clone();
                 match self.enter_closure(callee, cl, func_slot, nargs, want, protected, false) {
@@ -2984,8 +3115,8 @@ impl Vm {
         if !matches!(self.heap.function(callee), Function::Lua(_)) {
             return self.call(f, pc, func_slot, nargs, None, top, false);
         }
-        self.close_upvalues(f.base);
-        let own_slot = f.base - 1;
+        self.close_upvalues(f.base());
+        let own_slot = f.base() - 1;
         self.stack
             .copy_within(func_slot..func_slot + 1 + nargs, own_slot);
         let mut frame = self
@@ -3003,7 +3134,7 @@ impl Vm {
             .unwrap_or_default();
         trail.push(TailSite {
             closure: f.closure,
-            pc: f.pc as u32,
+            pc: f.pc() as u32,
             is_main: f.is_main,
         });
         frame.trail = Some(trail);
@@ -3219,6 +3350,102 @@ impl Vm {
         Ok(out)
     }
 
+    /// `INTERP`: `c` values from `from` turned into one string at `dest`. Out of
+    /// the dispatch loop, it's big and nowhere near as common as `CONCAT`.
+    #[inline(never)]
+    fn interp(
+        &mut self,
+        f: &mut Frame,
+        at: usize,
+        dest: usize,
+        from: usize,
+        c: usize,
+    ) -> Result<(), Thrown> {
+        let size: usize = (0..c)
+            .map(|i| match self.stack[from + i] {
+                Value::String(s) => self.heap.get(s).len(),
+                _ => 24,
+            })
+            .sum();
+        if self.heap.would_exceed(size) {
+            return Err(self.out_of_memory(f, at));
+        }
+        let mut out = take_scratch(&mut self.scratch);
+        for i in 0..c {
+            match self.stack[from + i] {
+                Value::String(s) => out.push_str(self.heap.get(s)),
+                Value::Number(x) => write_number(&mut out, x),
+                // might have `__tostring`
+                v @ (Value::Table(_) | Value::UserData(_)) if self.metatable_of(v).is_some() => {
+                    self.scratch = out;
+                    let v = self.interp_meta(f, at, from, c)?;
+                    self.stack[dest] = v;
+                    return Ok(());
+                }
+                other => out.push_str(&self.display(other)),
+            }
+        }
+        self.stack[dest] = Value::String(self.heap.intern(&out));
+        self.scratch = out;
+        Ok(())
+    }
+
+    /// `GETIMPORT` at `at` without a usable cached value: the global, then its
+    /// field the way `GETFIELD` gets it, into `dest`. A non-nil field of a
+    /// frozen table with no metatable gets cached for next time.
+    #[inline(never)]
+    fn import(&mut self, f: &mut Frame, at: usize, dest: usize) -> Result<(), Thrown> {
+        let code = &f.cl.proto.code;
+        let (ins, data) = (code[at], code[at + 1]);
+        f.set_pc(at + 2);
+        let k = &f.cl.constants;
+        let (Value::String(name), Value::String(field)) =
+            (k[ins.bx() as usize], k[data.sax() as usize])
+        else {
+            return Err(self.throw(f, at, "import names are not strings".into()));
+        };
+        let env = f.cl.env;
+        let global = match env {
+            Some(env) => Self::env_get(&self.heap, &self.globals, env, name),
+            None => self.globals.get(&name).copied().unwrap_or(Value::Nil),
+        };
+        if let Value::Table(t) = global {
+            let table = self.heap.table(t);
+            let value = table.get_str(field);
+            if value != Value::Nil {
+                if env.is_none() && table.is_frozen() && table.meta().is_none() {
+                    let id = match self.import_ids.get(&(name, field)) {
+                        Some(&id) => id,
+                        None => {
+                            let id = u32::try_from(self.imports.len()).unwrap_or(u32::MAX - 1);
+                            self.imports.push(Import {
+                                global: name,
+                                field,
+                                value,
+                                epoch: self.globals_epoch,
+                            });
+                            self.import_ids.insert((name, field), id);
+                            id
+                        }
+                    };
+                    if let Some(import) = self.imports.get_mut(id as usize) {
+                        *import = Import {
+                            global: name,
+                            field,
+                            value,
+                            epoch: self.globals_epoch,
+                        };
+                        let len = f.cl.proto.code.len();
+                        f.cl.proto.cache.slot(at, len).set(id + 1);
+                    }
+                }
+                self.stack[dest] = value;
+                return Ok(());
+            }
+        }
+        self.index_meta(f, at, global, Value::String(field), dest)
+    }
+
     fn dispatch(&mut self, f: &mut Frame, top: &mut usize) -> Result<Rets, Thrown> {
         macro_rules! fail {
             ($pc:expr, $($msg:tt)*) => {{
@@ -3251,22 +3478,22 @@ impl Vm {
         // the outer loop runs once per frame switch (call, return, or any slow
         // path that hands the whole frame to a helper). the inner loop keeps
         // the frame's code, constants, base and pc in locals so the common
-        // instructions never touch `f` at all, and `f.pc` only gets written
+        // instructions never touch `f` at all, and `f.pc()` only gets written
         // back before something that reads it
         'frame: loop {
             // debug hooks: one flag on the fast path, the details are in
             // `debug.rs`
             let hooked = self.hooks.hook.is_some();
-            if hooked && self.hook_mask().call && f.pc == 0 && !f.call_reported {
+            if hooked && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
                 f.call_reported = true;
                 self.call_event(f)?;
                 continue 'frame;
             }
-            let base = f.base;
+            let base = f.base();
             let code: &[Instr] = &f.cl.proto.code;
             let cache = &f.cl.proto.cache;
             let k: &[Value] = &f.cl.constants;
-            let mut pc = f.pc;
+            let mut pc = f.pc();
 
             loop {
                 let at = pc;
@@ -3319,7 +3546,7 @@ impl Vm {
                             }
                             // `__lt` / `__le`, or the error
                             _ => {
-                                f.pc = pc;
+                                f.set_pc(pc);
                                 self.compare_meta(f, $pc, Op::$op, (l, r), ins.a() != 0)?;
                                 continue 'frame;
                             }
@@ -3345,7 +3572,7 @@ impl Vm {
                 // frame (or tracebacks through it) see where it was
                 macro_rules! sync {
                     () => {
-                        f.pc = pc
+                        f.set_pc(pc)
                     };
                 }
                 macro_rules! gc {
@@ -3426,12 +3653,26 @@ impl Vm {
                             gc!();
                             continue;
                         }
-                        match regs[a] {
-                            Value::Nil => {
-                                self.globals.swap_remove(&name);
+                        let v = regs[a];
+                        self.write_global(name, v);
+                    }
+                    Op::GetImport => {
+                        // `pc` is on the DATA word already
+                        let field = k[code[pc].sax() as usize];
+                        let slot = cache.slot(at, code.len()).get();
+                        match self.imports.get(slot.wrapping_sub(1) as usize) {
+                            Some(import)
+                                if import.epoch == self.globals_epoch
+                                    && Value::String(import.field) == field
+                                    && Value::String(import.global) == k[ins.bx() as usize]
+                                    && f.cl.env.is_none() =>
+                            {
+                                regs[a] = import.value;
+                                pc += 1;
                             }
-                            v => {
-                                self.globals.insert(name, v);
+                            _ => {
+                                self.import(f, at, base + a)?;
+                                continue 'frame;
                             }
                         }
                     }
@@ -3617,7 +3858,7 @@ impl Vm {
                     }
                     Op::Vararg => {
                         let n = if ins.b() == 0 {
-                            f.varargs.len()
+                            f.varargs().len()
                         } else {
                             ins.b() as usize - 1
                         };
@@ -3626,7 +3867,7 @@ impl Vm {
                             fail!(at, "stack overflow");
                         }
                         for i in 0..n {
-                            self.stack[a + i] = f.varargs.get(i).copied().unwrap_or(Value::Nil);
+                            self.stack[a + i] = f.varargs().get(i).copied().unwrap_or(Value::Nil);
                         }
                         if ins.b() == 0 {
                             *top = a + n;
@@ -3869,37 +4110,10 @@ impl Vm {
                     }
 
                     Op::Interp => {
-                        let from = base + b;
-                        let size: usize = (0..c)
-                            .map(|i| match self.stack[from + i] {
-                                Value::String(s) => self.heap.get(s).len(),
-                                _ => 24,
-                            })
-                            .sum();
-                        if self.heap.would_exceed(size) {
-                            return Err(self.out_of_memory(f, at));
-                        }
-                        let mut out = take_scratch(&mut self.scratch);
-                        for i in 0..c {
-                            match self.stack[from + i] {
-                                Value::String(s) => out.push_str(self.heap.get(s)),
-                                Value::Number(x) => write_number(&mut out, x),
-                                // might have `__tostring`
-                                v @ (Value::Table(_) | Value::UserData(_))
-                                    if self.metatable_of(v).is_some() =>
-                                {
-                                    sync!();
-                                    let v = self.interp_meta(f, at, from, c)?;
-                                    self.stack[base + a] = v;
-                                    gc!();
-                                    continue 'frame;
-                                }
-                                other => out.push_str(&self.display(other)),
-                            }
-                        }
-                        self.stack[base + a] = Value::String(self.heap.intern(&out));
-                        self.scratch = out;
+                        sync!();
+                        self.interp(f, at, base + a, base + b, c)?;
                         gc!();
+                        continue 'frame;
                     }
                     Op::TailCall => {
                         let a = base + a;

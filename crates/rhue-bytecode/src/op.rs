@@ -161,6 +161,10 @@ opcodes! {
     /// sizes with its keys already in there (as nil), so a constructor's
     /// `SETFIELD`s fill existing slots through their inline caches.
     DupTable = "DUPTABLE",
+    /// `R(A) := globals[K(Bx)][K(n)]`, where `n` is in the `DATA` word after it
+    /// (`math.floor`). A frozen table's field gets cached, so a library
+    /// function costs about what a `MOVE` does. Format 6.
+    GetImport = "GETIMPORT",
 }
 
 impl Op {

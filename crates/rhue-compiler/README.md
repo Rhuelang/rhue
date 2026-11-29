@@ -37,6 +37,7 @@ What it does along the way:
 - conditions compile to jump lists, so `a and b or c` in an `if` never makes a boolean
 - comparisons and arithmetic against constants get their own opcodes (`ADDK`, `EQK`, ...)
 - table constructors with constant keys get a template (`DUPTABLE`), so the keys are already in place
+- a global's field with a constant name (`math.floor`) is one `GETIMPORT` the VM can cache
 - the output always goes through the verifier, a failure there is a compiler bug
 
 ## License
