@@ -1,0 +1,118 @@
+name: bench results
+
+# on a v* tag, times the Luau/Rhai comparison on the tagged code and commits
+# the new bench/results.json and README table straight to main. main only
+# takes PRs, so the commit goes in as a GitHub App that's on Protect Main's
+# bypass list, through the API so GitHub signs it. needs the BENCH_APP_ID
+# variable and the BENCH_APP_KEY secret
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one at a time, the commit has to land on the main it was made from
+concurrency:
+  group: bench-results
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compare:
+    name: Luau/Rhai comparison
+    runs-on: ubuntu-latest
+    steps:
+      # the tag (or whatever got dispatched) gets measured
+      - uses: actions/checkout@v6
+      # main gets the commit, it may have moved on since the tag
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: main-tip
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            bench/compare
+
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rhue") | .version')
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # fastest of 15, the runners are noisy
+      - name: Run the comparison
+        run: cargo run --release --locked --manifest-path bench/compare/Cargo.toml -- --runs 15 --write
+
+      - name: Put the times on main
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cp bench/results.json main-tip/bench/results.json
+          cd main-tip
+          sed -i \
+            -e "s/^  \"measured\": .*/  \"measured\": \"$VERSION\",/" \
+            -e "s/^  \"note\": .*/  \"note\": \"Fastest of 15 runs on a GitHub ubuntu-latest runner, made by bench-results.yml. Wall times drift between runs and machines, so compare ratios, not raw ms.\",/" \
+            bench/results.json
+          sed -i "s/^Measured on [0-9][0-9.]*,/Measured on $VERSION,/" README.md
+          cargo xtask gen
+          git diff --stat
+
+      - name: Anything changed
+        id: changed
+        working-directory: main-tip
+        run: |
+          if git diff --quiet -- bench/results.json README.md; then
+            echo "same numbers as main has, nothing to commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/create-github-app-token@v2
+        if: steps.changed.outputs.changed == 'true'
+        id: app
+        with:
+          app-id: ${{ vars.BENCH_APP_ID }}
+          private-key: ${{ secrets.BENCH_APP_KEY }}
+
+      # createCommitOnBranch instead of git push, so the commit comes out
+      # signed (main needs that) and fails if main moved while this ran
+      - name: Commit to main
+        if: steps.changed.outputs.changed == 'true'
+        working-directory: main-tip
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg head "$(git rev-parse HEAD)" \
+            --arg headline "chore(bench): rerun the comparison on $VERSION" \
+            --arg body "Fastest of 15 runs on ubuntu-latest, from run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg results "$(base64 -w0 bench/results.json)" \
+            --arg readme "$(base64 -w0 README.md)" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
+              variables: { input: {
+                branch: { repositoryNameWithOwner: $repo, branchName: "main" },
+                expectedHeadOid: $head,
+                message: { headline: $headline, body: $body },
+                fileChanges: { additions: [
+                  { path: "bench/results.json", contents: $results },
+                  { path: "README.md", contents: $readme }
+                ] }
+              } }
+            }' > "$RUNNER_TEMP/commit.json"
+          gh api graphql --input "$RUNNER_TEMP/commit.json" --jq '.data.createCommitOnBranch.commit.url'
