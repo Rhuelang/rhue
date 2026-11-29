@@ -213,7 +213,7 @@ impl Vm {
         } else {
             self.budget -= 1;
         }
-        let slot = f.base + f.proto().max_stack as usize;
+        let slot = f.base() + f.proto().max_stack as usize;
         let n = args.len();
         if !self.ensure_stack(slot + 1 + n) {
             return Err(self.throw(f, pc, "stack overflow".into()));

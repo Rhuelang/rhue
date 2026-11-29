@@ -311,7 +311,7 @@ impl Vm {
     /// wherever that lands.
     fn raise_parked(&mut self, mut f: Frame, parked: Parked, value: Value) -> Result<Rets, Thrown> {
         // the frame resumes after the call, so the call is the one before
-        let pc = f.pc.saturating_sub(1);
+        let pc = f.pc().saturating_sub(1);
         let error = self.error_at(&f, pc, String::new());
         // level 1 so a string gets the call's position, like error("msg")
         let thrown = self.raise(error, NativeError::Raise { value, level: 1 }, 0);
@@ -399,11 +399,11 @@ impl Vm {
     fn native_in_the_way(&self) -> Option<Rc<str>> {
         self.frames.iter().rev().find_map(|f| {
             // placeholders sit at pc 0
-            let ins = *f.cl.proto.code.get(f.pc.checked_sub(1)?)?;
+            let ins = *f.cl.proto.code.get(f.pc().checked_sub(1)?)?;
             if !matches!(ins.op()?, Op::Call | Op::TailCall | Op::TForCall) {
                 return None;
             }
-            match self.stack.get(f.base + usize::from(ins.a()))? {
+            match self.stack.get(f.base() + usize::from(ins.a()))? {
                 Value::Function(r) => match self.heap.function(*r) {
                     Function::Native(n) => Some(n.name.clone()),
                     Function::Lua(_) => None,

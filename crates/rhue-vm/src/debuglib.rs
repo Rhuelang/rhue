@@ -65,7 +65,7 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     for f in frames(vm, thread) {
         entries.push(TraceEntry {
             function: Vm::name_of(f),
-            span: Vm::span_of(f, f.pc.saturating_sub(1)),
+            span: Vm::span_of(f, f.pc().saturating_sub(1)),
             source: f.proto().source.clone(),
         });
         entries.extend(vm.trail_trace(f));
@@ -174,7 +174,7 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                     // past the end of the stack, nothing
                     return Ok(SmallVec::new());
                 };
-                let span = Vm::span_of(f, f.pc.saturating_sub(1));
+                let span = Vm::span_of(f, f.pc().saturating_sub(1));
                 let proto = f.proto();
                 Facts {
                     source: proto.source.name.to_string(),
