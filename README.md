@@ -69,7 +69,7 @@ heap after churn: 82 KB
 - **Hot reload** — swap a module for new code while scripts run, functions change in place and state carries over
 - **Modules and chunks** — `require` with typed modules, saved bytecode that goes through a verifier before it runs
 - **Tooling** — the `rhue` CLI (REPL, `rhue test`, `rhue fmt`, compiling to bytecode), a language server, a debug adapter
-- **Speed** — inline caches, table templates, fast paths for builtins. Luau's interpreter is still up to 2.3× faster, Rhai is 4–25× slower
+- **Speed** — inline caches, table templates, fast paths for builtins. How it compares with Luau and Rhai is on [rhue.dev](https://rhue.dev/#performance)
 
 Full history's in [`CHANGELOG.md`](CHANGELOG.md), and the why behind things is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
