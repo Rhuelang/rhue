@@ -65,6 +65,7 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     for f in frames(vm, thread) {
         entries.push(TraceEntry {
             function: Vm::name_of(f),
+            name: Vm::plain_name_of(f),
             span: Vm::span_of(f, f.pc().saturating_sub(1)),
             source: f.proto().source.clone(),
         });

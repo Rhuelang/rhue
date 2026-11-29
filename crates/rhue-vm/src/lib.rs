@@ -77,7 +77,11 @@ pub const MAX_STACK: usize = 1_000_000;
 /// callers, the call site).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceEntry {
+    /// How the traceback shows it: `` `name` ``, `<main>`, plus any tail call
+    /// notes.
     pub function: String,
+    /// Just the name: `<main>` for a chunk, `<anonymous>` if it has none.
+    pub name: String,
     pub span: Span,
     pub source: Rc<SourceFile>,
 }
@@ -2470,6 +2474,15 @@ impl Vm {
         }
     }
 
+    /// [`name_of`](Self::name_of) without the backticks, for hosts.
+    fn plain_name_of(frame: &Frame) -> String {
+        if frame.is_main {
+            "<main>".to_string()
+        } else {
+            frame.proto().display_name().to_string()
+        }
+    }
+
     /// Traceback entries for the tail calls that led to `frame`.
     fn trail_trace(&self, frame: &Frame) -> Vec<TraceEntry> {
         let Some(trail) = &frame.trail else {
@@ -2484,10 +2497,15 @@ impl Vm {
                 let Function::Lua(c) = self.heap.function(site.closure) else {
                     return None;
                 };
-                let mut function = if site.is_main {
+                let name = if site.is_main {
                     "<main>".to_string()
                 } else {
-                    format!("`{}`", c.proto.display_name())
+                    c.proto.display_name().to_string()
+                };
+                let mut function = if site.is_main {
+                    name.clone()
+                } else {
+                    format!("`{name}`")
                 };
                 function.push_str(" (tail call)");
                 if i == last && trail.elided > 0 {
@@ -2500,6 +2518,7 @@ impl Vm {
                 let pc = (site.pc as usize).saturating_sub(1);
                 Some(TraceEntry {
                     function,
+                    name,
                     span: c.proto.spans.get(pc).copied().unwrap_or_default(),
                     source: c.proto.source.clone(),
                 })
@@ -2511,6 +2530,7 @@ impl Vm {
     fn error_at(&self, frame: &Frame, pc: usize, message: String) -> RuntimeError {
         let mut traceback = vec![TraceEntry {
             function: Self::name_of(frame),
+            name: Self::plain_name_of(frame),
             span: Self::span_of(frame, pc),
             source: frame.proto().source.clone(),
         }];
@@ -2530,6 +2550,7 @@ impl Vm {
         self.frames.iter().rev().flat_map(|caller| {
             let mut entries = vec![TraceEntry {
                 function: Self::name_of(caller),
+                name: Self::plain_name_of(caller),
                 span: Self::span_of(caller, caller.pc().saturating_sub(1)),
                 source: caller.proto().source.clone(),
             }];

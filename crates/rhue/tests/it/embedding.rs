@@ -455,6 +455,118 @@ fn native_nesting_is_bounded() {
     assert_eq!(deep, 150.0);
 }
 
+// ─ Tracebacks as Data ────────────────────────────────────────────────────────
+
+/// (function, source, line) for every frame of an error's traceback.
+fn frames(err: &rhue::Error) -> Vec<(String, String, u32)> {
+    err.traceback()
+        .iter()
+        .map(|f| (f.function.clone(), f.source.clone(), f.line))
+        .collect()
+}
+
+fn frame(function: &str, source: &str, line: u32) -> (String, String, u32) {
+    (function.to_string(), source.to_string(), line)
+}
+
+#[test]
+fn a_runtime_error_has_its_traceback_as_frames() {
+    each(|e| {
+        // a function from an earlier eval keeps its own source name
+        e.eval_named("lib.rhue", "function explode(t)\n  return t.x.y\nend")
+            .unwrap();
+        let err = e
+            .eval_named("main.rhue", "local function go()\n  explode({})\nend\ngo()")
+            .unwrap_err();
+        assert_eq!(
+            frames(&err),
+            [
+                frame("explode", "lib.rhue", 2),
+                frame("go", "main.rhue", 2),
+                frame("<main>", "main.rhue", 4),
+            ]
+        );
+    });
+}
+
+#[test]
+fn the_traceback_runs_through_natives() {
+    each(|e| {
+        e.register(
+            "call_it",
+            |cx: &mut Context, f: Function| -> Result<Value, ScriptError> { cx.call(&f, ()) },
+        );
+        let err = e
+            .eval_named(
+                "tb.rhue",
+                "local function inner()\n  error('deep')\nend\ncall_it(inner)",
+            )
+            .unwrap_err();
+        // the native isn't a frame, the script on either side of it is
+        assert_eq!(
+            frames(&err),
+            [frame("inner", "tb.rhue", 2), frame("<main>", "tb.rhue", 4)]
+        );
+    });
+}
+
+#[test]
+fn traceback_frames_for_tail_calls_and_anonymous_functions() {
+    each(|e| {
+        let err = e
+            .eval_named(
+                "tail.rhue",
+                "local function g(h) return h() end\ng(function()\n  error('x')\nend)",
+            )
+            .unwrap_err();
+        assert_eq!(
+            frames(&err),
+            [
+                frame("<anonymous>", "tail.rhue", 3),
+                frame("g", "tail.rhue", 1),
+                frame("<main>", "tail.rhue", 2),
+            ]
+        );
+    });
+}
+
+#[test]
+fn deep_recursion_keeps_every_frame() {
+    // render() collapses repeats, traceback() doesn't
+    let mut e = Engine::new();
+    let err = e
+        .eval("local function f(n) if n == 0 then error('bottom') end f(n - 1) end f(50)")
+        .unwrap_err();
+    let tb = err.traceback();
+    assert_eq!(
+        tb.len(),
+        52,
+        "50 recursive calls, the one that raised, and <main>"
+    );
+    assert!(tb[..51].iter().all(|f| f.function == "f"));
+    assert_eq!(tb[51].function, "<main>");
+    assert!(err.render(false).contains("repeated"));
+}
+
+#[test]
+fn errors_that_didnt_run_have_no_traceback() {
+    let mut e = Engine::new();
+    let syntax = e.eval("local = 1").unwrap_err();
+    assert_eq!(syntax.kind, ErrorKind::Syntax);
+    assert!(syntax.traceback().is_empty());
+    let types = e.eval("--!strict\nlocal x: number = 'no'").unwrap_err();
+    assert_eq!(types.kind, ErrorKind::Type);
+    assert!(types.traceback().is_empty());
+}
+
+#[test]
+fn an_error_with_its_traceback_crosses_threads() {
+    fn send<T: Send + 'static>(_: T) {}
+    let err = Engine::new().eval("error('x')").unwrap_err();
+    assert_eq!(err.traceback().len(), 1);
+    send(err);
+}
+
 // ─ Standard Library Pieces That Call Back ────────────────────────────────────
 
 #[test]

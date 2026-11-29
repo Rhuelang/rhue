@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: `Error::traceback()` gives a runtime error's stack as frames (function, source, line), innermost first, so a host can link each one to its script instead of parsing the rendered text. Empty for errors that never ran.
+
 ## [3.2.0] - 2026-11-29
 
 Cheaper calls and library lookups. Script functions calling each other build frames in place now, and `math.floor` and the like get cached instead of looked up twice per call, so `natives` runs in 13% fewer instructions and `fib` in 9%, and nothing got more than 0.2% slower. Nothing in the API changed, but saved chunks are format 6 (5 and 4 still load).
