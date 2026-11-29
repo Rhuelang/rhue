@@ -5,7 +5,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use rhue::{Context, Engine, Function, ScriptError, TaskState, ThreadEnd, Value};
+use rhue::{
+    AnyUserData, Context, Engine, Function, Operator, ScriptError, TaskState, ThreadEnd, Value,
+};
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
@@ -316,6 +318,114 @@ local ok, err = coroutine.resume(co)
 return ok, err, n";
     let got = e.eval(src).unwrap();
     assert!(saw.get(), "the native saw the kill as an error");
+    assert_eq!(
+        got,
+        [Value::Bool(false), s("thread killed"), Value::Number(1.0)]
+    );
+}
+
+// ─ Host Classes ──────────────────────────────────────────────────────────────
+
+fn die(cx: &mut Context<'_>) -> ScriptError {
+    let me = cx.current_thread().expect("in a coroutine");
+    cx.kill_thread(&me);
+    ScriptError::killed()
+}
+
+/// A handle class whose getter, setter, index hook, method and `__call` all
+/// kill the thread they run on, the way a host would when a script gets
+/// destroyed halfway through touching an object.
+fn killing_class(e: &mut Engine) {
+    let mut b = e.define_class::<()>("Part");
+    b.getter_with(
+        "Size",
+        |cx: &mut Context<'_>, _: &()| -> Result<f64, ScriptError> { Err(die(cx)) },
+    )
+    .setter_with(
+        "Size",
+        |cx: &mut Context<'_>, _: &(), _: f64| -> Result<(), ScriptError> { Err(die(cx)) },
+    )
+    .operator(
+        Operator::Call,
+        |cx: &mut Context<'_>, _: AnyUserData| -> Result<(), ScriptError> { Err(die(cx)) },
+    )
+    .index(|cx, _: &(), _name| Err(die(cx)));
+    b.method_dyn("Destroy", "(Part) -> ()", |cx, _: &(), _| Err(die(cx)))
+        .unwrap();
+    let part = b.finish();
+    let p = e.context().create_object(&part, ());
+    e.set_global("p", p);
+}
+
+#[test]
+fn a_kill_from_an_accessor_or_a_hook() {
+    let mut e = engine();
+    killing_class(&mut e);
+    // each one under pcall, which can't catch it, and nothing after it runs
+    for touch in [
+        "return p.Size",
+        "p.Size = 2",
+        "return p.Child",
+        "p:Destroy()",
+        "p()",
+    ] {
+        let src = format!(
+            "local ran = false
+local co = coroutine.create(function()
+  pcall(function() {touch} end)
+  ran = true
+end)
+local ok, err = coroutine.resume(co)
+return ok, err, ran, coroutine.status(co)"
+        );
+        let got = e.eval(&src).unwrap();
+        assert_eq!(
+            got,
+            [
+                Value::Bool(false),
+                s("thread killed"),
+                Value::Bool(false),
+                s("dead")
+            ],
+            "{touch}"
+        );
+    }
+}
+
+#[test]
+fn a_kill_from_an_accessor_reaches_the_host() {
+    let mut e = engine();
+    killing_class(&mut e);
+    for touch in ["local x = p.Size", "p.Size = 2", "local c = p.Child"] {
+        let err = e
+            .spawn("t.rhue", &format!("{touch} error('ran on')"))
+            .unwrap_err();
+        assert!(err.is_killed(), "{touch}: {err}");
+    }
+}
+
+#[test]
+fn a_setter_that_only_marks_the_kill() {
+    // the setter returns fine, and the thread dies at its next back-edge
+    let mut e = engine();
+    let part = e
+        .define_class::<()>("Part")
+        .setter_with("Size", |cx: &mut Context<'_>, _: &(), _: f64| {
+            let me = cx.current_thread().expect("in a coroutine");
+            cx.kill_thread(&me);
+            Ok(())
+        })
+        .finish();
+    let p = e.context().create_object(&part, ());
+    e.set_global("p", p);
+    let src = "local n = 0
+local co = coroutine.create(function()
+  p.Size = 2
+  for i = 1, 1000 do n += 1 end
+end)
+local ok, err = coroutine.resume(co)
+return ok, err, n";
+    let got = e.eval(src).unwrap();
     assert_eq!(
         got,
         [Value::Bool(false), s("thread killed"), Value::Number(1.0)]
