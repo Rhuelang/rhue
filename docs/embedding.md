@@ -87,6 +87,8 @@ For an output panel that links to each line, `e.traceback()` has the same stack 
 
 Globals stick around between `eval`s on the same engine, locals don't. Anything handed back to Rust is pinned, so the GC leaves it alone while you're holding it.
 
+The collector runs on its own whenever the heap doubles, which can land in the middle of a frame. A game that would rather pick the moment can `engine.set_auto_gc(false)` and call `engine.gc()` between frames. A script's `collectgarbage()` still collects, and so does going over the memory limit, but a big string or table that wouldn't fit next to the garbage gets refused, so with a limit, collect often enough to leave room.
+
 ## Vector members
 
 `vector` is a plain value, not userdata, but a host can still give it members. Scripts written against an engine with `Vector3.new` and `v.Magnitude` then run as they are:

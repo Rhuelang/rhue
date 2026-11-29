@@ -1358,6 +1358,13 @@ impl Vm {
         self.heap.set_limit(limit);
     }
 
+    /// Turns the collector's own runs on or off (on by default). Off, nothing
+    /// gets collected until [`collect_garbage`](Self::collect_garbage), a
+    /// script's `collectgarbage()`, or the heap going over the memory limit.
+    pub fn set_auto_gc(&mut self, on: bool) {
+        self.heap.set_auto(on);
+    }
+
     /// Whether allocating `bytes` more would go over the memory limit.
     pub fn would_exceed(&self, bytes: usize) -> bool {
         self.heap.would_exceed(bytes)

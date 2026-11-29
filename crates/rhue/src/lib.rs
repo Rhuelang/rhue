@@ -739,9 +739,31 @@ impl Engine {
     }
 
     /// Runs a full garbage collection now. (Scripts also collect on their own
-    /// as they allocate.)
+    /// as they allocate, unless [`set_auto_gc`](Self::set_auto_gc) turned
+    /// that off.)
     pub fn gc(&mut self) {
         self.vm.collect_garbage();
+    }
+
+    /// Turns automatic collection on or off (on by default). Off, garbage
+    /// piles up until [`gc`](Self::gc) runs, so a game can collect between
+    /// frames instead of whenever the heap happens to double mid-frame. Two
+    /// things still collect on their own: a script calling `collectgarbage()`,
+    /// and the heap going over the [memory limit](Self::set_memory_limit),
+    /// which collects before it gives up. A string or table that wouldn't fit
+    /// next to the garbage still gets refused though, so with a limit, call
+    /// `gc` often enough to keep room.
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// engine.set_auto_gc(false);
+    /// engine.eval("for i = 1, 1000 do local t = {i} end").unwrap();
+    /// assert_eq!(engine.heap_stats().collections, 0);
+    /// engine.gc(); // between frames
+    /// assert_eq!(engine.heap_stats().collections, 1);
+    /// ```
+    pub fn set_auto_gc(&mut self, on: bool) {
+        self.vm.set_auto_gc(on);
     }
 
     /// Testing aid: collect garbage before every instruction. Really slow, but
