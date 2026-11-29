@@ -1,0 +1,1 @@
+- Feat: `Error::traceback()` gives a runtime error's stack as frames (function, source, line), innermost first, so a host can link each one to its script instead of parsing the rendered text. Empty for errors that never ran.

@@ -282,6 +282,7 @@ pub struct Error {
     pub diagnostics: Vec<Diagnostic>,
     source_name: Arc<str>,
     source: Arc<str>,
+    traceback: Vec<StackFrame>,
 }
 
 impl Error {
@@ -292,6 +293,7 @@ impl Error {
             diagnostics,
             source_name: Arc::from(&*source.name),
             source: Arc::from(&*source.text),
+            traceback: Vec::new(),
         }
     }
 
@@ -307,7 +309,36 @@ impl Error {
     }
 
     fn from_runtime(e: &rhue_vm::RuntimeError) -> Self {
-        Error::new(ErrorKind::Runtime, vec![e.to_diagnostic()], &e.source)
+        let mut error = Error::new(ErrorKind::Runtime, vec![e.to_diagnostic()], &e.source);
+        error.traceback = e
+            .traceback
+            .iter()
+            .map(|t| StackFrame {
+                function: t.name.clone(),
+                source: t.source.name.to_string(),
+                line: t.source.line(t.span.start),
+            })
+            .collect();
+        error
+    }
+
+    /// Where a runtime error happened, innermost first: the function that
+    /// raised it, then each caller at its call site. The same frames
+    /// [`render`](Self::render) prints under `stack traceback:`, without the
+    /// collapsing. Empty for errors that didn't come from running a script
+    /// (syntax, types, a native failing with no script under it).
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// let e = engine
+    ///     .eval_named("game.rhue", "local function boom()\n  error('no')\nend\nboom()")
+    ///     .unwrap_err();
+    /// let frames: Vec<_> = e.traceback().iter().map(|f| (f.function.as_str(), f.line)).collect();
+    /// assert_eq!(frames, [("boom", 2), ("<main>", 4)]);
+    /// assert_eq!(e.traceback()[0].source, "game.rhue");
+    /// ```
+    pub fn traceback(&self) -> &[StackFrame] {
+        &self.traceback
     }
 
     /// Whether the script got stopped through an [`InterruptHandle`].
