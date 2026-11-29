@@ -157,4 +157,4 @@ flowchart LR
 24. ✅ Release readiness: GitHub Actions CI (tests on Linux, macOS and Windows, examples, benchmark result checks, fmt, clippy and rustdoc with warnings denied, the minimum Rust version, packaging), crate metadata and license files, every public item of `rhue` documented with runnable examples, a CHANGELOG, and the `hello`, `sandbox`, `modules` and `tasks` examples
 25. ✅ Embedding III, async hosts: `register_async`, `eval_async`, `call_async` and `run_until_idle`, the `task` clock on real time through the host's sleep function, interrupting scripts from any thread at no cost to the hot path, and a tokio example host
 26. ✅ Hot reload: reloading modules while scripts run (functions swapped in place so existing references pick up the new code, module state carried over), a file-watching example host, and the debugger following along. Released as 1.0.0
-27. Faster calls, again: calls are still where Luau is furthest ahead (`callbacks` is about 3.3× faster there)
+27. Faster calls, again: calls are still where Luau is furthest ahead (`callbacks` is about 2.3× faster there)
