@@ -226,6 +226,17 @@ fn verify_one(proto: &Proto, is_main: bool) -> Result<(), VerifyError> {
                 reg(a, "value")?;
                 string_constant(ins.bx() as usize)?;
             }
+            Op::GetImport => {
+                reg(a, "target")?;
+                string_constant(ins.bx() as usize)?;
+                if next != Some(Op::Data) {
+                    return Err(err("GETIMPORT must be followed by its DATA word".into()));
+                }
+                match usize::try_from(code[pc + 1].sax()) {
+                    Ok(k) => string_constant(k)?,
+                    Err(_) => return Err(err("GETIMPORT field index is negative".into())),
+                }
+            }
             Op::Move | Op::Unm | Op::Not | Op::Len => {
                 reg(a, "target")?;
                 reg(b, "source")?;
@@ -367,8 +378,8 @@ fn verify_one(proto: &Proto, is_main: bool) -> Result<(), VerifyError> {
                 }
             }
             Op::Data => {
-                if pc == 0 || code[pc - 1].op() != Some(Op::SetList) {
-                    return Err(err("a DATA word must follow SETLIST".into()));
+                if pc == 0 || !matches!(code[pc - 1].op(), Some(Op::SetList | Op::GetImport)) {
+                    return Err(err("a DATA word must follow SETLIST or GETIMPORT".into()));
                 }
             }
             Op::TForCall => {

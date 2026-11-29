@@ -212,7 +212,9 @@ impl Proto {
                 Op::LoadB if c != 0 => format!("R{a} {} skip", b != 0),
                 Op::LoadB => format!("R{a} {}", b != 0),
                 Op::LoadN => format!("R{a} {}", ins.sbx()),
-                Op::LoadK | Op::GetGlobal | Op::SetGlobal => format!("R{a} K{}", ins.bx()),
+                Op::LoadK | Op::GetGlobal | Op::SetGlobal | Op::GetImport => {
+                    format!("R{a} K{}", ins.bx())
+                }
                 Op::Move | Op::Unm | Op::Not | Op::Len => format!("R{a} R{b}"),
                 Op::Add
                 | Op::Sub
@@ -282,6 +284,15 @@ impl Proto {
             let comment = match op {
                 Op::LoadK | Op::GetGlobal | Op::SetGlobal => {
                     self.constant_comment(ins.bx() as usize)
+                }
+                Op::GetImport => {
+                    let field = self.code.get(pc + 1).map_or(-1, |d| d.sax());
+                    format!(
+                        "{}.{}",
+                        self.constant_comment(ins.bx() as usize),
+                        usize::try_from(field)
+                            .map_or("<missing constant>".into(), |k| self.constant_comment(k))
+                    )
                 }
                 Op::AddK
                 | Op::SubK

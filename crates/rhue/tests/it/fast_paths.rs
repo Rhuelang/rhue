@@ -424,3 +424,109 @@ fn the_engine_refuses_bytecode_that_does_not_verify() {
     let p = e.compile("ok", "return 1").unwrap();
     assert!(p.proto().verified.get());
 }
+
+#[test]
+fn imports_follow_the_globals_they_came_from() {
+    each(|e| {
+        // cached in the loop, then the global it came through gets replaced
+        assert_eq!(
+            eval_str(
+                e,
+                "local m = math
+local function f() return math.floor(2.5) end
+local a = 0
+for _ = 1, 3 do a += f() end
+math = {floor = function() return 7 end}
+local b = f()
+math = m
+return a, b, f()"
+            ),
+            "6 7 2"
+        );
+        // a frozen table of the script's own, replaced and then removed
+        assert_eq!(
+            eval_str(
+                e,
+                "M = table.freeze({x = 1})
+local function g() return M.x end
+local a = g() + g()
+M = table.freeze({x = 5})
+local b = g()
+M = nil
+return a, b, pcall(g)"
+            ),
+            "2 5 false <eval>:2: attempt to index nil with 'x'"
+        );
+        // the host replacing it between runs
+        e.eval("L = table.freeze({v = 1})\nfunction h() return L.v end")
+            .unwrap();
+        assert_eq!(eval_str(e, "return h(), h()"), "1 1");
+        e.set_global("L", Value::Nil);
+        assert_eq!(eval_str(e, "return (pcall(h))"), "false");
+        // fields that aren't there, and ones behind a metatable
+        assert_eq!(eval_str(e, "return math.nope"), "nil");
+        assert_eq!(
+            eval_str(
+                e,
+                "P = setmetatable({}, {__index = {x = 3}})\nreturn P.x, P.x"
+            ),
+            "3 3"
+        );
+    });
+}
+
+#[test]
+fn imports_of_tables_that_can_change() {
+    // tables that aren't frozen never get cached
+    let mut e = Engine::unfrozen();
+    assert_eq!(
+        eval_str(
+            &mut e,
+            "local function f() return math.floor(2.5) end
+local a = f() + f()
+math.floor = function() return 9 end
+return a, f()"
+        ),
+        "4 9"
+    );
+    let mut e = Engine::new();
+    assert_eq!(
+        eval_str(
+            &mut e,
+            "T = {x = 1}
+local function g() return T.x end
+local a = g() + g()
+T.x = 2
+return a, g()"
+        ),
+        "2 2"
+    );
+}
+
+#[test]
+fn imports_in_environments_and_shared_chunks() {
+    let mut e = Engine::new();
+    // an environment's own `math` wins, the engine's stays the library
+    let env = e.create_environment();
+    e.eval("local _ = math.floor(1.5)").unwrap();
+    let v = e
+        .eval_in(
+            &env,
+            "math = {floor = function() return 1 end}
+local function f() return math.floor(5.5) end
+return f() + f()",
+        )
+        .unwrap();
+    assert_eq!(v, [Value::Number(2.0)]);
+    assert_eq!(eval_str(&mut e, "return math.floor(5.5)"), "5");
+    // one compiled chunk run by two engines, each with its own `lib`
+    let mut a = Engine::new();
+    let mut b = Engine::new();
+    a.eval("lib = table.freeze({v = 1})").unwrap();
+    b.eval("lib = table.freeze({v = 2})").unwrap();
+    let chunk = a.compile("shared", "return lib.v").unwrap();
+    for _ in 0..3 {
+        assert_eq!(a.run(&chunk).unwrap(), [Value::Number(1.0)]);
+        assert_eq!(b.run(&chunk).unwrap(), [Value::Number(2.0)]);
+    }
+}

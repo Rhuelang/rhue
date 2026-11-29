@@ -425,6 +425,16 @@ impl NativeCtx<'_> {
     }
 }
 
+/// A `GETIMPORT`'s value (`math.floor`), good while `Vm::globals_epoch` is
+/// still `epoch`.
+#[derive(Clone, Copy)]
+struct Import {
+    global: StrRef,
+    field: StrRef,
+    value: Value,
+    epoch: u64,
+}
+
 /// A call in progress.
 pub(crate) struct Frame {
     closure: FnRef,
@@ -974,6 +984,15 @@ pub struct Vm {
     heap: Heap,
     /// Insertion-ordered so `GETGLOBAL` can use inline-cache hints.
     globals: FxIndexMap<StrRef, Value>,
+    /// Bumped when a global that held a table gets reassigned or removed. That's
+    /// all that can make a cached import stale, since only frozen tables with
+    /// no metatable get cached and their fields never change.
+    globals_epoch: u64,
+    /// Cached `GETIMPORT`s. The instruction's inline cache slot holds an index
+    /// into this, plus one. Prototypes can be shared between VMs, so a hit
+    /// still checks the names.
+    imports: Vec<Import>,
+    import_ids: FxHashMap<(StrRef, StrRef), u32>,
     stack: Vec<Value>,
     /// How much of `stack` is in use, frames and pending calls live below it.
     /// Slots above it are spare (allocated for register windows, maybe stale)
@@ -1154,6 +1173,9 @@ impl Vm {
             libraries: Vec::new(),
             libraries_frozen: false,
             globals: FxIndexMap::default(),
+            globals_epoch: 0,
+            imports: Vec::new(),
+            import_ids: FxHashMap::default(),
             stack: Vec::new(),
             stack_top: 0,
             frames: Vec::new(),
@@ -1213,10 +1235,18 @@ impl Vm {
 
     pub fn set_global(&mut self, name: &str, value: Value) {
         let key = self.heap.intern(name);
-        if value == Value::Nil {
-            self.globals.swap_remove(&key);
+        self.write_global(key, value);
+    }
+
+    /// Every write to `globals` goes through here, for `globals_epoch`.
+    fn write_global(&mut self, name: StrRef, value: Value) {
+        let old = if value == Value::Nil {
+            self.globals.swap_remove(&name)
         } else {
-            self.globals.insert(key, value);
+            self.globals.insert(name, value)
+        };
+        if matches!(old, Some(Value::Table(_))) {
+            self.globals_epoch += 1;
         }
     }
 
@@ -3360,6 +3390,62 @@ impl Vm {
         Ok(())
     }
 
+    /// `GETIMPORT` at `at` without a usable cached value: the global, then its
+    /// field the way `GETFIELD` gets it, into `dest`. A non-nil field of a
+    /// frozen table with no metatable gets cached for next time.
+    #[inline(never)]
+    fn import(&mut self, f: &mut Frame, at: usize, dest: usize) -> Result<(), Thrown> {
+        let code = &f.cl.proto.code;
+        let (ins, data) = (code[at], code[at + 1]);
+        f.set_pc(at + 2);
+        let k = &f.cl.constants;
+        let (Value::String(name), Value::String(field)) =
+            (k[ins.bx() as usize], k[data.sax() as usize])
+        else {
+            return Err(self.throw(f, at, "import names are not strings".into()));
+        };
+        let env = f.cl.env;
+        let global = match env {
+            Some(env) => Self::env_get(&self.heap, &self.globals, env, name),
+            None => self.globals.get(&name).copied().unwrap_or(Value::Nil),
+        };
+        if let Value::Table(t) = global {
+            let table = self.heap.table(t);
+            let value = table.get_str(field);
+            if value != Value::Nil {
+                if env.is_none() && table.is_frozen() && table.meta().is_none() {
+                    let id = match self.import_ids.get(&(name, field)) {
+                        Some(&id) => id,
+                        None => {
+                            let id = u32::try_from(self.imports.len()).unwrap_or(u32::MAX - 1);
+                            self.imports.push(Import {
+                                global: name,
+                                field,
+                                value,
+                                epoch: self.globals_epoch,
+                            });
+                            self.import_ids.insert((name, field), id);
+                            id
+                        }
+                    };
+                    if let Some(import) = self.imports.get_mut(id as usize) {
+                        *import = Import {
+                            global: name,
+                            field,
+                            value,
+                            epoch: self.globals_epoch,
+                        };
+                        let len = f.cl.proto.code.len();
+                        f.cl.proto.cache.slot(at, len).set(id + 1);
+                    }
+                }
+                self.stack[dest] = value;
+                return Ok(());
+            }
+        }
+        self.index_meta(f, at, global, Value::String(field), dest)
+    }
+
     fn dispatch(&mut self, f: &mut Frame, top: &mut usize) -> Result<Rets, Thrown> {
         macro_rules! fail {
             ($pc:expr, $($msg:tt)*) => {{
@@ -3567,12 +3653,26 @@ impl Vm {
                             gc!();
                             continue;
                         }
-                        match regs[a] {
-                            Value::Nil => {
-                                self.globals.swap_remove(&name);
+                        let v = regs[a];
+                        self.write_global(name, v);
+                    }
+                    Op::GetImport => {
+                        // `pc` is on the DATA word already
+                        let field = k[code[pc].sax() as usize];
+                        let slot = cache.slot(at, code.len()).get();
+                        match self.imports.get(slot.wrapping_sub(1) as usize) {
+                            Some(import)
+                                if import.epoch == self.globals_epoch
+                                    && Value::String(import.field) == field
+                                    && Value::String(import.global) == k[ins.bx() as usize]
+                                    && f.cl.env.is_none() =>
+                            {
+                                regs[a] = import.value;
+                                pc += 1;
                             }
-                            v => {
-                                self.globals.insert(name, v);
+                            _ => {
+                                self.import(f, at, base + a)?;
+                                continue 'frame;
                             }
                         }
                     }

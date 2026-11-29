@@ -40,10 +40,10 @@ pub const MAGIC: &[u8; 5] = b"\x1bRhue";
 /// Bumped whenever the encoding or instruction set changes. Chunks from any
 /// other version get refused instead of misread. Formats 1 to 3 never shipped,
 /// so 4 is the first one any release reads.
-pub const FORMAT_VERSION: u8 = 5;
+pub const FORMAT_VERSION: u8 = 6;
 
 /// The oldest format this still reads. 5 only added an upvalue kind (captured
-/// by value), so a format 4 chunk loads as it is.
+/// by value) and 6 an opcode (`GETIMPORT`), so a format 4 chunk loads as it is.
 pub const OLDEST_FORMAT: u8 = 4;
 
 /// The types saved with a chunk, as Luau type syntax.
@@ -368,7 +368,12 @@ impl Reader<'_> {
         let mut code = Vec::with_capacity(n);
         for _ in 0..n {
             let b = self.take(4)?;
-            code.push(Instr(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            let ins = Instr(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            // GETIMPORT came with format 6
+            if self.version < 6 && ins.op() == Some(crate::Op::GetImport) {
+                return Err(self.fail("GETIMPORT in a chunk older than format 6"));
+            }
+            code.push(ins);
         }
         let n = self.count(2)?;
         let mut constants = Vec::with_capacity(n);

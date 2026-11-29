@@ -397,7 +397,7 @@ fn other_chunk_formats_are_refused() {
         let mut old = bytes.clone();
         old[MAGIC.len()] = version;
         let err = Engine::new().add_module_bytes("m", &old).unwrap_err();
-        assert!(err.to_string().contains("reads formats 4 to 5"), "{err}");
+        assert!(err.to_string().contains("reads formats 4 to 6"), "{err}");
     }
 }
 
@@ -423,6 +423,26 @@ return M";
     bytes[MAGIC.len()] = 4;
     let err = Engine::new().add_module_bytes("m", &bytes).unwrap_err();
     assert!(err.to_string().contains("unknown prototype flags"), "{err}");
+}
+
+#[test]
+fn format_5_chunks_still_load() {
+    use rhue_bytecode::MAGIC;
+    // 6 only added GETIMPORT, so a chunk without one reads the same as 5
+    let src = "local M = {answer = 6 * 7}
+return M";
+    let mut bytes = Engine::new().compile_to_bytes("m", src).unwrap();
+    bytes[MAGIC.len()] = 5;
+    let mut e = Engine::new();
+    e.add_module_bytes("m", &bytes).unwrap();
+    let n: f64 = e.eval_as("return require('m').answer").unwrap();
+    assert_eq!(n, 42.0);
+    // and a GETIMPORT in a 5 chunk is refused, not misread
+    let src = "return {f = math.floor}";
+    let mut bytes = Engine::new().compile_to_bytes("m", src).unwrap();
+    bytes[MAGIC.len()] = 5;
+    let err = Engine::new().add_module_bytes("m", &bytes).unwrap_err();
+    assert!(err.to_string().contains("GETIMPORT"), "{err}");
 }
 
 #[test]

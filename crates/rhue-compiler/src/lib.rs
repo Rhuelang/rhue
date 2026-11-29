@@ -1365,6 +1365,21 @@ impl Compiler<'_> {
                     self.free_to(base as u32);
                 }
             }
+            // `math.floor`, a global's field with a constant name, is one
+            // instruction the VM can cache
+            ExprKind::Index { object, key }
+                if matches!(&object.kind, ExprKind::Name(name) if !matches!(self.res.binding(name), Binding::Local(_)))
+                    && matches!(key.kind, ExprKind::String(_)) =>
+            {
+                let (ExprKind::Name(name), ExprKind::String(field)) = (&object.kind, &key.kind)
+                else {
+                    unreachable!("checked by the guard")
+                };
+                let g = self.string_constant(&name.text, object.span)?;
+                let k = self.string_constant(field, key.span)?;
+                self.emit(Instr::abx(Op::GetImport, target, g), span);
+                self.emit(Instr::asax(Op::Data, i32::from(k)), span);
+            }
             ExprKind::Index { object, key } => {
                 let obj = self.operand(object, Some(target))?;
                 match self.field_constant(key)? {
