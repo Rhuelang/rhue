@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Feat: `Error::traceback()` gives a runtime error's stack as frames (function, source, line), innermost first, so a host can link each one to its script instead of parsing the rendered text. Empty for errors that never ran.
 - Feat: `Engine::set_auto_gc(false)` stops the collector from running on its own, so a host can call `gc()` between frames instead. Going over the memory limit and `collectgarbage()` still collect.
+- Feat: `Engine::set_incremental_gc(true)` collects a little at a time between instructions instead of stopping the script for a whole collection. The slowest frame on a 300k-table heap went from 30 to 60ms down to 5 to 7. Off by default for now.
+- Feat: `Engine::gc_step(kb)` and `collectgarbage("step")` do one slice of collecting and return true when that finished a cycle.
 
 ## [3.2.0] - 2026-11-29
 
