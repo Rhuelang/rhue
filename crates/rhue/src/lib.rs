@@ -682,6 +682,17 @@ impl Engine {
         self.vm.set_instruction_limit(limit);
     }
 
+    /// With an [instruction limit](Self::set_instruction_limit), a task that
+    /// runs out pauses instead of dying, as [`TaskState::Paused`], and picks
+    /// up with a fresh budget on its next resume (or [`step`](Self::step)).
+    /// Good for spreading a long script over frames. Only a task the host
+    /// resumed can pause, and not while a native's callback is running (a
+    /// `table.sort` comparator, say), so running out there still kills it,
+    /// same as code outside a task.
+    pub fn set_pause_on_budget(&mut self, on: bool) {
+        self.vm.set_pause_on_budget(on);
+    }
+
     /// Caps how deep script calls can nest before `stack overflow` (a normal
     /// error, `pcall` catches it). The default and the most is 10,000, and
     /// each coroutine gets its own count.

@@ -32,6 +32,11 @@ pub enum TaskState {
     Suspended(Vec<Value>),
     /// It returned these values.
     Finished(Vec<Value>),
+    /// It ran out of instructions (with
+    /// [`set_pause_on_budget`](Engine::set_pause_on_budget)) or a debug hook
+    /// parked it. Resuming it picks up where it stopped, whatever it's resumed
+    /// with gets dropped, and [`step`](Engine::step) does that for you.
+    Paused,
 }
 
 impl Task {
@@ -177,6 +182,7 @@ pub(crate) fn run_with(
         ResumeWith::Error(e) => cx.resume_error::<Variadic<Value>>(t, e),
     };
     let dead = cx.thread_status(t) == "dead";
+    let paused = cx.vm_ref().thread_paused(t.r).is_some();
     let mut st = sched.borrow_mut();
     let state = st
         .tasks
@@ -188,6 +194,8 @@ pub(crate) fn run_with(
             if let Some(state) = state {
                 *state.borrow_mut() = if dead {
                     TaskState::Finished(values.0)
+                } else if paused {
+                    TaskState::Paused
                 } else {
                     TaskState::Suspended(values.0)
                 };
@@ -286,6 +294,8 @@ impl Engine {
         };
         *task.state.borrow_mut() = if cx.thread_status(&task.thread) == "dead" {
             TaskState::Finished(values)
+        } else if cx.vm_ref().thread_paused(task.thread.r).is_some() {
+            TaskState::Paused
         } else {
             TaskState::Suspended(values)
         };
@@ -412,15 +422,30 @@ impl Engine {
         self.tasks = Some(sched);
     }
 
-    /// Moves the task clock forward by `dt` seconds, then resumes every task
-    /// whose `task.wait` or `task.delay` is due (earliest first), then
-    /// everything deferred. Returns the errors tasks raised since the last step
+    /// Picks up every [paused](TaskState::Paused) task, then moves the task
+    /// clock forward by `dt` seconds and resumes every task whose `task.wait`
+    /// or `task.delay` is due (earliest first), then everything deferred. Returns the errors tasks raised since the last step
     /// (one task failing doesn't stop the others). Does nothing without
     /// [`open_tasks`](Self::open_tasks).
     pub fn step(&mut self, dt: f64) -> Vec<Error> {
         let Some(sched) = self.tasks.clone() else {
             return Vec::new();
         };
+        // whatever paused last time goes first, once each
+        let paused: Vec<Thread> = {
+            let cx = self.context();
+            sched
+                .borrow()
+                .tasks
+                .iter()
+                .filter(|(t, _)| cx.vm_ref().thread_paused(t.r).is_some())
+                .map(|(t, _)| t.clone())
+                .collect()
+        };
+        for t in paused {
+            let mut cx = self.context();
+            run(&mut cx, &sched, &t, Vec::new());
+        }
         let due: Vec<Timer> = {
             let mut st = sched.borrow_mut();
             st.now += dt.max(0.0);

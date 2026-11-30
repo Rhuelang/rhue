@@ -258,7 +258,9 @@ impl Engine {
         self.drive(Some(task)).await?;
         match task.state() {
             TaskState::Finished(values) => Ok(values),
-            TaskState::Suspended(_) => unreachable!("drive returns once its task finishes"),
+            TaskState::Suspended(_) | TaskState::Paused => {
+                unreachable!("drive returns once its task finishes")
+            }
         }
     }
 

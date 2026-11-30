@@ -74,6 +74,21 @@ impl Debugger<'_, '_> {
             .collect()
     }
 
+    /// Whether [`park`](Self::park) would work here.
+    pub fn can_park(&self) -> bool {
+        self.ctx.can_park()
+    }
+
+    /// Stops the task here once the hook returns, so the host gets control
+    /// back (for a breakpoint, say). It shows up as
+    /// [`TaskState::Paused`](crate::TaskState::Paused), and the next resume
+    /// picks up at the same spot without calling the hook for it again. Only
+    /// works in a task, and not inside a native's callback (a `table.sort`
+    /// comparator, say), otherwise it's `Err` saying why and nothing happens.
+    pub fn park(&mut self) -> Result<(), String> {
+        self.ctx.park()
+    }
+
     /// The upvalues frame `level`'s function closes over.
     pub fn upvalues(&mut self, level: usize) -> Vec<(String, Value)> {
         let raw = self.ctx.upvalues(level);

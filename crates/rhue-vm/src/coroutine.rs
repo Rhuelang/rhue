@@ -17,6 +17,14 @@
 //! can yield. So can a native right inside `pcall` or `xpcall`, since those
 //! call it from the dispatch loop too and the [`Parked`] record says to add
 //! the `true`.
+//!
+//! **Pausing.** A task can also stop somewhere that isn't a call: when it runs
+//! out of instructions (with [`Vm::set_pause_on_budget`]) or a debug hook asks
+//! to park it. Every instruction charges before it changes anything, and a
+//! hook runs before its instruction too, so the frame goes back the same way a
+//! yield's does and the next resume starts that instruction over. Only a
+//! coroutine the host resumed can pause, and only at its base depth, so a
+//! script never sees one of its coroutines stop somewhere it didn't yield.
 
 use std::rc::Rc;
 
@@ -40,6 +48,28 @@ pub(crate) struct Parked {
     pub(crate) want: Option<usize>,
     /// Whether `pcall` or `xpcall` sits right around the call.
     pub(crate) catch: Catch,
+}
+
+/// Why a thread is waiting somewhere other than a `yield` (see
+/// [`Vm::thread_paused`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Pause {
+    /// It ran out of instructions (see [`Vm::set_pause_on_budget`]).
+    Budget,
+    /// A debug hook parked it (see [`DebugCtx::park`](crate::DebugCtx::park)).
+    Hook,
+}
+
+/// Where a suspended thread picks up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pending {
+    /// In a `yield` (or a native that waits), its results go here.
+    Call(Parked),
+    /// Paused before the instruction at `pc`, which runs again from the start.
+    /// `top` is the frame's top then, for a call that takes all of the values
+    /// before it.
+    At { pc: usize, top: usize, why: Pause },
 }
 
 /// What catches errors for a parked call.
@@ -187,6 +217,13 @@ impl Vm {
         args: &[Value],
     ) -> Result<Result<Rets, Thrown>, String> {
         match self.heap.thread(co).status {
+            // only the host knows why it stopped, and when it should go on
+            CoStatus::Suspended
+                if !self.heap.thread(co).by_host
+                    && matches!(self.heap.thread(co).state.pending, Some(Pending::At { .. })) =>
+            {
+                return Err("cannot resume a coroutine the host paused".into());
+            }
             CoStatus::Suspended => {}
             CoStatus::Dead => return Err("cannot resume dead coroutine".into()),
             CoStatus::Running if co == self.current => {
@@ -266,7 +303,7 @@ impl Vm {
 
     /// Starts the loaded coroutine, or continues it from its `yield` (raising
     /// there instead if `resume_error` left an error).
-    fn run_thread(&mut self, pending: Option<Parked>, args: &[Value]) -> Result<Rets, Thrown> {
+    fn run_thread(&mut self, pending: Option<Pending>, args: &[Value]) -> Result<Rets, Thrown> {
         match pending {
             None => {
                 let n = args.len();
@@ -289,7 +326,23 @@ impl Vm {
                     Function::Native(_) => self.invoke_at(0, n, false),
                 }
             }
-            Some(parked) => {
+            // whatever it was resumed with has nowhere to go
+            Some(Pending::At { pc, top, why }) => {
+                let mut f = self.frames.pop().expect("a paused coroutine's frame");
+                f.set_pc(pc);
+                if why == Pause::Hook {
+                    // or the hook that parked it fires again straight away
+                    self.hooks.skip = Some((self.frames.len(), pc));
+                }
+                let mut top = top;
+                if let Some(value) = self.raise_on_resume.take() {
+                    let error = self.error_at(&f, pc, String::new());
+                    let thrown = self.raise(error, NativeError::Raise { value, level: 1 }, 0);
+                    self.unwind(&mut f, &mut top, thrown)?;
+                }
+                self.run(f, top)
+            }
+            Some(Pending::Call(parked)) => {
                 let f = self.frames.pop().expect("a suspended coroutine's frame");
                 if let Some(value) = self.raise_on_resume.take() {
                     return self.raise_parked(f, parked, value);
@@ -349,12 +402,52 @@ impl Vm {
             return Err(self.throw(f, pc, m));
         }
         self.yielded = Rets::from_slice(&self.stack[func_slot + 1..func_slot + 1 + nargs]);
-        self.yield_dest = Some(Parked {
+        self.yield_dest = Some(Pending::Call(Parked {
             slot: func_slot,
             want,
             catch: Catch::None,
-        });
+        }));
         Err(Thrown::yield_signal())
+    }
+
+    /// Parks the running thread before the instruction at `pc` of the frame
+    /// that's dispatching, the way a yield parks it after a call.
+    pub(crate) fn pause_at(&mut self, pc: usize, why: Pause) -> Result<(), Thrown> {
+        self.yielded = Rets::new();
+        // `run` fills in the top
+        self.yield_dest = Some(Pending::At { pc, top: 0, why });
+        Err(Thrown::yield_signal())
+    }
+
+    /// Whether the running thread could pause right here, or why not.
+    pub(crate) fn can_pause(&self) -> Result<(), String> {
+        if self.current == self.main_thread {
+            return Err("the main thread can't be paused, run it as a task instead".into());
+        }
+        let t = self.heap.thread(self.current);
+        if !t.by_host {
+            return Err(
+                "a coroutine a script resumed can't be paused, only one the host resumed".into(),
+            );
+        }
+        if self.depth != t.base_depth {
+            return Err(match self.native_in_the_way() {
+                Some(name) => {
+                    format!("can't pause here: '{name}' called this and can't be paused partway")
+                }
+                None => "can't pause here: a native called this and can't be paused partway".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Why thread `t` is waiting, if something paused it instead of it
+    /// yielding (`None` for a yield, or if it's not waiting at all).
+    pub fn thread_paused(&self, t: ThreadRef) -> Option<Pause> {
+        match self.heap.thread(t).state.pending {
+            Some(Pending::At { why, .. }) => Some(why),
+            _ => None,
+        }
     }
 
     pub(crate) fn check_yield(&self) -> Result<(), String> {
