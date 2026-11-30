@@ -774,6 +774,47 @@ impl Engine {
         self.vm.heap_mut().set_stress(on);
     }
 
+    /// Makes the collector's own runs incremental (off by default): instead
+    /// of stopping the script for a whole collection once the heap doubles,
+    /// it does a little at a time between instructions as the script
+    /// allocates. The longest stop left is the end of marking, which goes
+    /// with the stacks and globals and what changed during the cycle, not the
+    /// size of the heap. Total time goes up a little, every table write has
+    /// to check whether a cycle is marking.
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// engine.set_incremental_gc(true);
+    /// engine.eval("local keep = {} for i = 1, 20000 do keep[i] = {i} end").unwrap();
+    /// ```
+    pub fn set_incremental_gc(&mut self, on: bool) {
+        self.vm.set_incremental_gc(on);
+    }
+
+    /// Does a slice of collecting now, about `kb` kilobytes of the heap's
+    /// worth, starting a cycle if none is running. Returns true if that
+    /// finished one. With [`set_auto_gc(false)`](Self::set_auto_gc) this
+    /// is how a game collects a bit every frame instead of all at once in
+    /// [`gc`](Self::gc).
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// engine.set_auto_gc(false);
+    /// engine.eval("for i = 1, 1000 do local t = {i} end").unwrap();
+    /// while !engine.gc_step(64) {} // or one per frame
+    /// assert_eq!(engine.heap_stats().collections, 1);
+    /// ```
+    pub fn gc_step(&mut self, kb: usize) -> bool {
+        self.vm.gc_step(kb.saturating_mul(1024))
+    }
+
+    /// Testing aid: a tiny collection step before every instruction, so a
+    /// store the collector missed while marking shows up as a freed object.
+    #[doc(hidden)]
+    pub fn set_gc_step_stress(&mut self, on: bool) {
+        self.vm.heap_mut().set_step_stress(on);
+    }
+
     /// Live objects and approximate memory in use.
     pub fn heap_stats(&self) -> HeapStats {
         self.vm.heap_stats()

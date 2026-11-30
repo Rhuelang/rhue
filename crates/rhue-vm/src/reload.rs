@@ -320,7 +320,12 @@ impl Vm {
             Upvalue::Open { index, thread } => {
                 self.heap.thread_state_mut(thread).stack[index as usize] = v
             }
-            Upvalue::Closed(_) => c.set(Upvalue::Closed(v)),
+            Upvalue::Closed(_) => {
+                if self.heap.marking() {
+                    self.heap.mark_now(v);
+                }
+                c.set(Upvalue::Closed(v))
+            }
         }
     }
 }

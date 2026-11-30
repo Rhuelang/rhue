@@ -10,13 +10,16 @@ use std::rc::Rc;
 
 use rhue::{CompileOptions, Engine, ErrorKind, Value};
 
-fn engines() -> [Engine; 3] {
+fn engines() -> [Engine; 4] {
     let mut stressed = Engine::new();
     stressed.set_gc_stress(true);
+    let mut stepped = Engine::new();
+    stepped.set_gc_step_stress(true);
     [
         Engine::with_options(CompileOptions::new().fold_constants(true)),
         Engine::with_options(CompileOptions::new().fold_constants(false)),
         stressed,
+        stepped,
     ]
 }
 
@@ -33,7 +36,7 @@ fn render(vals: &[Value]) -> Vec<String> {
 }
 
 fn run(src: &str) -> Vec<String> {
-    let [mut a, mut b, mut c] = engines();
+    let [mut a, mut b, mut c, mut d] = engines();
     let x = a
         .eval(src)
         .unwrap_or_else(|e| panic!("{}", e.render(false)));
@@ -43,9 +46,13 @@ fn run(src: &str) -> Vec<String> {
     let z = c
         .eval(src)
         .unwrap_or_else(|e| panic!("(GC stress) {}", e.render(false)));
-    let (x, y, z) = (render(&x), render(&y), render(&z));
+    let w = d
+        .eval(src)
+        .unwrap_or_else(|e| panic!("(GC step stress) {}", e.render(false)));
+    let (x, y, z, w) = (render(&x), render(&y), render(&z), render(&w));
     assert_eq!(x, y, "folded and unfolded disagree");
     assert_eq!(x, z, "GC stress changed the result");
+    assert_eq!(x, w, "GC step stress changed the result");
     x
 }
 
@@ -54,10 +61,12 @@ fn one(src: &str) -> String {
 }
 
 fn err(src: &str) -> rhue::Error {
-    let [mut a, _, mut c] = engines();
+    let [mut a, _, mut c, mut d] = engines();
     let e = a.eval(src).expect_err("expected an error");
     let e2 = c.eval(src).expect_err("expected an error (GC stress)");
+    let e3 = d.eval(src).expect_err("expected an error (GC step stress)");
     assert_eq!(e.to_string(), e2.to_string());
+    assert_eq!(e.to_string(), e3.to_string());
     e
 }
 
@@ -608,7 +617,140 @@ fn collectgarbage_from_scripts() {
         one("for i = 1, 1000 do local t = {} end collectgarbage() return 1"),
         "1"
     );
-    assert_eq!(err("collectgarbage('step')").kind, ErrorKind::Runtime);
+    assert_eq!(err("collectgarbage('bogus')").kind, ErrorKind::Runtime);
+}
+
+// ─ Incremental Collection ────────────────────────────────────────────────────
+
+#[test]
+fn collectgarbage_step_finishes_a_cycle_eventually() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    let out = e
+        .eval(
+            "for i = 1, 5000 do local t = {i} end
+             local steps = 0
+             repeat steps += 1 until collectgarbage('step')
+             return steps",
+        )
+        .unwrap();
+    assert!(matches!(out[0], Value::Number(n) if n >= 1.0), "{out:?}");
+    assert_eq!(e.heap_stats().collections, 1);
+    assert!(e.heap_stats().tables < 50, "{:?}", e.heap_stats());
+}
+
+#[test]
+fn incremental_collection_keeps_up_with_garbage() {
+    let mut e = Engine::new();
+    e.set_incremental_gc(true);
+    e.eval(
+        "keep = {}
+         for i = 1, 20000 do keep[i] = {tostring(i)} end
+         for i = 1, 300000 do local t = {i, {i}} end",
+    )
+    .unwrap();
+    let stats = e.heap_stats();
+    assert!(stats.collections > 0, "{stats:?}");
+    assert!(stats.tables < 200000, "{stats:?}");
+    assert_eq!(
+        e.eval_expr("keep[12345][1]").unwrap(),
+        Value::String("12345".into())
+    );
+}
+
+#[test]
+fn gc_step_frees_garbage_and_keeps_the_rest() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    e.eval(
+        "keep = {}
+         for i = 1, 2000 do keep[i] = {i} end
+         for i = 1, 20000 do local t = {i} end",
+    )
+    .unwrap();
+    let mut steps = 0;
+    while !e.gc_step(4) {
+        steps += 1;
+    }
+    assert!(
+        steps > 1,
+        "one step did the whole cycle, make the heap bigger"
+    );
+    let stats = e.heap_stats();
+    assert_eq!(stats.collections, 1);
+    assert!(stats.tables < 2100, "{stats:?}");
+    assert_eq!(e.eval_expr("#keep").unwrap(), Value::Number(2000.0));
+}
+
+// the script runs between steps and stores new objects into tables, upvalues
+// and coroutines marking already went over, which is what the barriers cover
+#[test]
+fn stores_between_steps_are_seen() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    e.eval(
+        "keep = {}
+         for i = 1, 3000 do keep[i] = {} end
+         local held
+         function hold(v) held = v end
+         function get() return held end
+         co = coroutine.wrap(function()
+             local mine
+             while true do
+                 local cmd, v = coroutine.yield(mine)
+                 if cmd == 'set' then mine = v end
+             end
+         end)
+         co()",
+    )
+    .unwrap();
+    // into the middle of marking
+    for _ in 0..20 {
+        assert!(!e.gc_step(1));
+    }
+    e.eval(
+        "for i = 1, 3000 do keep[i].x = {tostring(i)} end
+         hold({'upvalue'})
+         co('set', {'coroutine'})",
+    )
+    .unwrap();
+    while !e.gc_step(1) {}
+    // and a second cycle, so anything the first one missed is gone by now
+    e.gc();
+    assert_eq!(
+        e.eval_expr("keep[2999].x[1]").unwrap(),
+        Value::String("2999".into())
+    );
+    assert_eq!(
+        e.eval_expr("get()[1]").unwrap(),
+        Value::String("upvalue".into())
+    );
+    assert_eq!(
+        e.eval_expr("co('get')[1]").unwrap(),
+        Value::String("coroutine".into())
+    );
+}
+
+#[test]
+fn weak_tables_clear_under_incremental_collection() {
+    let mut e = Engine::new();
+    e.set_auto_gc(false);
+    e.eval(
+        "cache = setmetatable({}, {__mode = 'v'})
+         kept = {}
+         for i = 1, 100 do
+             local t = {i}
+             cache[i] = t
+             if i % 2 == 0 then kept[i] = t end
+         end",
+    )
+    .unwrap();
+    while !e.gc_step(1) {}
+    assert_eq!(
+        e.eval("local n = 0 for _ in cache do n += 1 end return n")
+            .unwrap()[0],
+        Value::Number(50.0)
+    );
 }
 
 #[test]

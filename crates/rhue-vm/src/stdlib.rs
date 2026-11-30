@@ -564,6 +564,22 @@ fn collectgarbage(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             ctx.heap_mut().request_collection();
             Ok(smallvec![Value::Number(0.0)])
         }
+        // a step now (the caller's parked, so the collector sees its frame).
+        // the size is in KB like Lua's, 0 or none for one normal step
+        "step" => {
+            let kb = match args.get(1) {
+                None | Some(Value::Nil) => 0.0,
+                Some(&Value::Number(n)) => n,
+                Some(&v) => return Err(bad_arg(2, "collectgarbage", "number", v)),
+            };
+            let vm = ctx.vm();
+            let work = if kb >= 1.0 {
+                (kb * 1024.0) as usize
+            } else {
+                vm.heap.auto_step_work()
+            };
+            Ok(smallvec![Value::Bool(vm.gc_step(work))])
+        }
         other => Err(
             format!("invalid argument #1 to 'collectgarbage' (invalid option '{other}')").into(),
         ),

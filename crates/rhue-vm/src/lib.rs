@@ -1439,7 +1439,56 @@ impl Vm {
         self.collect(None);
     }
 
+    /// Automatic collections in steps between instructions instead of all at
+    /// once (off by default), see [`Heap::set_incremental`].
+    pub fn set_incremental_gc(&mut self, on: bool) {
+        self.heap.set_incremental(on);
+    }
+
+    /// Does about `work` bytes' worth of collecting, starting a cycle if none
+    /// is running. True if that finished one. Safe any time no script is
+    /// running.
+    pub fn gc_step(&mut self, work: usize) -> bool {
+        self.step(None, work)
+    }
+
     fn collect(&mut self, current: Option<&Frame>) {
+        let roots = self.gc_roots(current);
+        self.heap.collect(roots);
+    }
+
+    fn step(&mut self, current: Option<&Frame>, work: usize) -> bool {
+        if self.heap.idle() {
+            let roots = self.gc_roots(current);
+            self.heap.start(roots);
+        }
+        let done = self.heap.step(work);
+        // the one stop left, it gets its own step
+        if self.heap.mark_done() {
+            let roots = self.gc_roots(current);
+            self.heap.finish_mark(roots);
+        }
+        done
+    }
+
+    // what gc_at! does once the heap says it's time
+    #[inline(never)]
+    fn safe_point(&mut self, current: Option<&Frame>) {
+        if self.heap.wants_step() {
+            let work = self.heap.auto_step_work();
+            self.step(current, work);
+            // over the limit, a full one before giving up
+            if self.heap.over_limit() {
+                self.collect(current);
+            }
+        } else {
+            self.collect(current);
+        }
+    }
+
+    /// Everything the collector has to keep alive besides what the heap
+    /// objects reach themselves.
+    fn gc_roots(&self, current: Option<&Frame>) -> Vec<GcRoot> {
         let mut roots: Vec<GcRoot> = self.stack[..self.stack_top]
             .iter()
             .map(|&v| GcRoot::Value(v))
@@ -1502,7 +1551,7 @@ impl Vm {
                 roots.push(GcRoot::Value(*v));
             }
         }
-        self.heap.collect(roots);
+        roots
     }
 
     // ─ Userdata ──────────────────────────────────────────────────────────────
@@ -2446,6 +2495,10 @@ impl Vm {
                 break;
             }
             let v = self.stack.get(i).copied().unwrap_or(Value::Nil);
+            // off the stack (a root) into a cell the closures own
+            if self.heap.marking() {
+                self.heap.mark_now(v);
+            }
             u.set(Upvalue::Closed(v));
             self.open_upvalues.pop();
         }
@@ -3486,7 +3539,7 @@ impl Vm {
         macro_rules! gc_at {
             ($pc:expr) => {
                 if self.heap.should_collect() {
-                    self.collect(Some(f));
+                    self.safe_point(Some(f));
                     if self.heap.over_limit() {
                         return Err(self.out_of_memory(f, $pc));
                     }
@@ -3875,7 +3928,12 @@ impl Vm {
                             Upvalue::Open { index, thread } => {
                                 self.heap.thread_mut(thread).state.stack[index as usize] = v
                             }
-                            Upvalue::Closed(_) => u.set(Upvalue::Closed(v)),
+                            Upvalue::Closed(_) => {
+                                if self.heap.marking() {
+                                    self.heap.mark_now(v);
+                                }
+                                u.set(Upvalue::Closed(v))
+                            }
                         }
                     }
                     Op::Close => self.close_upvalues(base + a),
