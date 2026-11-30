@@ -13,10 +13,12 @@ use rhue::{
 
 /// Every engine-level test runs twice, normally and with the collector running
 /// before every instruction, which frees anything that isn't rooted.
-fn engines() -> [Engine; 2] {
+fn engines() -> [Engine; 3] {
     let mut stressed = Engine::new();
     stressed.set_gc_stress(true);
-    [Engine::new(), stressed]
+    let mut stepped = Engine::new();
+    stepped.set_gc_step_stress(true);
+    [Engine::new(), stressed, stepped]
 }
 
 fn each(test: impl Fn(&mut Engine)) {
@@ -656,7 +658,7 @@ impl Player {
     }
 }
 
-fn player_engine() -> [Engine; 2] {
+fn player_engine() -> [Engine; 3] {
     engines().map(|mut e| {
         e.register_type::<Player>()
             .method("heal", |p: &mut Player, amount: f64| {
@@ -720,7 +722,7 @@ fn derived_fields_and_methods() {
 
 #[test]
 fn userdata_member_errors() {
-    let [mut e, _] = player_engine();
+    let [mut e, _, _] = player_engine();
     e.set_global("p", Player::new("Aalto"));
     assert_eq!(
         eval_err(&mut e, "return p.secret"),
@@ -842,7 +844,7 @@ fn plain_fields_keep_the_full_accessors_errors() {
         tag: Option<f64>,
         on: bool,
     }
-    let [mut e, _] = engines();
+    let [mut e, _, _] = engines();
     e.register_type::<Probe>().method(
         "each",
         |cx: &mut Context, _: &Probe, f: Function| -> Result<(), ScriptError> {
@@ -899,7 +901,7 @@ fn plain_fields_keep_the_full_accessors_errors() {
 
 #[test]
 fn methods_can_call_back_and_reentry_is_an_error() {
-    let [mut e, _] = player_engine();
+    let [mut e, _, _] = player_engine();
     e.register_type::<Player>().method(
         "each_hp",
         |cx: &mut Context, p: &mut Player, f: Function| -> Result<(), ScriptError> {
@@ -923,7 +925,7 @@ fn methods_can_call_back_and_reentry_is_an_error() {
 
 #[test]
 fn shared_methods_let_callbacks_read_the_same_object() {
-    let [mut e, _] = player_engine();
+    let [mut e, _, _] = player_engine();
     e.register_type::<Player>()
         .method(
             "watch",

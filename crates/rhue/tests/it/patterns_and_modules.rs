@@ -12,7 +12,9 @@ fn engines() -> Vec<Engine> {
     let plain = Engine::new();
     let mut stressed = Engine::new();
     stressed.set_gc_stress(true);
-    vec![plain, stressed]
+    let mut stepped = Engine::new();
+    stepped.set_gc_step_stress(true);
+    vec![plain, stressed, stepped]
 }
 
 fn each(test: impl Fn(&mut Engine)) {

@@ -397,21 +397,53 @@ impl<T> Slab<T> {
         self.slots.len() - self.free.len()
     }
 
-    /// Frees every live slot `keep` says no to, calling `on_free` with each.
+    /// Frees every live slot from `from` on that `keep` says no to, calling
+    /// `on_free` with each, until `budget` runs out (if it's `BOUNDED`, a
+    /// full collection skips the counting). Returns where to pick up,
+    /// or `None` once it got to the end.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "slab slots and type ids are capped well under u32"
     )]
-    fn sweep(&mut self, keep: &[bool], mut on_free: impl FnMut(T)) {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            if slot.value.is_some() && !keep[i] {
+    fn sweep<const BOUNDED: bool>(
+        &mut self,
+        keep: &[bool],
+        from: usize,
+        budget: &mut isize,
+        mut on_free: impl FnMut(T),
+    ) -> Option<usize> {
+        for i in from..self.slots.len() {
+            if BOUNDED {
+                if *budget <= 0 {
+                    return Some(i);
+                }
+                *budget -= SWEEP_COST;
+            }
+            let slot = &mut self.slots[i];
+            // past the end of keep means it was made after marking, so it stays
+            if slot.value.is_some() && !keep.get(i).copied().unwrap_or(true) {
                 let v = slot.value.take().expect("checked");
                 slot.generation = slot.generation.wrapping_add(1);
                 self.free.push(i as u32);
                 on_free(v);
             }
         }
+        None
     }
+}
+
+/// Where a collection cycle is. A full collection goes through all of it in
+/// one go, an incremental one a step at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Mark,
+    /// Sweeping slab `kind` (in the order [`Heap::sweep_some`] goes), from
+    /// slot `pos`.
+    Sweep {
+        kind: u8,
+        pos: usize,
+    },
 }
 
 /// Live object counts and memory use, for `collectgarbage("count")` and
@@ -437,6 +469,15 @@ const USERDATA_BYTES: usize = 48;
 const THREAD_BYTES: usize = 128;
 const BUFFER_BYTES: usize = 32;
 const MIN_THRESHOLD: usize = 256 * 1024;
+/// While a cycle runs, a step happens every time this much more gets allocated.
+const STEP_BYTES: usize = 16 * 1024;
+/// How much work a step does per byte allocated since the last one, in
+/// percent. Over 100 so marking outruns the script and the cycle ends.
+const STEP_MUL: usize = 400;
+/// What sweeping one slot costs, in the same units as marking (bytes).
+const SWEEP_COST: isize = 16;
+/// The work a stress step does, about one small object.
+const STRESS_STEP: usize = 64;
 
 /// The weak intern map, string contents → handle. Hashed with foldhash, seeded
 /// randomly per heap (so scripts can't pick colliding keys ahead of time), and
@@ -525,6 +566,23 @@ pub struct Heap {
     auto: bool,
     /// The memory limit, if any (see [`Heap::set_limit`]).
     limit: Option<usize>,
+    phase: Phase,
+    /// The phase is `Mark`, so stores need the write barrier.
+    marking: bool,
+    /// The phase is `Sweep`, so lookups through the weak maps (interned
+    /// strings, host objects, closure caches) need a read barrier.
+    sweeping: bool,
+    /// Automatic collections run in steps instead of all at once.
+    incremental: bool,
+    /// A tiny step at every safe point (a testing aid for missing barriers).
+    step_stress: bool,
+    /// `collectgarbage()` asked for a full collection.
+    full_wanted: bool,
+    /// Cycles started, for [`Constants`]' mark (an abandoned cycle counts,
+    /// so the next one doesn't skip a tree it never finished).
+    epoch: u64,
+    /// `bytes` at the last step, to pace the next one.
+    step_base: usize,
 }
 
 impl Default for Heap {
@@ -549,6 +607,14 @@ impl Default for Heap {
             stress: false,
             auto: true,
             limit: None,
+            phase: Phase::Idle,
+            marking: false,
+            sweeping: false,
+            incremental: false,
+            step_stress: false,
+            full_wanted: false,
+            epoch: 0,
+            step_base: 0,
         }
     }
 }
@@ -564,6 +630,7 @@ impl Heap {
     pub fn intern(&mut self, text: &str) -> StrRef {
         let hash = self.interned.hash(text);
         if let Some(r) = self.interned.get(hash, text) {
+            self.revive_string(r);
             return r;
         }
         self.insert_string(hash, Rc::from(text))
@@ -574,6 +641,7 @@ impl Heap {
     pub fn intern_owned(&mut self, text: String) -> StrRef {
         let hash = self.interned.hash(&text);
         if let Some(r) = self.interned.get(hash, &text) {
+            self.revive_string(r);
             return r;
         }
         self.insert_string(hash, Rc::from(text))
@@ -582,9 +650,21 @@ impl Heap {
     fn insert_string(&mut self, hash: u64, text: Rc<str>) -> StrRef {
         self.bytes += STRING_BYTES + text.len();
         let (index, generation) = self.strings.alloc(text.clone());
+        if self.cycling() {
+            born(&mut self.marks.strings, index, self.sweeping);
+        }
         let r = StrRef { index, generation };
         self.interned.insert(hash, text, r);
         r
+    }
+
+    // a string still in the intern table during sweep might be one the sweep
+    // hasn't got to yet, handing it out again means it has to stay
+    #[inline]
+    fn revive_string(&mut self, r: StrRef) {
+        if self.sweeping {
+            self.marks.strings[r.index as usize] = true;
+        }
     }
 
     /// The text behind a handle.
@@ -601,12 +681,20 @@ impl Heap {
     pub fn alloc_userdata(&mut self, ud: UserData) -> UdRef {
         self.bytes += USERDATA_BYTES + std::mem::size_of_val(&*ud.data);
         let (index, generation) = self.userdata.alloc(ud);
+        if self.cycling() {
+            born(&mut self.marks.userdata, index, self.sweeping);
+        }
         UdRef { index, generation }
     }
 
     /// The live userdata interned under `key`, if there is one.
-    pub(crate) fn interned_object(&self, key: (u32, u64)) -> Option<UdRef> {
-        self.objects.get(&key).copied()
+    pub(crate) fn interned_object(&mut self, key: (u32, u64)) -> Option<UdRef> {
+        let r = self.objects.get(&key).copied()?;
+        // same as interned strings
+        if self.sweeping {
+            self.marks.userdata[r.index as usize] = true;
+        }
+        Some(r)
     }
 
     /// Allocates `ud` and interns it under `key`, (root class, host id).
@@ -684,6 +772,9 @@ impl Heap {
     pub fn alloc_buffer(&mut self, bytes: Box<[u8]>) -> BufRef {
         self.bytes += BUFFER_BYTES + bytes.len();
         let (index, generation) = self.buffers.alloc(bytes);
+        if self.cycling() {
+            born(&mut self.marks.buffers, index, self.sweeping);
+        }
         BufRef { index, generation }
     }
 
@@ -700,6 +791,9 @@ impl Heap {
     pub fn alloc_table(&mut self, table: Table) -> TableRef {
         self.bytes += table.bytes();
         let (index, generation) = self.tables.alloc(table);
+        if self.cycling() {
+            born(&mut self.marks.tables, index, self.sweeping);
+        }
         TableRef { index, generation }
     }
 
@@ -709,12 +803,20 @@ impl Heap {
 
     /// A table to change in a way that can't grow it (overwriting an existing
     /// entry). Anything else goes through [`with_table`](Self::with_table).
+    #[inline]
     pub(crate) fn table_mut(&mut self, r: TableRef) -> &mut Table {
+        if self.marking {
+            self.table_barrier(r);
+        }
         self.tables.get_mut(r.index, r.generation, "table")
     }
 
     /// Mutates a table, keeping the byte count in step with how it grew.
+    #[inline]
     pub fn with_table<R>(&mut self, r: TableRef, f: impl FnOnce(&mut Table) -> R) -> R {
+        if self.marking {
+            self.table_barrier(r);
+        }
         let t = self.tables.get_mut(r.index, r.generation, "table");
         let before = t.bytes();
         let result = f(t);
@@ -732,6 +834,9 @@ impl Heap {
                 Function::Native(_) => 0,
             };
         let (index, generation) = self.functions.alloc(f);
+        if self.cycling() {
+            born(&mut self.marks.functions, index, self.sweeping);
+        }
         FnRef { index, generation }
     }
 
@@ -742,12 +847,20 @@ impl Heap {
     /// [`function`](Self::function) for a handle that might be stale (a weak
     /// cache's).
     pub(crate) fn live_function(&self, r: FnRef) -> Option<&Function> {
+        // during sweep an unmarked one is dead, just not freed yet, and what it
+        // points at might already be gone
+        if self.sweeping && !self.marks.functions[r.index as usize] {
+            return None;
+        }
         self.functions.try_get(r.index, r.generation)
     }
 
     /// Puts `cl` in function `r`'s slot, so every handle to it runs `cl` from
     /// now on (hot reload).
     pub(crate) fn replace_closure(&mut self, r: FnRef, cl: Rc<LuaClosure>) {
+        if self.marking {
+            self.function_barrier(r);
+        }
         let slot = self.functions.get_mut(r.index, r.generation, "function");
         let before = match slot {
             Function::Lua(c) => closure_bytes(c),
@@ -780,6 +893,9 @@ impl Heap {
             mark: Mark::None,
             end: None,
         });
+        if self.cycling() {
+            born(&mut self.marks.threads, index, self.sweeping);
+        }
         ThreadRef { index, generation }
     }
 
@@ -787,11 +903,13 @@ impl Heap {
         self.threads.get(r.index, r.generation, "thread")
     }
 
+    #[inline]
     pub(crate) fn thread_mut(&mut self, r: ThreadRef) -> &mut Thread {
         self.threads.get_mut(r.index, r.generation, "thread")
     }
 
     /// Stores a thread's state while it isn't running, counting its stack.
+    #[inline]
     pub(crate) fn park_thread(&mut self, r: ThreadRef, state: ThreadState) {
         let bytes = THREAD_BYTES + state.stack.capacity() * 16;
         let t = self.threads.get_mut(r.index, r.generation, "thread");
@@ -802,6 +920,7 @@ impl Heap {
     }
 
     /// A parked thread's state, to swap with the running one in place.
+    #[inline]
     pub(crate) fn thread_state_mut(&mut self, r: ThreadRef) -> &mut ThreadState {
         &mut self.threads.get_mut(r.index, r.generation, "thread").state
     }
@@ -837,16 +956,81 @@ impl Heap {
         self.bytes >= self.trigger
     }
 
-    // stress collects at every safe point, and a limit as soon as it's passed
+    // stress collects at every safe point, and a limit as soon as it's passed.
+    // mid-cycle, an incremental collector steps every STEP_BYTES
     fn retrigger(&mut self) {
         let over = self.limit.map_or(usize::MAX, |l| l.saturating_add(1));
-        self.trigger = if self.stress {
+        self.trigger = if self.stress || self.step_stress {
             0
-        } else if self.auto {
-            self.threshold.min(over)
-        } else {
+        } else if !self.auto {
             over
+        } else if self.incremental && self.cycling() {
+            self.bytes.saturating_add(STEP_BYTES).min(over)
+        } else {
+            self.threshold.min(over)
         };
+    }
+
+    /// Whether automatic collections run a step at a time (off by default).
+    pub fn set_incremental(&mut self, on: bool) {
+        self.incremental = on;
+        self.retrigger();
+    }
+
+    pub fn incremental(&self) -> bool {
+        self.incremental
+    }
+
+    /// Step stress mode, a tiny step at every safe point. Slow, for tests
+    /// hunting down a missing write barrier.
+    pub fn set_step_stress(&mut self, on: bool) {
+        self.step_stress = on;
+        self.retrigger();
+    }
+
+    /// What the VM should do at a safe point once [`should_collect`] says so:
+    /// a step, or a full collection.
+    ///
+    /// [`should_collect`]: Self::should_collect
+    pub fn wants_step(&self) -> bool {
+        (self.incremental || self.step_stress) && !self.full_wanted && !self.stress
+    }
+
+    /// The work an automatic step does, from what got allocated since the
+    /// last one.
+    pub fn auto_step_work(&self) -> usize {
+        if self.step_stress {
+            return STRESS_STEP;
+        }
+        // what got allocated before a cycle starts isn't debt, it's what
+        // started it
+        if self.phase == Phase::Idle {
+            return STEP_BYTES / 100 * STEP_MUL;
+        }
+        let debt = self.bytes.saturating_sub(self.step_base).max(STEP_BYTES);
+        debt / 100 * STEP_MUL
+    }
+
+    /// A cycle is under way (marking or sweeping).
+    #[inline]
+    fn cycling(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    /// No cycle has started yet, so the next step starts one (needs roots).
+    pub fn idle(&self) -> bool {
+        self.phase == Phase::Idle
+    }
+
+    /// Marking's done, the next step finishes it (needs roots again).
+    pub fn mark_done(&self) -> bool {
+        self.phase == Phase::Mark && self.marks.work.is_empty()
+    }
+
+    /// Whether a cycle is marking, for the barrier on upvalue writes.
+    #[inline]
+    pub fn marking(&self) -> bool {
+        self.marking
     }
 
     /// Whether the heap collects on its own as it grows (on by default). Off,
@@ -893,6 +1077,7 @@ impl Heap {
 
     /// Makes the VM collect at its next safe point (`collectgarbage()`).
     pub fn request_collection(&mut self) {
+        self.full_wanted = true;
         self.threshold = 0;
         self.retrigger();
         // asked for, so it runs with automatic collection off too
@@ -918,11 +1103,30 @@ impl Heap {
         }
     }
 
-    /// Marks everything reachable from `roots` and frees the rest.
+    /// Marks everything reachable from `roots` and frees the rest, all in one
+    /// go. A cycle that was under way gets dropped first, which is safe since
+    /// this one finds everything again.
     pub fn collect(&mut self, roots: impl IntoIterator<Item = GcRoot>) {
+        self.abandon();
+        self.start(roots);
+        self.propagate::<false>(&mut 0);
+        self.finish_mark(std::iter::empty());
+        self.sweep_some::<false>(&mut 0);
+    }
+
+    /// Drops the cycle under way, if there is one. Marking hasn't freed
+    /// anything and a half-done sweep just leaves garbage for the next cycle.
+    fn abandon(&mut self) {
+        self.phase = Phase::Idle;
+        self.marking = false;
+        self.sweeping = false;
+    }
+
+    /// Starts a cycle: clears the marks and marks the roots gray.
+    pub fn start(&mut self, roots: impl IntoIterator<Item = GcRoot>) {
         // the mark vectors stick around between collections, allocating (and
         // freeing) them every time costs more than clearing them
-        let mut marks = std::mem::take(&mut self.marks);
+        let marks = &mut self.marks;
         let reset = |v: &mut Vec<bool>, n: usize| {
             v.clear();
             v.resize(n, false);
@@ -934,114 +1138,283 @@ impl Heap {
         reset(&mut marks.threads, self.threads.slots.len());
         reset(&mut marks.buffers, self.buffers.slots.len());
         marks.work.clear();
+        marks.weak.clear();
+        marks.again.clear();
+        marks.again_tables.clear();
+        marks.again_functions.clear();
+        marks.again_threads.clear();
         for root in roots {
             marks.push(root);
         }
-        let epoch = self.collections;
-        while let Some(item) = marks.work.pop() {
-            match item {
-                Work::Table(r) => {
-                    let t = self.table(r);
-                    match self.weak_mode(t) {
-                        0 => t.for_each_ref(|v| marks.value(v)),
-                        weak => {
-                            // the weak parts don't keep anything alive. They
-                            // get cleared once marking's done
-                            marks.weak.push(r);
-                            if let Some(m) = t.meta() {
-                                marks.value(Value::Table(m));
-                            }
-                            let (wk, wv) = (weak & WEAK_KEYS != 0, weak & WEAK_VALUES != 0);
-                            t.for_each_entry(|k, v| {
-                                if !(wk && collectable(k)) {
-                                    marks.value(k);
-                                }
-                                if !(wv && collectable(v)) {
-                                    marks.value(v);
-                                }
-                            });
-                        }
-                    }
-                }
-                Work::Function(r) => match self.function(r) {
-                    Function::Lua(c) => {
-                        for u in c.upvalues.iter() {
-                            match u.get() {
-                                Upvalue::Closed(v) => marks.value(v),
-                                // an open upvalue's value lives on its thread's
-                                // stack, so the thread stays alive with it (the
-                                // running one's a root)
-                                Upvalue::Open { thread, .. } => marks.value(Value::Thread(thread)),
-                            }
-                        }
-                        c.tree.mark(epoch, &mut marks);
-                        if let Some(env) = c.env {
-                            marks.value(Value::Table(env));
-                        }
-                    }
-                    Function::Native(n) => marks.value(n.bound),
-                },
-                Work::Thread(r) => {
-                    let st = &self.thread(r).state;
-                    for &v in &st.stack[..st.stack_top] {
-                        marks.value(v);
-                    }
-                    for frame in &st.frames {
-                        frame.for_each_root(|v| marks.value(v));
-                    }
-                }
+        self.epoch += 1;
+        self.phase = Phase::Mark;
+        self.marking = true;
+        self.full_wanted = false;
+        self.step_base = self.bytes;
+        self.retrigger();
+    }
+
+    /// Runs one step of `work` (about that many bytes of heap gone through).
+    /// Returns true once the cycle's finished. The VM calls
+    /// [`start`](Self::start) first when [`idle`](Self::idle) and
+    /// [`finish_mark`](Self::finish_mark) when [`mark_done`](Self::mark_done),
+    /// since both need the roots.
+    pub fn step(&mut self, work: usize) -> bool {
+        let mut budget = isize::try_from(work).unwrap_or(isize::MAX).max(1);
+        let done = match self.phase {
+            Phase::Idle => false,
+            Phase::Mark => {
+                self.propagate::<true>(&mut budget);
+                false
+            }
+            Phase::Sweep { .. } => self.sweep_some::<true>(&mut budget),
+        };
+        self.step_base = self.bytes;
+        self.retrigger();
+        done
+    }
+
+    /// Takes gray objects off the work list and marks what they reach, until
+    /// the list's empty or `budget` runs out.
+    fn propagate<const BOUNDED: bool>(&mut self, budget: &mut isize) {
+        let mut marks = std::mem::take(&mut self.marks);
+        let epoch = self.epoch;
+        while !BOUNDED || *budget > 0 {
+            let Some(item) = marks.work.pop() else { break };
+            let cost = self.traverse::<BOUNDED>(item, epoch, &mut marks);
+            if BOUNDED {
+                *budget = budget.saturating_sub(isize::try_from(cost).unwrap_or(isize::MAX));
             }
         }
+        self.marks = marks;
+    }
+
+    /// Marks what one gray object points at, returns roughly how big it was
+    /// (only worked out when it's `BOUNDED`).
+    fn traverse<const BOUNDED: bool>(&self, item: Work, epoch: u64, marks: &mut Marks) -> usize {
+        match item {
+            Work::Table(r) => {
+                let t = self.table(r);
+                match self.weak_mode(t) {
+                    0 => t.for_each_ref(|v| marks.value(v)),
+                    weak => {
+                        // the weak parts don't keep anything alive. They
+                        // get cleared once marking's done
+                        marks.weak.push(r);
+                        if let Some(m) = t.meta() {
+                            marks.value(Value::Table(m));
+                        }
+                        let (wk, wv) = (weak & WEAK_KEYS != 0, weak & WEAK_VALUES != 0);
+                        t.for_each_entry(|k, v| {
+                            if !(wk && collectable(k)) {
+                                marks.value(k);
+                            }
+                            if !(wv && collectable(v)) {
+                                marks.value(v);
+                            }
+                        });
+                    }
+                }
+                if BOUNDED { t.bytes() } else { 0 }
+            }
+            Work::Function(r) => match self.function(r) {
+                Function::Lua(c) => {
+                    for u in c.upvalues.iter() {
+                        match u.get() {
+                            Upvalue::Closed(v) => marks.value(v),
+                            // an open upvalue's value lives on its thread's
+                            // stack, so the thread stays alive with it (the
+                            // running one's a root)
+                            Upvalue::Open { thread, .. } => marks.value(Value::Thread(thread)),
+                        }
+                    }
+                    c.tree.mark(epoch, marks);
+                    if let Some(env) = c.env {
+                        marks.value(Value::Table(env));
+                    }
+                    FUNCTION_BYTES + closure_bytes(c)
+                }
+                Function::Native(n) => {
+                    marks.value(n.bound);
+                    FUNCTION_BYTES
+                }
+            },
+            Work::Thread(r) => {
+                // threads never go black, a running one changes too much to
+                // put a barrier on every stack write. they're all gone over
+                // again when marking finishes, the way Lua 5.1 does it
+                if !flag(&mut marks.again_threads, r.index as usize) {
+                    marks.again.push(Work::Thread(r));
+                }
+                let t = self.thread(r);
+                let st = &t.state;
+                for &v in &st.stack[..st.stack_top] {
+                    marks.value(v);
+                }
+                for frame in &st.frames {
+                    frame.for_each_root(|v| marks.value(v));
+                }
+                t.bytes
+            }
+        }
+    }
+
+    /// The one stop left in a cycle: marks the roots again (stacks and
+    /// globals changed while it ran), goes over everything the barriers sent
+    /// back, finishes marking and clears dead weak entries. Then it's sweeping.
+    pub fn finish_mark(&mut self, roots: impl IntoIterator<Item = GcRoot>) {
+        let marks = &mut self.marks;
+        for root in roots {
+            marks.push(root);
+        }
+        marks.work.append(&mut marks.again);
+        self.propagate::<false>(&mut 0);
 
         // entries of weak tables whose key or value nothing else reached
-        for r in std::mem::take(&mut marks.weak) {
+        let weak = std::mem::take(&mut self.marks.weak);
+        for &r in &weak {
             let t = self.table(r);
-            let weak = self.weak_mode(t);
-            let (wk, wv) = (weak & WEAK_KEYS != 0, weak & WEAK_VALUES != 0);
+            let mode = self.weak_mode(t);
+            let (wk, wv) = (mode & WEAK_KEYS != 0, mode & WEAK_VALUES != 0);
             let mut dead = Vec::new();
+            let marks = &self.marks;
             t.for_each_entry(|k, v| {
                 if (wk && !marks.reached(k)) || (wv && !marks.reached(v)) {
                     dead.push(k);
                 }
             });
-            let t = self.table_mut(r);
+            // straight to the slab, no barrier needed now
+            let t = self.tables.get_mut(r.index, r.generation, "table");
             for k in dead {
                 t.clear_dead(k);
             }
         }
-
-        let mut freed_bytes = 0usize;
-        let interned = &mut self.interned;
-        self.strings.sweep(&marks.strings, |s| {
-            freed_bytes += STRING_BYTES + s.len();
-            interned.remove(&s);
-        });
-        self.tables
-            .sweep(&marks.tables, |t| freed_bytes += t.bytes());
-        self.functions.sweep(&marks.functions, |f| {
-            freed_bytes += FUNCTION_BYTES
-                + match &f {
-                    Function::Lua(c) => closure_bytes(c),
-                    Function::Native(_) => 0,
-                }
-        });
-        let objects = &mut self.objects;
-        self.userdata.sweep(&marks.userdata, |u| {
-            freed_bytes += USERDATA_BYTES + std::mem::size_of_val(&*u.data);
-            if let Some(key) = u.key {
-                objects.remove(&key);
-            }
-        });
-        self.threads
-            .sweep(&marks.threads, |t| freed_bytes += t.bytes);
-        self.buffers
-            .sweep(&marks.buffers, |b| freed_bytes += BUFFER_BYTES + b.len());
-        self.bytes = self.bytes.saturating_sub(freed_bytes);
-        self.threshold = (self.bytes / 100 * self.pause_percent).max(MIN_THRESHOLD);
-        self.retrigger();
-        self.collections += 1;
-        self.marks = marks;
+        self.marks.weak = weak;
+        self.marking = false;
+        self.sweeping = true;
+        self.phase = Phase::Sweep { kind: 0, pos: 0 };
     }
+
+    /// Sweeps until `budget` runs out, a slab at a time. True once it's
+    /// all swept and the cycle's over.
+    fn sweep_some<const BOUNDED: bool>(&mut self, budget: &mut isize) -> bool {
+        let Phase::Sweep { mut kind, mut pos } = self.phase else {
+            return false;
+        };
+        let mut freed_bytes = 0usize;
+        let marks = &self.marks;
+        while !BOUNDED || *budget > 0 {
+            let next = match kind {
+                0 => {
+                    let interned = &mut self.interned;
+                    self.strings
+                        .sweep::<BOUNDED>(&marks.strings, pos, budget, |s| {
+                            freed_bytes += STRING_BYTES + s.len();
+                            interned.remove(&s);
+                        })
+                }
+                1 => self
+                    .tables
+                    .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| freed_bytes += t.bytes()),
+                2 => self
+                    .functions
+                    .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
+                        freed_bytes += FUNCTION_BYTES
+                            + match &f {
+                                Function::Lua(c) => closure_bytes(c),
+                                Function::Native(_) => 0,
+                            }
+                    }),
+                3 => {
+                    let objects = &mut self.objects;
+                    self.userdata
+                        .sweep::<BOUNDED>(&marks.userdata, pos, budget, |u| {
+                            freed_bytes += USERDATA_BYTES + std::mem::size_of_val(&*u.data);
+                            if let Some(key) = u.key {
+                                objects.remove(&key);
+                            }
+                        })
+                }
+                4 => self
+                    .threads
+                    .sweep::<BOUNDED>(&marks.threads, pos, budget, |t| freed_bytes += t.bytes),
+                5 => self
+                    .buffers
+                    .sweep::<BOUNDED>(&marks.buffers, pos, budget, |b| {
+                        freed_bytes += BUFFER_BYTES + b.len()
+                    }),
+                _ => break,
+            };
+            match next {
+                Some(p) => pos = p,
+                None => {
+                    kind += 1;
+                    pos = 0;
+                }
+            }
+        }
+        self.bytes = self.bytes.saturating_sub(freed_bytes);
+        if kind < 6 {
+            self.phase = Phase::Sweep { kind, pos };
+            return false;
+        }
+        self.sweeping = false;
+        self.phase = Phase::Idle;
+        self.threshold = (self.bytes / 100 * self.pause_percent).max(MIN_THRESHOLD);
+        self.collections += 1;
+        self.retrigger();
+        true
+    }
+
+    /// Marks `v` now, the forward barrier for stores into upvalue cells (they
+    /// live outside the heap, so there's no object to send back).
+    #[cold]
+    #[inline(never)]
+    pub fn mark_now(&mut self, v: Value) {
+        self.marks.value(v);
+    }
+
+    // a marked table that gets written to has to be gone over again before
+    // marking ends (once per cycle is enough, the last pass sees it as it is)
+    #[cold]
+    #[inline(never)]
+    fn table_barrier(&mut self, r: TableRef) {
+        let i = r.index as usize;
+        let m = &mut self.marks;
+        if m.tables.get(i) == Some(&true) && !flag(&mut m.again_tables, i) {
+            m.again.push(Work::Table(r));
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn function_barrier(&mut self, r: FnRef) {
+        let i = r.index as usize;
+        let m = &mut self.marks;
+        if m.functions.get(i) == Some(&true) && !flag(&mut m.again_functions, i) {
+            m.again.push(Work::Function(r));
+        }
+    }
+}
+
+/// Makes room for a slot allocated mid-cycle in its mark vector. Marked if the
+/// sweep's running (it mustn't free it), white while marking (it gets reached
+/// like anything else, or it's garbage already).
+#[inline]
+fn born(marks: &mut Vec<bool>, index: u32, black: bool) {
+    let i = index as usize;
+    if marks.len() <= i {
+        marks.resize(i + 1, false);
+    }
+    marks[i] = black;
+}
+
+/// Sets flag `i`, growing the vector if it has to. Returns what it was.
+fn flag(v: &mut Vec<bool>, i: usize) -> bool {
+    if v.len() <= i {
+        v.resize(i + 1, false);
+    }
+    std::mem::replace(&mut v[i], true)
 }
 
 /// What a closure adds on top of `FUNCTION_BYTES`. Only its upvalues, the
@@ -1074,6 +1447,13 @@ struct Marks {
     work: Vec<Work>,
     /// Weak tables reached this collection, to clear after marking.
     weak: Vec<TableRef>,
+    /// Marked objects written to while marking ran (the gray-again list),
+    /// gone over once more when it finishes.
+    again: Vec<Work>,
+    /// What's on `again` already, per kind.
+    again_tables: Vec<bool>,
+    again_functions: Vec<bool>,
+    again_threads: Vec<bool>,
 }
 
 /// Values a weak table can lose. Strings, numbers and the rest aren't

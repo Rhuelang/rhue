@@ -178,7 +178,7 @@ cargo run --release -p rhue --example bench
 cargo run -p rhue-cli  # REPL
 ```
 
-A lot of those tests are property and fuzz tests: random programs, damaged chunks, patterns checked against the `regex` crate, and suites re-run with the GC collecting at every safe point.
+A lot of those tests are property and fuzz tests: random programs, damaged chunks, patterns checked against the `regex` crate, and suites re-run with the GC collecting (or taking a tiny incremental step) at every safe point.
 
 Needs Rust 1.88 or newer (edition 2024), and there's no `unsafe` in Rhue's own crates. CI runs everything on Linux, macOS and Windows, plus clippy, rustfmt, rustdoc, an MSRV build and `cargo package`.
 

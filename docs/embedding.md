@@ -89,6 +89,8 @@ Globals stick around between `eval`s on the same engine, locals don't. Anything 
 
 The collector runs on its own whenever the heap doubles, which can land in the middle of a frame. A game that would rather pick the moment can `engine.set_auto_gc(false)` and call `engine.gc()` between frames. A script's `collectgarbage()` still collects, and so does going over the memory limit, but a big string or table that wouldn't fit next to the garbage gets refused, so with a limit, collect often enough to leave room.
 
+Or skip the pause altogether: `engine.set_incremental_gc(true)` makes the collector do a little at a time between instructions as scripts allocate, instead of all of it at once. The longest stop left is the end of marking, and that goes with the stacks, globals and whatever changed during the cycle, not with how big the heap is. On a heap of 300k live tables (`cargo run --release -p rhue --example gc_pause`) the slowest frame went from 30 to 60ms down to 5 to 7. With auto collection off, `engine.gc_step(kb)` does one slice by hand, say once a frame, and returns true when that finished a cycle. Scripts get `collectgarbage("step")` for the same thing.
+
 ## Vector members
 
 `vector` is a plain value, not userdata, but a host can still give it members. Scripts written against an engine with `Vector3.new` and `v.Magnitude` then run as they are:
