@@ -3408,11 +3408,12 @@ impl Vm {
                         Err(NativeError::Yield(values)) => match self.check_yield() {
                             Ok(()) => {
                                 self.yielded = values;
-                                self.yield_dest = Some(coroutine::Pending::Call(coroutine::Parked {
-                                    slot: func_slot,
-                                    want,
-                                    catch,
-                                }));
+                                self.yield_dest =
+                                    Some(coroutine::Pending::Call(coroutine::Parked {
+                                        slot: func_slot,
+                                        want,
+                                        catch,
+                                    }));
                                 return Err(Thrown::yield_signal());
                             }
                             Err(m) => {

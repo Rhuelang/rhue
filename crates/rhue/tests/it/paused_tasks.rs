@@ -82,7 +82,11 @@ fn without_the_switch_running_out_still_kills_it() {
     let mut e = Engine::new();
     e.set_instruction_limit(Some(1_000));
     let err = e.spawn("t.rhue", "while true do end").unwrap_err();
-    assert!(err.diagnostic().message.contains("instruction limit"), "{}", err.diagnostic().message);
+    assert!(
+        err.diagnostic().message.contains("instruction limit"),
+        "{}",
+        err.diagnostic().message
+    );
 }
 
 #[test]
@@ -94,14 +98,22 @@ fn running_out_inside_a_callback_still_kills_it() {
             "local t = {}\nfor i = 1, 200 do t[i] = 200 - i end\ntable.sort(t, function(a, b) for _ = 1, 100 do end return a < b end)",
         )
         .unwrap_err();
-    assert!(err.diagnostic().message.contains("instruction limit"), "{}", err.diagnostic().message);
+    assert!(
+        err.diagnostic().message.contains("instruction limit"),
+        "{}",
+        err.diagnostic().message
+    );
 }
 
 #[test]
 fn the_main_thread_still_dies() {
     let mut e = pausing(1_000);
     let err = e.eval("while true do end").unwrap_err();
-    assert!(err.diagnostic().message.contains("instruction limit"), "{}", err.diagnostic().message);
+    assert!(
+        err.diagnostic().message.contains("instruction limit"),
+        "{}",
+        err.diagnostic().message
+    );
 }
 
 #[test]
