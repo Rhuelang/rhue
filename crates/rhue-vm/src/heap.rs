@@ -136,8 +136,9 @@ pub(crate) struct ThreadState {
     pub(crate) frames: Vec<crate::Frame>,
     pub(crate) open_upvalues: Vec<(usize, UpvalRef)>,
     pub(crate) boundary: usize,
-    /// For a coroutine stopped in `yield`: where that call's results go.
-    pub(crate) pending: Option<crate::coroutine::Parked>,
+    /// For a coroutine stopped in `yield`: where that call's results go. For
+    /// one that got paused: where it picks up again.
+    pub(crate) pending: Option<crate::coroutine::Pending>,
 }
 
 /// A coroutine (or the main thread).

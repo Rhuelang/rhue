@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
+pub use coroutine::Pause;
 pub use debug::{DebugCtx, DebugEvent, DebugHook, FrameInfo, HookMask};
 pub use heap::{
     BufRef, CoStatus, Constants, Fast, FastFn, FnRef, Function, GcRoot, Heap, HeapStats,
@@ -1068,8 +1069,12 @@ pub struct Vm {
     depth: usize,
     /// The values a `yield` passes out, on their way to `resume`.
     yielded: Rets,
-    /// Where the suspended `yield` call's results go.
-    yield_dest: Option<coroutine::Parked>,
+    /// Where the suspended `yield` call's results go, or where a paused
+    /// thread picks up again.
+    yield_dest: Option<coroutine::Pending>,
+    /// Whether running out of instructions pauses a task instead of killing
+    /// it (see [`Vm::set_pause_on_budget`]).
+    pause_on_budget: bool,
     /// How many live threads have a kill or cancel waiting, so the places that
     /// look for one cost a compare while there are none.
     marked: u32,
@@ -1166,6 +1171,7 @@ impl Vm {
             depth: 0,
             yielded: Rets::new(),
             yield_dest: None,
+            pause_on_budget: false,
             marked: 0,
             kills: 0,
             raise_on_resume: None,
@@ -1396,6 +1402,16 @@ impl Vm {
     pub fn set_instruction_limit(&mut self, limit: Option<u64>) {
         self.instruction_limit = limit;
         self.meter.limit.set(limit);
+    }
+
+    /// With an instruction limit set, a task (a coroutine the host resumed)
+    /// that runs out pauses where it is instead of dying, and picks up from
+    /// the same instruction with a fresh budget the next time the host
+    /// resumes it. [`thread_paused`](Self::thread_paused) tells a pause from a
+    /// yield. Code that can't pause partway (inside a native's callback, or a
+    /// coroutine a script resumed) still dies at the limit.
+    pub fn set_pause_on_budget(&mut self, on: bool) {
+        self.pause_on_budget = on;
     }
 
     /// Caps how deep script calls can nest in one thread before `stack
@@ -2764,16 +2780,25 @@ impl Vm {
     /// limit, otherwise refill it. Out of line so the check in the dispatch
     /// loop stays a compare and a subtract.
     pub(crate) fn charge_slow(&mut self, f: &Frame, pc: usize, n: u64) -> Result<(), Thrown> {
-        self.refill_budget(f, pc, n)?;
+        self.refill_budget(f, pc, n, None)?;
         self.budget -= n;
         Ok(())
     }
 
     /// Makes the slice big enough for `n` without spending it, unless the
-    /// script got interrupted or hit the limit.
+    /// script got interrupted or hit the limit. With `pause_at` the
+    /// instruction there hasn't changed anything yet, so hitting the limit
+    /// can pause the thread there instead (see
+    /// [`set_pause_on_budget`](Self::set_pause_on_budget)).
     #[cold]
     #[inline(never)]
-    fn refill_budget(&mut self, f: &Frame, pc: usize, n: u64) -> Result<(), Thrown> {
+    fn refill_budget(
+        &mut self,
+        f: &Frame,
+        pc: usize,
+        n: u64,
+        pause_at: Option<usize>,
+    ) -> Result<(), Thrown> {
         if self.interrupt.flag.swap(false, Ordering::AcqRel) {
             let mut t = self.throw(f, pc, INTERRUPTED.into());
             t.catchable = false;
@@ -2785,6 +2810,18 @@ impl Vm {
         let slice = if self.kills == 0 { BUDGET_SLICE } else { n };
         while self.budget < n {
             if self.reserve == 0 {
+                if let Some(at) = pause_at
+                    && self.pause_on_budget
+                {
+                    // nothing spent since it got resumed, so one charge costs
+                    // more than the whole limit. pausing again would never get
+                    // anywhere, let it go over this once
+                    if Some(self.budget) == self.instruction_limit && self.can_pause().is_ok() {
+                        self.budget = n;
+                        return Ok(());
+                    }
+                    return self.budget_pause(f, pc, at);
+                }
                 return Err(self.limit_reached(f, pc));
             }
             let take = self.reserve.min(slice);
@@ -2865,6 +2902,18 @@ impl Vm {
     /// or threads.
     pub fn interrupt_handle(&self) -> Arc<Interrupt> {
         self.interrupt.clone()
+    }
+
+    /// Out of instructions with pausing on: a task the host resumed parks
+    /// at `at` and waits for its next resume, anything else dies like it
+    /// would without.
+    #[cold]
+    fn budget_pause(&mut self, f: &Frame, pc: usize, at: usize) -> Result<(), Thrown> {
+        self.stop_at_pause(f, pc)?;
+        if self.can_pause().is_err() {
+            return Err(self.limit_reached(f, pc));
+        }
+        self.pause_at(at, coroutine::Pause::Budget)
     }
 
     fn limit_reached(&mut self, f: &Frame, pc: usize) -> Thrown {
@@ -2986,6 +3035,10 @@ impl Vm {
                 Ok(values) => return Ok(values),
                 // a coroutine suspends, its frame waits for the next resume
                 Err(thrown) if thrown.yielding => {
+                    // a pause starts its instruction over, which might read top
+                    if let Some(coroutine::Pending::At { top: t, .. }) = &mut self.yield_dest {
+                        *t = top;
+                    }
                     self.frames.push(f);
                     return Err(thrown);
                 }
@@ -3148,11 +3201,11 @@ impl Vm {
                             return Err(self.throw(f, pc, m));
                         }
                         self.yielded = values;
-                        self.yield_dest = Some(coroutine::Parked {
+                        self.yield_dest = Some(coroutine::Pending::Call(coroutine::Parked {
                             slot: func_slot,
                             want,
                             catch: coroutine::Catch::None,
-                        });
+                        }));
                         Err(Thrown::yield_signal())
                     }
                     Ok(mut results) => {
@@ -3328,11 +3381,11 @@ impl Vm {
                     Ok(()) => {
                         let args = &self.stack[target_slot + 1..target_slot + 1 + nargs];
                         self.yielded = Rets::from_slice(args);
-                        self.yield_dest = Some(coroutine::Parked {
+                        self.yield_dest = Some(coroutine::Pending::Call(coroutine::Parked {
                             slot: func_slot,
                             want,
                             catch,
-                        });
+                        }));
                         return Err(Thrown::yield_signal());
                     }
                     Err(m) => {
@@ -3355,11 +3408,12 @@ impl Vm {
                         Err(NativeError::Yield(values)) => match self.check_yield() {
                             Ok(()) => {
                                 self.yielded = values;
-                                self.yield_dest = Some(coroutine::Parked {
-                                    slot: func_slot,
-                                    want,
-                                    catch,
-                                });
+                                self.yield_dest =
+                                    Some(coroutine::Pending::Call(coroutine::Parked {
+                                        slot: func_slot,
+                                        want,
+                                        catch,
+                                    }));
                                 return Err(Thrown::yield_signal());
                             }
                             Err(m) => {
@@ -3587,7 +3641,7 @@ impl Vm {
                     ($pc:expr, $n:expr) => {{
                         let n = $n as u64;
                         if self.budget < n {
-                            self.refill_budget(f, $pc, n)?;
+                            self.refill_budget(f, $pc, n, Some(at))?;
                             pc = at;
                             continue;
                         }
@@ -4154,7 +4208,7 @@ impl Vm {
                                 self.stack.copy_within(a..a + 3, a + 3);
                                 // `__iter` already ran, no going back
                                 if self.budget < 1 {
-                                    self.refill_budget(f, at, 1)?;
+                                    self.refill_budget(f, at, 1, None)?;
                                 }
                                 self.budget -= 1;
                                 self.call(f, at, a + 3, 2, Some(nvars), top, false)?;

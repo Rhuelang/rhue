@@ -13,6 +13,11 @@
 //! the hook calls (to evaluate something, say) don't trigger it. A hook that
 //! returns `Err` stops the script with that message, and scripts can't catch
 //! it.
+//!
+//! **Parking.** In a task the host resumed, [`DebugCtx::park`] stops the
+//! thread right where the hook fired, and the host's next resume picks up at
+//! the same instruction without telling the hook about it again. That's how a
+//! debugger stops at a breakpoint without blocking the host.
 
 use std::rc::Rc;
 
@@ -100,6 +105,11 @@ pub(crate) struct HookState {
     /// A return event already reported at (depth, pc). The instruction
     /// re-dispatches after the hook and shouldn't report again.
     pub(crate) reported: Option<(usize, usize, DebugEvent)>,
+    /// The hook asked to park the thread when it returns.
+    pub(crate) park: bool,
+    /// A thread the hook parked at (frame depth, pc) just picked up there, so
+    /// that instruction doesn't get reported twice.
+    pub(crate) skip: Option<(usize, usize)>,
 }
 
 impl Vm {
@@ -113,6 +123,8 @@ impl Vm {
         self.hooks.hook = hook;
         self.hooks.last_line = None;
         self.hooks.reported = None;
+        self.hooks.park = false;
+        self.hooks.skip = None;
     }
 
     pub(crate) fn hook_mask(&self) -> HookMask {
@@ -127,6 +139,15 @@ impl Vm {
         pc: usize,
     ) -> Option<DebugEvent> {
         let mask = self.hooks.mask;
+        if let Some(skip) = self.hooks.skip.take()
+            && skip == (self.frames.len(), pc)
+        {
+            if mask.line {
+                self.line_due(proto, pc);
+            }
+            self.hooks.reported = None;
+            return None;
+        }
         if mask.line
             && let Some(line) = self.line_due(proto, pc)
         {
@@ -189,11 +210,17 @@ impl Vm {
         if self.hooks.hook.is_none() {
             self.hooks.hook = Some(hook);
         }
-        result.map_err(|m| {
+        let park = std::mem::take(&mut self.hooks.park);
+        if let Err(m) = result {
             let mut t = self.native_throw(f, pc, NativeError::Message(m));
             t.catchable = false;
-            t
-        })
+            return Err(t);
+        }
+        if park {
+            self.stop_at_pause(f, pc)?;
+            return self.pause_at(pc, crate::Pause::Hook);
+        }
+        Ok(())
     }
 }
 
@@ -201,6 +228,24 @@ impl DebugCtx<'_> {
     /// The VM (to display values, read tables, ...).
     pub fn vm(&mut self) -> &mut Vm {
         self.vm
+    }
+
+    /// Whether [`park`](Self::park) would work here.
+    pub fn can_park(&self) -> bool {
+        self.vm.can_pause().is_ok()
+    }
+
+    /// Stops the thread here once the hook returns, like a yield would, so the
+    /// host gets control back. The host's next resume picks up at the same
+    /// instruction (whatever it's resumed with gets dropped), and
+    /// [`Vm::thread_paused`] says [`Pause::Hook`](crate::Pause::Hook) until
+    /// then. Only works in a coroutine the host resumed, running at its base
+    /// (not inside a native's callback), otherwise it's `Err` saying why and
+    /// nothing happens.
+    pub fn park(&mut self) -> Result<(), String> {
+        self.vm.can_pause()?;
+        self.vm.hooks.park = true;
+        Ok(())
     }
 
     /// Lua frames on the running thread's stack, innermost first.
