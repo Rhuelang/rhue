@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Feat: Debug hooks can `park()` a task where they fired, so a debugger can stop on a breakpoint without blocking the host. `can_park()` says whether that works there, and `Vm::thread_paused` says why a thread stopped.
 - Feat: `Engine::set_module_path_resolver` lets the checker type `require(script.Parent.Foo)`. The host gets the requiring chunk's name and the path of names and says which module that is. Nothing back means `any`.
 - Feat: `Engine::set_module_value_resolver` lets the built-in `require` take a host value, like `require(script.Parent.Gun)`. The host says which module name it is, and it shares the cache with `require("Gun")`, so it still runs once.
+- Feat: `docs/reflection-hosts.md` goes through putting a host with its own reflection on Rhue (one handle type, classes from data, a script per environment, events, stopping scripts), with a table for moving over from Rhai. `cargo run -p rhue --example reflection` is the same thing in one file.
 
 ## [3.2.0] - 2026-11-29
 
