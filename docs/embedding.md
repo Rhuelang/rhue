@@ -46,6 +46,8 @@ let hero: Player = engine.get("hero")?;                     // a copy; Ud<Player
 
 Wrong argument types turn into script errors like `invalid argument #1 to 'add' (number expected, got string)`. `cargo run -p rhue --example embed` has a fuller version.
 
+A `String` argument is a copy of the script's string, one allocation every call. Take `Rc<str>` instead and you get the string the script already has (it derefs to `&str`). On a loop of 2M calls that was about 20ns on top of a call with no argument, against 100ns for a short `String` and 160ns for a 200 character one, so it's worth it for anything called per frame. There's no `&str`, it'd need a lifetime through the conversion traits and would only save a refcount bump on top of `Rc<str>`.
+
 A method that takes `&mut Player` has the player to itself while it runs, so a callback it calls that touches the same player gets `Player is already in use`. One that only reads it can take `&Player` instead, and then callbacks can read it too.
 
 ```rust
