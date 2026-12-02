@@ -78,6 +78,9 @@ pub(crate) struct Checker<'a> {
     /// Paths of names `require`d (`require(script.Parent.Foo)`) the
     /// environment doesn't know the module of.
     pub require_paths: Vec<Vec<Rc<str>>>,
+    /// Locals never reassigned that hold a path of names
+    /// (`local util = script.Util`), so `require(util)` follows it.
+    pub local_paths: HashMap<LocalId, Vec<Rc<str>>>,
     /// Globals assigned anywhere in the chunk (they exist even if the
     /// assignment comes later in the source).
     pub assigned_globals: HashSet<Rc<str>>,
@@ -375,6 +378,7 @@ impl<'a> Checker<'a> {
             chunk_globals: HashMap::default(),
             requires: Vec::new(),
             require_paths: Vec::new(),
+            local_paths: HashMap::default(),
             assigned_globals: HashSet::default(),
             provisional: HashSet::default(),
             expanding: Vec::new(),
@@ -1083,6 +1087,16 @@ impl<'a> Checker<'a> {
             .map(|t| t.as_ref().map(|te| self.resolve_type(te)))
             .collect();
         let pack = self.exprs_pack(values, &declared);
+        // remember locals holding a path of names, for require(local)
+        for (name, value) in names.iter().zip(values) {
+            if let Some(res) = self.res
+                && let Binding::Local(id) = res.binding(name)
+                && !res.locals[id as usize].assigned
+                && let Some(path) = self.name_path(value)
+            {
+                self.local_paths.insert(id, path);
+            }
+        }
         for (i, name) in names.iter().enumerate() {
             let has_value = !values.is_empty() && (i < pack.types.len() || pack.variadic.is_some());
             let value = pack.get(i);

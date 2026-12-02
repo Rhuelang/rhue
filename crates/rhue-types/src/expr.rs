@@ -1724,17 +1724,17 @@ impl Checker<'_> {
     }
 
     /// `a.b.c`, `a["b"]`, `a:WaitForChild("b")` and `a:FindFirstChild("b")` as
-    /// the names along them, starting from a global. `None` for anything else
-    /// (a local root means nothing to the host).
-    fn name_path(&self, e: &Expr) -> Option<Vec<Rc<str>>> {
+    /// the names along them, starting from a global or a local that was only
+    /// ever set to one of these. `None` for anything else.
+    pub(crate) fn name_path(&self, e: &Expr) -> Option<Vec<Rc<str>>> {
         match &e.kind {
-            ExprKind::Name(n) => {
-                let global = self
-                    .res
-                    .is_some_and(|r| r.binding(n) == rhue_compiler::resolve::Binding::Global)
-                    && !self.assigned_globals.contains(&n.text);
-                global.then(|| vec![n.text.clone()])
-            }
+            ExprKind::Name(n) => match self.res?.binding(n) {
+                rhue_compiler::resolve::Binding::Global => {
+                    (!self.assigned_globals.contains(&n.text)).then(|| vec![n.text.clone()])
+                }
+                // a local set once from a path stands in for that path
+                rhue_compiler::resolve::Binding::Local(id) => self.local_paths.get(&id).cloned(),
+            },
             ExprKind::Index { object, key } => {
                 let ExprKind::String(k) = &key.kind else {
                     return None;

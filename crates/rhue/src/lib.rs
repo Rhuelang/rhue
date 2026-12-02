@@ -678,8 +678,9 @@ impl Engine {
     /// requiring chunk's name and the names along the path (`["script",
     /// "Parent", "Foo"]`, with `:WaitForChild("X")` and `:FindFirstChild("X")`
     /// as steps too), and returns the module that loads, or `None` if it can't
-    /// tell (the result's `any` then, not an error). Paths only start at
-    /// globals.
+    /// tell (the result's `any` then, not an error). Paths start at a global,
+    /// or at a local that's only ever set to a path (`local util =
+    /// script:FindFirstChild("Util")`), which gets swapped for that path.
     ///
     /// The module name is the same one [`add_module`](Self::add_module) and
     /// the [loader](Self::set_module_loader) use, so that's what its type and

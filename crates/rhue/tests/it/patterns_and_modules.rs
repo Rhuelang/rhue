@@ -397,15 +397,23 @@ return { name = 'util' }",
         local other: string = require(script.Parent['Other']).whatever
         local s = script
         local fromLocal: string = require(s.Parent.Gun).damage
+        local found = script:FindFirstChild('Util')
+        local fromFound: number = require(found).name
+        local moved = script.Parent
+        moved = script
+        local reassigned: string = require(moved.Gun).damage
         local deep: string = require(script:FindFirstChild('Gun', true)).damage";
     assert_eq!(
         type_errors(&mut e, src),
         [
             "Type 'number' could not be converted into 'string'",
             "Type 'string' could not be converted into 'number'",
+            "Type 'number' could not be converted into 'string'",
+            "Type 'string' could not be converted into 'number'",
         ]
     );
-    // each path asked once, local roots and recursive finds never
+    // each path asked once, locals set once follow their path, reassigned
+    // locals and recursive finds never get asked
     assert_eq!(
         *asked.borrow(),
         [

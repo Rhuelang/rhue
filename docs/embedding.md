@@ -360,7 +360,7 @@ engine.set_module_path_resolver(|from, path| match path {
 });
 ```
 
-`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps, and a path has to start at a global. This is only the type side. At runtime `require` still needs a native that takes whatever `script.Parent.Gun` is, so register your own over the built-in one.
+`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`. This is only the type side. At runtime `require` still needs a native that takes whatever `script.Parent.Gun` is, so register your own over the built-in one.
 
 ## Environments
 
