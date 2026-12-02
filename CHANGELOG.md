@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Feat: `Engine::set_pause_on_budget(true)` makes a task that runs out of instructions pause instead of dying. It shows up as `TaskState::Paused`, and the next resume or `step` carries on from the same instruction with a fresh budget.
 - Feat: Debug hooks can `park()` a task where they fired, so a debugger can stop on a breakpoint without blocking the host. `can_park()` says whether that works there, and `Vm::thread_paused` says why a thread stopped.
 - Feat: `Engine::set_module_path_resolver` lets the checker type `require(script.Parent.Foo)`. The host gets the requiring chunk's name and the path of names and says which module that is. Nothing back means `any`.
+- Feat: `Engine::set_module_value_resolver` lets the built-in `require` take a host value, like `require(script.Parent.Gun)`. The host says which module name it is, and it shares the cache with `require("Gun")`, so it still runs once.
 
 ## [3.2.0] - 2026-11-29
 

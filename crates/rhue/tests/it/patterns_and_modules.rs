@@ -424,6 +424,94 @@ return { name = 'util' }",
     );
 }
 
+struct Part(&'static str);
+
+impl rhue::UserData for Part {
+    const NAME: &'static str = "Part";
+}
+
+#[test]
+fn require_takes_host_values() {
+    each(|e| {
+        e.add_module("Gun", "loads = (loads or 0) + 1 return { ammo = 6 }");
+        e.set_module_value_resolver(|v| match v {
+            rhue::Value::UserData(u) => u.downcast::<Part>().and_then(|p| {
+                let name = p.borrow().0;
+                (name != "Floor").then(|| name.to_string())
+            }),
+            _ => None,
+        });
+        e.set_global("gun", Part("Gun"));
+        e.set_global("floor", Part("Floor"));
+        e.set_global("missing", Part("Missing"));
+        // the value and the name share one cache, the module runs once
+        let (same, loads): (bool, f64) = e
+            .eval_as(
+                "return require(gun) == require('Gun') and require(gun) == require(gun), loads",
+            )
+            .unwrap();
+        assert!(same);
+        assert_eq!(loads, 1.0);
+        let err = e.eval("require(floor)").unwrap_err().to_string();
+        assert!(err.contains("no module for this Part"), "{err}");
+        let err = e.eval("require({})").unwrap_err().to_string();
+        assert!(err.contains("no module for this table"), "{err}");
+        let err = e.eval("require(missing)").unwrap_err().to_string();
+        assert!(err.contains("module 'Missing' not found"), "{err}");
+    });
+}
+
+#[test]
+fn require_wants_a_string_without_a_value_resolver() {
+    let mut e = Engine::new();
+    let err = e.eval("require({})").unwrap_err().to_string();
+    assert!(
+        err.contains("invalid argument #1 to 'require' (string expected, got table)"),
+        "{err}"
+    );
+    // and the checker still says so
+    assert_eq!(
+        type_errors(
+            &mut e,
+            "--!strict
+local m = require(5)"
+        ),
+        ["Type 'number' could not be converted into 'string'"]
+    );
+}
+
+#[test]
+fn required_values_run_with_their_checked_types() {
+    let mut e = Engine::new();
+    e.add_module(
+        "Gun",
+        "--!strict
+return { ammo = 6 }",
+    );
+    e.set_module_path_resolver(|_, path| (path == ["gun"]).then(|| "Gun".to_string()));
+    e.set_module_value_resolver(|v| match v {
+        rhue::Value::UserData(u) => u.downcast::<Part>().map(|p| p.borrow().0.to_string()),
+        _ => None,
+    });
+    e.declare("gun", "Part").unwrap();
+    e.set_global("gun", Part("Gun"));
+    assert_eq!(
+        type_errors(
+            &mut e,
+            "--!strict
+local s: string = require(gun).ammo"
+        ),
+        ["Type 'number' could not be converted into 'string'"]
+    );
+    let ammo: f64 = e
+        .eval_as(
+            "--!strict
+local n: number = require(gun).ammo return n",
+        )
+        .unwrap();
+    assert_eq!(ammo, 6.0);
+}
+
 #[test]
 fn string_library_types() {
     let mut e = Engine::new();

@@ -360,7 +360,18 @@ engine.set_module_path_resolver(|from, path| match path {
 });
 ```
 
-`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`. This is only the type side. At runtime `require` still needs a native that takes whatever `script.Parent.Gun` is, so register your own over the built-in one.
+`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`.
+
+That's the type side. For running it, `set_module_value_resolver` gets whatever value got passed to `require` (strings still mean names) and hands back the module name, or `None` and the script gets an error. The name goes through `add_module`, the loader and the cache same as `require("Gun")`, so a module runs once per engine however it's reached.
+
+```rust
+engine.set_module_value_resolver(|v| match v {
+    Value::UserData(u) => u.handle::<Instance>().and_then(|i| module_name_of(&i)),
+    _ => None,
+});
+```
+
+Setting it also lets the checker take any value as `require`'s argument. If you want a cache per object instead of per name, register your own `require` over the built-in one.
 
 ## Environments
 

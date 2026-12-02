@@ -455,6 +455,9 @@ impl Engine {
             asyncs: Default::default(),
         };
         engine.register("require", modules::require);
+        // the native takes any value, but only a string works until a host
+        // sets a value resolver
+        let _ = type_env(&mut engine.vm).declare_global("require", "(string) -> any");
         engine
     }
 
@@ -684,14 +687,55 @@ impl Engine {
     ///
     /// The module name is the same one [`add_module`](Self::add_module) and
     /// the [loader](Self::set_module_loader) use, so that's what its type and
-    /// `require`'s cache go by. This is only the checker's half: running it
-    /// still needs a `require` native that takes the value (register your own
-    /// over the built-in one).
+    /// `require`'s cache go by. This is only the checker's half, running it
+    /// needs a [value resolver](Self::set_module_value_resolver) too.
     pub fn set_module_path_resolver(
         &mut self,
         resolver: impl Fn(&str, &[&str]) -> Option<String> + 'static,
     ) {
         modules::host(&mut self.vm).path_resolver = Some(Rc::new(resolver));
+    }
+
+    /// Sets what the built-in `require` does with a value that isn't a
+    /// string, like `require(script.Parent.Gun)`. `resolver` gets the value
+    /// and returns the name of the module it means, or `None` if it isn't one
+    /// (that's an error for the script). The name goes through
+    /// [`add_module`](Self::add_module), the [loader](Self::set_module_loader)
+    /// and the cache like `require("name")`, so a module runs once per engine
+    /// however it gets required. Strings still mean module names.
+    ///
+    /// It also makes the checker take any value as `require`'s argument, so
+    /// declare or register `require` after this if you want something
+    /// stricter. A host that wants a cache per object, not per name, registers
+    /// its own `require` instead.
+    ///
+    /// ```
+    /// use rhue::{Engine, Value};
+    ///
+    /// struct Script(&'static str);
+    /// impl rhue::UserData for Script {
+    ///     const NAME: &'static str = "Script";
+    /// }
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.add_module("Gun", "hits = (hits or 0) + 1 return { ammo = 6 }");
+    /// engine.set_module_value_resolver(|v| match v {
+    ///     Value::UserData(u) => u.downcast::<Script>().map(|s| s.borrow().0.to_string()),
+    ///     _ => None,
+    /// });
+    /// engine.set_global("gun", Script("Gun"));
+    /// let (ammo, hits): (f64, f64) = engine
+    ///     .eval_as("return require(gun).ammo + require('Gun').ammo, hits")
+    ///     .unwrap();
+    /// assert_eq!((ammo, hits), (12.0, 1.0)); // ran once
+    /// ```
+    pub fn set_module_value_resolver(
+        &mut self,
+        resolver: impl Fn(&Value) -> Option<String> + 'static,
+    ) {
+        let state = modules::host(&mut self.vm);
+        state.value_resolver = Some(Rc::new(resolver));
+        let _ = state.env.declare_global("require", "(any) -> any");
     }
 
     /// Caps how many VM instructions one run can execute. Going over is a
