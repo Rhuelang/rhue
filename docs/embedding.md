@@ -349,6 +349,19 @@ for name in engine.loaded_modules() {
 
 A call that's already running finishes on the old code, and closures the old code built at runtime keep theirs until something builds them again. `rhue-dap` does this for you, save a module mid-session and it reloads. `cargo run -p rhue --example hot_reload` has the whole loop.
 
+## Require paths
+
+Some hosts don't require by name, scripts pass the module itself, `require(script.Parent.Gun)`. The checker has no idea what that is, so it asks you. `set_module_path_resolver` gets the requiring chunk's name and the names along the path, and hands back a module name (the same names `add_module` and the loader use), or `None` and it's `any`.
+
+```rust
+engine.set_module_path_resolver(|from, path| match path {
+    ["script", "Parent", name] => Some(sibling_of(from, name)),
+    _ => None,
+});
+```
+
+`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`. This is only the type side. At runtime `require` still needs a native that takes whatever `script.Parent.Gun` is, so register your own over the built-in one.
+
 ## Environments
 
 `create_environment` gives scripts their own globals, so plugins or mods can share one engine without seeing each other's stuff. Reads fall back to the engine's globals (the stdlib and whatever you registered), writes stay in the environment, and the checker knows about it.
