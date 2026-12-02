@@ -20,6 +20,10 @@
 //! the requiring chunk's name to the host's resolver
 //! ([`Engine::set_module_path_resolver`](crate::Engine::set_module_path_resolver)).
 //! A module name back gets typed like `require("name")`, nothing back is `any`.
+//! At runtime the host's value resolver
+//! ([`Engine::set_module_value_resolver`](crate::Engine::set_module_value_resolver))
+//! does the same for the value itself, and the name it gives goes through the
+//! same cache.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -38,6 +42,9 @@ pub(crate) type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 /// Maps a path of names `require`d from a chunk (named first) to a module name.
 pub(crate) type PathResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
 
+/// Maps a value passed to `require` (that isn't a string) to a module name.
+pub(crate) type ValueResolver = Rc<dyn Fn(&Value) -> Option<String>>;
+
 pub(crate) struct HostState {
     pub env: Env,
     pub options: CompileOptions,
@@ -45,6 +52,7 @@ pub(crate) struct HostState {
     pub sources: HashMap<String, String>,
     pub loader: Option<Loader>,
     pub path_resolver: Option<PathResolver>,
+    pub value_resolver: Option<ValueResolver>,
     /// Modules compiled before their `require` (while checking a chunk that
     /// requires them).
     pub compiled: HashMap<String, Rc<Proto>>,
@@ -74,6 +82,7 @@ impl HostState {
             sources: HashMap::new(),
             loader: None,
             path_resolver: None,
+            value_resolver: None,
             compiled: HashMap::new(),
             binary: HashMap::new(),
             loaded: None,
@@ -372,8 +381,30 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
     }
 }
 
-/// The `require` global.
-pub(crate) fn require(cx: &mut Context<'_>, name: String) -> Result<Value, ScriptError> {
+/// The `require` global. Takes a module name, or anything the host's value
+/// resolver knows the module name of.
+pub(crate) fn require(cx: &mut Context<'_>, module: Value) -> Result<Value, ScriptError> {
+    let name = match module {
+        Value::String(s) => s.to_string(),
+        other => {
+            let resolver = host(cx.vm()).value_resolver.clone();
+            match resolver.as_ref().map(|r| r(&other)) {
+                Some(Some(name)) => name,
+                Some(None) => {
+                    return Err(ScriptError::new(format!(
+                        "invalid argument #1 to 'require' (no module for this {})",
+                        other.type_of()
+                    )));
+                }
+                None => {
+                    return Err(ScriptError::new(format!(
+                        "invalid argument #1 to 'require' (string expected, got {})",
+                        other.type_of()
+                    )));
+                }
+            }
+        }
+    };
     let key = cx.vm().string(&name);
     let cache = loaded_table(cx.vm());
     let cached = cx.vm().heap().table(cache).get(key);
