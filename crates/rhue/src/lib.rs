@@ -673,6 +673,26 @@ impl Engine {
         modules::host(&mut self.vm).loader = Some(Rc::new(loader));
     }
 
+    /// Sets how the checker types `require` with a path of names instead of a
+    /// string, like `require(script.Parent.Foo)`. `resolver` gets the
+    /// requiring chunk's name and the names along the path (`["script",
+    /// "Parent", "Foo"]`, with `:WaitForChild("X")` and `:FindFirstChild("X")`
+    /// as steps too), and returns the module that loads, or `None` if it can't
+    /// tell (the result's `any` then, not an error). Paths only start at
+    /// globals.
+    ///
+    /// The module name is the same one [`add_module`](Self::add_module) and
+    /// the [loader](Self::set_module_loader) use, so that's what its type and
+    /// `require`'s cache go by. This is only the checker's half: running it
+    /// still needs a `require` native that takes the value (register your own
+    /// over the built-in one).
+    pub fn set_module_path_resolver(
+        &mut self,
+        resolver: impl Fn(&str, &[&str]) -> Option<String> + 'static,
+    ) {
+        modules::host(&mut self.vm).path_resolver = Some(Rc::new(resolver));
+    }
+
     /// Caps how many VM instructions one run can execute. Going over is a
     /// runtime error scripts can't catch, it's for stopping runaway scripts.
     /// `None` means no limit. The count's approximate: loops get charged their
@@ -1074,7 +1094,7 @@ impl Engine {
         let res = rhue_compiler::resolve::resolve(&chunk)
             .map_err(|d| Error::new(ErrorKind::Compile, d, &file))?;
         let mode = chunk.mode.map_or(TypeMode::Strict, |(m, _)| m);
-        let checked = modules::check(&mut self.vm, &chunk, &res, mode);
+        let checked = modules::check(&mut self.vm, name, &chunk, &res, mode);
         if checked.errors.is_empty() {
             Ok(())
         } else {

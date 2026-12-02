@@ -365,6 +365,58 @@ fn required_modules_are_typed() {
 }
 
 #[test]
+fn required_paths_are_typed_by_the_host() {
+    let mut e = Engine::new();
+    e.declare("script", "any").unwrap();
+    e.declare("require", "(any) -> any").unwrap();
+    e.add_module(
+        "Gun",
+        "--!strict
+return { damage = 10 }",
+    );
+    e.add_module(
+        "Util",
+        "--!strict
+return { name = 'util' }",
+    );
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    e.set_module_path_resolver(move |from, path| {
+        log.borrow_mut().push(format!("{from}: {}", path.join(".")));
+        match path {
+            ["script", "Parent", "Gun"] => Some("Gun".into()),
+            ["script", "Util"] => Some("Util".into()),
+            _ => None,
+        }
+    });
+    let src = "--!strict
+        local gun = require(script.Parent.Gun)
+        local util = require(script:WaitForChild('Util'))
+        local d: string = gun.damage
+        local n: number = util.name
+        local other: string = require(script.Parent['Other']).whatever
+        local s = script
+        local fromLocal: string = require(s.Parent.Gun).damage
+        local deep: string = require(script:FindFirstChild('Gun', true)).damage";
+    assert_eq!(
+        type_errors(&mut e, src),
+        [
+            "Type 'number' could not be converted into 'string'",
+            "Type 'string' could not be converted into 'number'",
+        ]
+    );
+    // each path asked once, local roots and recursive finds never
+    assert_eq!(
+        *asked.borrow(),
+        [
+            "t: script.Parent.Gun",
+            "t: script.Util",
+            "t: script.Parent.Other",
+        ]
+    );
+}
+
+#[test]
 fn string_library_types() {
     let mut e = Engine::new();
     let src = "--!strict

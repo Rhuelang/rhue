@@ -219,6 +219,17 @@ impl Checker<'_> {
                 if !p.types.is_empty() && self.is_builtin(callee, "assert") {
                     p.types[0] = p.types[0].strip_nil();
                 }
+                // `require(script.Parent.Foo)`, the type of the module the host
+                // says that path is
+                if args.len() == 1
+                    && self.is_builtin(callee, "require")
+                    && let Some(t) = self.required_by_path(&args[0])
+                {
+                    match p.types.first_mut() {
+                        Some(first) => *first = t,
+                        None => p.types.push(t),
+                    }
+                }
                 // `Instance.new("Box")` is a `Box`
                 if let Some(c) = self.global_class_literal(callee, args)
                     && let Some(first) = p.types.first_mut()
@@ -1684,5 +1695,72 @@ fn callee_name(callee: &Expr) -> Option<String> {
             _ => None,
         },
         _ => None,
+    }
+}
+
+// ─ Require Paths ─────────────────────────────────────────────────────────────
+
+impl Checker<'_> {
+    /// The type of the module a path of names (`script.Parent.Foo`) loads, once
+    /// the environment knows it. `None` (and the path or module gets asked
+    /// for) until then, or if `e` isn't a path.
+    fn required_by_path(&mut self, e: &Expr) -> Option<Type> {
+        let path = self.name_path(e)?;
+        let Some(name) = self.env.module_path(&path) else {
+            if !self.require_paths.contains(&path) {
+                self.require_paths.push(path);
+            }
+            return None;
+        };
+        match self.env.module_type(name) {
+            Some(t) => Some(t.clone()),
+            None => {
+                if !self.requires.contains(name) {
+                    self.requires.push(name.clone());
+                }
+                None
+            }
+        }
+    }
+
+    /// `a.b.c`, `a["b"]`, `a:WaitForChild("b")` and `a:FindFirstChild("b")` as
+    /// the names along them, starting from a global. `None` for anything else
+    /// (a local root means nothing to the host).
+    fn name_path(&self, e: &Expr) -> Option<Vec<Rc<str>>> {
+        match &e.kind {
+            ExprKind::Name(n) => {
+                let global = self
+                    .res
+                    .is_some_and(|r| r.binding(n) == rhue_compiler::resolve::Binding::Global)
+                    && !self.assigned_globals.contains(&n.text);
+                global.then(|| vec![n.text.clone()])
+            }
+            ExprKind::Index { object, key } => {
+                let ExprKind::String(k) = &key.kind else {
+                    return None;
+                };
+                let mut path = self.name_path(object)?;
+                path.push(k.clone());
+                Some(path)
+            }
+            // `FindFirstChild("b", true)` searches everything under it, so only
+            // the one-argument form is a step
+            ExprKind::MethodCall {
+                object,
+                method,
+                args,
+                ..
+            } if (&**method == "FindFirstChild" && args.len() == 1)
+                || (&**method == "WaitForChild" && matches!(args.len(), 1 | 2)) =>
+            {
+                let ExprKind::String(k) = &args[0].kind else {
+                    return None;
+                };
+                let mut path = self.name_path(object)?;
+                path.push(k.clone());
+                Some(path)
+            }
+            _ => None,
+        }
     }
 }

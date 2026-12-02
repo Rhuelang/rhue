@@ -14,6 +14,12 @@
 //! modules (compiling them, and keeping the result for the later `require`) and
 //! checks the chunk again, so `local m = require("m")` gets the module's real
 //! type.
+//!
+//! **Require paths.** `require(script.Parent.Foo)` passes a value, not a name,
+//! so the checker hands the path of names (`["script", "Parent", "Foo"]`) and
+//! the requiring chunk's name to the host's resolver
+//! ([`Engine::set_module_path_resolver`](crate::Engine::set_module_path_resolver)).
+//! A module name back gets typed like `require("name")`, nothing back is `any`.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -29,12 +35,16 @@ use crate::{Context, Error, ErrorKind, ScriptError, Value};
 /// Finds a module's source by name (`None` if there's no such module).
 pub(crate) type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 
+/// Maps a path of names `require`d from a chunk (named first) to a module name.
+pub(crate) type PathResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
+
 pub(crate) struct HostState {
     pub env: Env,
     pub options: CompileOptions,
     pub default_mode: TypeMode,
     pub sources: HashMap<String, String>,
     pub loader: Option<Loader>,
+    pub path_resolver: Option<PathResolver>,
     /// Modules compiled before their `require` (while checking a chunk that
     /// requires them).
     pub compiled: HashMap<String, Rc<Proto>>,
@@ -63,6 +73,7 @@ impl HostState {
             default_mode: TypeMode::NoCheck,
             sources: HashMap::new(),
             loader: None,
+            path_resolver: None,
             compiled: HashMap::new(),
             binary: HashMap::new(),
             loaded: None,
@@ -91,24 +102,47 @@ pub(crate) fn host(vm: &mut rhue_vm::Vm) -> &mut HostState {
         .expect("set above")
 }
 
-/// Type-checks a resolved chunk in `mode`, checking any modules it `require`s
-/// that don't have a type yet first.
+/// Type-checks a resolved chunk named `name` in `mode`, checking any modules it
+/// `require`s that don't have a type yet first. The environment keeps the
+/// chunk's require paths afterwards.
 pub(crate) fn check(
     vm: &mut rhue_vm::Vm,
+    name: &str,
     chunk: &Chunk,
     res: &rhue_compiler::resolve::Resolution,
     mode: TypeMode,
 ) -> CheckOutput {
     let mut asked: HashSet<Rc<str>> = HashSet::new();
+    let mut paths: HashMap<Vec<Rc<str>>, Option<Rc<str>>> = HashMap::new();
     loop {
+        // checking a module in between set its own paths
+        let env = &mut host(vm).env;
+        env.clear_module_paths();
+        for (path, module) in &paths {
+            if let Some(m) = module {
+                env.set_module_path(path.clone(), m.clone());
+            }
+        }
         let out = rhue_types::check_chunk(chunk, res, mode, &host(vm).env);
+        let mut resolved = false;
+        if let Some(resolve) = host(vm).path_resolver.clone() {
+            for path in &out.require_paths {
+                if paths.contains_key(path) {
+                    continue;
+                }
+                let names: Vec<&str> = path.iter().map(|n| &**n).collect();
+                let module = resolve(name, &names).map(Rc::<str>::from);
+                resolved |= module.is_some();
+                paths.insert(path.clone(), module);
+            }
+        }
         let new: Vec<Rc<str>> = out
             .requires
             .iter()
             .filter(|n| asked.insert((*n).clone()))
             .cloned()
             .collect();
-        if new.is_empty() {
+        if new.is_empty() && !resolved {
             return out;
         }
         for name in new {
@@ -225,7 +259,7 @@ pub(crate) fn compile_ast(
     let res = rhue_compiler::resolve::resolve(chunk)
         .map_err(|d| Error::new(ErrorKind::Compile, d, file))?;
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
-    let checked = check(vm, chunk, &res, mode);
+    let checked = check(vm, &file.name, chunk, &res, mode);
     if !checked.errors.is_empty() {
         return Err(Error::new(ErrorKind::Type, checked.errors, file));
     }
@@ -306,7 +340,7 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
     };
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
     // learn the types of required modules first
-    check(vm, &chunk, &res, mode);
+    check(vm, "", &chunk, &res, mode);
     let (out, an) = rhue_types::analyze_chunk(&chunk, &res, mode, &host(vm).env, members_at);
     let mut globals = globals(vm);
     for (n, t) in &out.globals {

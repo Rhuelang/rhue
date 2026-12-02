@@ -75,6 +75,9 @@ pub(crate) struct Checker<'a> {
     pub chunk_globals: HashMap<Rc<str>, Type>,
     /// Modules `require`d by name whose types the environment doesn't have yet.
     pub requires: Vec<Rc<str>>,
+    /// Paths of names `require`d (`require(script.Parent.Foo)`) the
+    /// environment doesn't know the module of.
+    pub require_paths: Vec<Vec<Rc<str>>>,
     /// Globals assigned anywhere in the chunk (they exist even if the
     /// assignment comes later in the source).
     pub assigned_globals: HashSet<Rc<str>>,
@@ -154,6 +157,10 @@ pub struct CheckOutput {
     pub returns: Type,
     /// Modules it `require`s whose types aren't known yet.
     pub requires: Vec<Rc<str>>,
+    /// Paths of names it `require`s (`require(script.Parent.Foo)` is
+    /// `["script", "Parent", "Foo"]`) that no module was set for, see
+    /// [`Env::set_module_path`].
+    pub require_paths: Vec<Vec<Rc<str>>>,
     /// `globals` and `returns` as type syntax with the aliases they need,
     /// nothing unrolled (what a module exports, see [`Env::import`]).
     pub export: crate::Exported,
@@ -242,6 +249,7 @@ fn check_inner(
                 .collect(),
             returns: Type::Any,
             requires: Vec::new(),
+            require_paths: Vec::new(),
             export: Default::default(),
         };
     }
@@ -330,6 +338,7 @@ fn check_inner(
         globals,
         returns,
         requires: std::mem::take(&mut c.requires),
+        require_paths: std::mem::take(&mut c.require_paths),
         export,
     }
 }
@@ -365,6 +374,7 @@ impl<'a> Checker<'a> {
             funcs: Vec::new(),
             chunk_globals: HashMap::default(),
             requires: Vec::new(),
+            require_paths: Vec::new(),
             assigned_globals: HashSet::default(),
             provisional: HashSet::default(),
             expanding: Vec::new(),

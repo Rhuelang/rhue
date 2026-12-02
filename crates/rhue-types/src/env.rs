@@ -95,6 +95,9 @@ pub struct Env {
     pub(crate) host: HashSet<Rc<str>>,
     /// The types of modules that already got checked, for `require("name")`.
     pub(crate) modules: HashMap<Rc<str>, Type>,
+    /// Which module `require(a.b.c)` loads, by the path of names, for the
+    /// chunk being checked (see [`Env::set_module_path`]).
+    pub(crate) module_paths: HashMap<Vec<Rc<str>>, Rc<str>>,
     /// The aliases of imported types (see [`Env::import`]), kept alive here
     /// since the aliases only point at their scope weakly.
     pub(crate) imported: Vec<Rc<ClosedScope>>,
@@ -443,6 +446,25 @@ impl Env {
     /// Records a module's type (what its chunk returns).
     pub fn define_module(&mut self, name: &str, ty: Type) {
         self.modules.insert(Rc::from(name), ty);
+    }
+
+    /// Says `require` with this path of names (`script.Parent.Foo` is
+    /// `["script", "Parent", "Foo"]`) loads module `name`, so it gets that
+    /// module's type. Paths depend on which chunk does the requiring, so these
+    /// are for one chunk at a time, see [`Env::clear_module_paths`].
+    pub fn set_module_path(&mut self, path: Vec<Rc<str>>, name: Rc<str>) {
+        self.module_paths.insert(path, name);
+    }
+
+    /// Forgets every path [`Env::set_module_path`] set, before checking
+    /// another chunk.
+    pub fn clear_module_paths(&mut self) {
+        self.module_paths.clear();
+    }
+
+    /// The module a path of names loads, if one was set.
+    pub fn module_path(&self, path: &[Rc<str>]) -> Option<&Rc<str>> {
+        self.module_paths.get(path)
     }
 
     /// Declares (or redeclares) a global with a type in Luau syntax:
