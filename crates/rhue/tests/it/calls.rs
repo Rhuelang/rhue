@@ -35,6 +35,8 @@ fn fast_paths_match_the_full_natives() {
         "math.min",
         "math.max",
         "math.clamp",
+        "math.lerp",
+        "math.noise",
         "type",
         "rawequal",
         "rawget",

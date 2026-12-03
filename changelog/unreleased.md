@@ -8,3 +8,4 @@
 - Feat: `Engine::set_module_value_resolver` lets the built-in `require` take a host value, like `require(script.Parent.Gun)`. The host says which module name it is, and it shares the cache with `require("Gun")`, so it still runs once.
 - Feat: `docs/reflection-hosts.md` goes through putting a host with its own reflection on Rhue (one handle type, classes from data, a script per environment, events, stopping scripts), with a table for moving over from Rhai. `cargo run -p rhue --example reflection` is the same thing in one file.
 - Feat: `docs/embedding.md` says to take `Rc<str>` instead of `String` in natives that get called a lot. It's the script's own string, so there's no copy, about 20ns a call against 100ns or more for `String`.
+- Feat: Added `math.lerp` and `math.noise`, the same as Luau's. Noise uses Luau's permutation table and f32 maths, so a script gets the same values it would in Luau.

@@ -192,6 +192,7 @@ const BUILTINS: &[(&str, &str)] = &[
             sign: (number) -> number, log: (number, number?) -> number,
             fmod: (number, number) -> number, min: (number, ...number) -> number,
             max: (number, ...number) -> number, clamp: (number, number, number) -> number,
+            lerp: (number, number, number) -> number, noise: (number, number?, number?) -> number,
             random: (number?, number?) -> number, randomseed: (number) -> (),
             pi: number, huge: number,
         }",

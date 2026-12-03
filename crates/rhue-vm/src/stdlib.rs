@@ -162,6 +162,8 @@ pub(crate) fn install(vm: &mut Vm) {
             ("min", Rc::new(|_, a| math_fold(a, "min", f64::min))),
             ("max", Rc::new(|_, a| math_fold(a, "max", f64::max))),
             ("clamp", Rc::new(math_clamp)),
+            ("lerp", Rc::new(math_lerp)),
+            ("noise", Rc::new(math_noise)),
             ("random", Rc::new(move |_, a| math_random(&s1, a))),
             (
                 "randomseed",
@@ -1268,6 +1270,115 @@ fn math_clamp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
         );
     }
     Ok(smallvec![Value::Number(x.max(lo).min(hi))])
+}
+
+fn math_lerp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let (a, b, t) = (
+        num(args, 0, "lerp")?,
+        num(args, 1, "lerp")?,
+        num(args, 2, "lerp")?,
+    );
+    Ok(smallvec![Value::Number(lerp(a, b, t))])
+}
+
+/// Luau's `math.lerp`, exact at both ends (`t == 1` gives `b`, not `a + (b - a)`).
+pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    if t == 1.0 { b } else { a + (b - a) * t }
+}
+
+fn math_noise(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(args, 0, "noise")?;
+    let mut yz = [0.0; 2];
+    for (i, slot) in yz.iter_mut().enumerate() {
+        match args.get(i + 1).copied().unwrap_or(Value::Nil) {
+            Value::Nil => {}
+            _ => *slot = num(args, i + 1, "noise")?,
+        }
+    }
+    Ok(smallvec![Value::Number(noise(x, yz[0], yz[1]))])
+}
+
+// ─ Perlin Noise ──────────────────────────────────────────────────────────────
+
+/// Ken Perlin's permutation, the one Luau uses, so scripts get the same values.
+const PERM: [u8; 256] = [
+    151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69,
+    142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148, 247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219,
+    203, 117, 35, 11, 32, 57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175,
+    74, 165, 71, 134, 139, 48, 27, 166, 77, 146, 158, 231, 83, 111, 229, 122, 60, 211, 133, 230,
+    220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54, 65, 25, 63, 161, 1, 216, 80, 73, 209, 76,
+    132, 187, 208, 89, 18, 169, 200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173,
+    186, 3, 64, 52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126, 255, 82, 85, 212, 207, 206,
+    59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213, 119, 248, 152, 2, 44, 154, 163,
+    70, 221, 153, 101, 155, 167, 43, 172, 9, 129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232,
+    178, 185, 112, 104, 218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162,
+    241, 81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157, 184, 84, 204,
+    176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93, 222, 114, 67, 29, 24, 72, 243, 141,
+    128, 195, 78, 66, 215, 61, 156, 180,
+];
+
+/// 3D Perlin noise, done in f32 like Luau so the results match bit for bit.
+pub(crate) fn noise(x: f64, y: f64, z: f64) -> f64 {
+    let (x, y, z) = (x as f32, y as f32, z as f32);
+    let (xf, yf, zf) = (x.floor(), y.floor(), z.floor());
+    // Luau's table is 512 long, the second half a copy, so wrapping is the same thing
+    let p = |i: i32| PERM[(i & 255) as usize] as i32;
+    let (xi, yi, zi) = (xf as i32 & 255, yf as i32 & 255, zf as i32 & 255);
+    let (x, y, z) = (x - xf, y - yf, z - zf);
+    let (u, v, w) = (fade(x), fade(y), fade(z));
+
+    let a = p(xi) + yi;
+    let (aa, ab) = (p(a) + zi, p(a + 1) + zi);
+    let b = p(xi + 1) + yi;
+    let (ba, bb) = (p(b) + zi, p(b + 1) + zi);
+
+    let r = lerp32(
+        w,
+        lerp32(
+            v,
+            lerp32(u, grad(p(aa), x, y, z), grad(p(ba), x - 1.0, y, z)),
+            lerp32(
+                u,
+                grad(p(ab), x, y - 1.0, z),
+                grad(p(bb), x - 1.0, y - 1.0, z),
+            ),
+        ),
+        lerp32(
+            v,
+            lerp32(
+                u,
+                grad(p(aa + 1), x, y, z - 1.0),
+                grad(p(ba + 1), x - 1.0, y, z - 1.0),
+            ),
+            lerp32(
+                u,
+                grad(p(ab + 1), x, y - 1.0, z - 1.0),
+                grad(p(bb + 1), x - 1.0, y - 1.0, z - 1.0),
+            ),
+        ),
+    );
+    r as f64
+}
+
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn lerp32(t: f32, a: f32, b: f32) -> f32 {
+    a + t * (b - a)
+}
+
+fn grad(hash: i32, x: f32, y: f32, z: f32) -> f32 {
+    let h = hash & 15;
+    let u = if h < 8 { x } else { y };
+    let v = if h < 4 {
+        y
+    } else if h == 12 || h == 14 {
+        x
+    } else {
+        z
+    };
+    (if h & 1 != 0 { -u } else { u }) + (if h & 2 != 0 { -v } else { v })
 }
 
 /// xorshift64*. Small, fast, deterministic per seed. Not cryptographic.
