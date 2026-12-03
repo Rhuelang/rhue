@@ -225,10 +225,15 @@ impl Vm {
         let mut top = 0;
         self.call(f, pc, slot, n, Some(want), &mut top, false)?;
         if self.frames.len() > frames {
+            // a native's `call_then` frame, the continuation delivers
+            if f.after == crate::After::Then {
+                self.then_for_meta(dest);
+                return Ok(());
+            }
             // `f` is the metamethod's frame now
             match dest {
                 MetaDest::Reg(r) => f.ret_to = r as u32,
-                MetaDest::Cond(expect) => f.cond = Some(expect),
+                MetaDest::Cond(expect) => f.after = crate::After::Cond(expect),
                 MetaDest::Discard => {}
             }
             return Ok(());

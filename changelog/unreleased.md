@@ -9,3 +9,4 @@
 - Feat: `docs/reflection-hosts.md` goes through putting a host with its own reflection on Rhue (one handle type, classes from data, a script per environment, events, stopping scripts), with a table for moving over from Rhai. `cargo run -p rhue --example reflection` is the same thing in one file.
 - Feat: `docs/embedding.md` says to take `Rc<str>` instead of `String` in natives that get called a lot. It's the script's own string, so there's no copy, about 20ns a call against 100ns or more for `String`.
 - Feat: Added `math.lerp` and `math.noise`, the same as Luau's. Noise uses Luau's permutation table and f32 maths, so a script gets the same values it would in Luau.
+- Feat: `ScriptError::call_then` lets a native call a script function that can yield. Rhue makes the call as if the script had, so the callback can `task.wait` or yield, and a closure gets its results after. `NativeError::call_then` is the same thing in `rhue-vm`.

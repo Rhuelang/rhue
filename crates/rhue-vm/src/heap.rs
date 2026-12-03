@@ -134,6 +134,10 @@ pub(crate) struct ThreadState {
     pub(crate) stack: Vec<Value>,
     pub(crate) stack_top: usize,
     pub(crate) frames: Vec<crate::Frame>,
+    /// Continuations waiting on `call_then` frames, innermost last. Unlike
+    /// the rest these stay here while the thread runs, so resuming doesn't
+    /// move them (almost every thread has none).
+    pub(crate) thens: Vec<crate::ThenWait>,
     pub(crate) open_upvalues: Vec<(usize, UpvalRef)>,
     pub(crate) boundary: usize,
     /// For a coroutine stopped in `yield`: where that call's results go. For
