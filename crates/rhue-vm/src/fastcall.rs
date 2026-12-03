@@ -60,6 +60,8 @@ pub(crate) fn install(vm: &mut Vm) {
         ("math", "min", |_, a| fold(a, f64::min)),
         ("math", "max", |_, a| fold(a, f64::max)),
         ("math", "clamp", clamp),
+        ("math", "lerp", lerp),
+        ("math", "noise", noise),
         ("string", "len", string_len),
         ("string", "byte", string_byte),
         ("string", "sub", string_sub),
@@ -244,4 +246,23 @@ pub(crate) fn ipairs_iter(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 #[cfg(test)]
 pub(crate) fn has_fast_path(vm: &Vm, f: Value) -> bool {
     matches!(f, Value::Function(r) if matches!(vm.heap.function(r), crate::heap::Function::Native(n) if n.fast.is_some()))
+}
+
+fn lerp(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+    match *args {
+        [Value::Number(a), Value::Number(b), Value::Number(t)] => {
+            Some(Fast::One(Value::Number(crate::stdlib::lerp(a, b, t))))
+        }
+        _ => None,
+    }
+}
+
+fn noise(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+    let r = match *args {
+        [Value::Number(x)] => crate::stdlib::noise(x, 0.0, 0.0),
+        [Value::Number(x), Value::Number(y)] => crate::stdlib::noise(x, y, 0.0),
+        [Value::Number(x), Value::Number(y), Value::Number(z)] => crate::stdlib::noise(x, y, z),
+        _ => return None,
+    };
+    Some(Fast::One(Value::Number(r)))
 }

@@ -367,6 +367,26 @@ fn table_library() {
     );
 }
 
+/// Values from Luau itself (mlua's vendored build), as %.17g so they're exact.
+#[test]
+fn math_noise_and_lerp_match_luau() {
+    let f = |src: &str| {
+        let s = one(&format!("return string.format('%.17g', {src})"));
+        s.trim_matches('"').to_string()
+    };
+    assert_eq!(f("math.noise(1.158, 6.4)"), "0.018487945199012756");
+    assert_eq!(f("math.noise(-0.25, 7.75, -3.5)"), "0.1861872673034668");
+    assert_eq!(f("math.noise(255.5, 256.5, -256.5)"), "-0.125");
+    assert_eq!(f("math.noise(1e9, -1e9, 3.3)"), "0.25107598304748535");
+    assert_eq!(f("math.noise(1, nil, 0.5)"), "-0.5");
+    // whole numbers always land on 0
+    assert_eq!(f("math.noise(3)"), "0");
+    assert_eq!(f("math.lerp(1, 5, 0.25)"), "2");
+    // t == 1 gives b exactly, a + (b - a) * 1 would be 0.70000000000000007
+    assert_eq!(f("math.lerp(0.1, 0.7, 1)"), "0.69999999999999996");
+    assert_eq!(f("math.lerp(1, 5, -1)"), "-3");
+}
+
 #[test]
 fn math_library() {
     assert_eq!(
