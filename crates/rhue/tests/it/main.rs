@@ -22,6 +22,7 @@ mod half_typed;
 mod hot_reload;
 mod metatables;
 mod native_budget;
+mod old_chunks;
 mod operators;
 // the editor API is behind the `tooling` feature
 #[cfg(feature = "tooling")]

@@ -44,6 +44,7 @@ pub const FORMAT_VERSION: u8 = 6;
 
 /// The oldest format this still reads. 5 only added an upvalue kind (captured
 /// by value) and 6 an opcode (`GETIMPORT`), so a format 4 chunk loads as it is.
+/// This only goes up in a major release.
 pub const OLDEST_FORMAT: u8 = 4;
 
 /// The types saved with a chunk, as Luau type syntax.
