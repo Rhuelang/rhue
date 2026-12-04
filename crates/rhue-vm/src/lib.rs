@@ -3413,7 +3413,7 @@ impl Vm {
                     want,
                     catch: coroutine::Catch::None,
                 };
-                self.call_then(f, pc, ct, dest, top)
+                self.call_then(f, pc, *ct, dest, top)
             }
             e => Err(self.native_throw(f, pc, e)),
         }
@@ -3622,7 +3622,7 @@ impl Vm {
                                 want,
                                 catch,
                             };
-                            return self.call_then(f, pc, ct, dest, top);
+                            return self.call_then(f, pc, *ct, dest, top);
                         }
                         // like a native that called it, so `pcall(error, "x")`
                         // gets no position

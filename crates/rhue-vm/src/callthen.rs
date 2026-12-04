@@ -27,7 +27,7 @@ impl Vm {
         &mut self,
         f: &mut Frame,
         pc: usize,
-        ct: Box<CallThen>,
+        ct: CallThen,
         dest: Parked,
         top: &mut usize,
     ) -> Result<(), Thrown> {
@@ -38,7 +38,7 @@ impl Vm {
         &mut self,
         f: &mut Frame,
         pc: usize,
-        ct: Box<CallThen>,
+        ct: CallThen,
         dest: Parked,
         meta: Option<MetaDest>,
         top: &mut usize,
@@ -142,7 +142,7 @@ impl Vm {
                 return Ok(());
             }
             Err(NativeError::CallThen(ct)) => {
-                return self.call_then_to(f, pc, ct, dest, meta, top);
+                return self.call_then_to(f, pc, *ct, dest, meta, top);
             }
             Err(NativeError::Yield(values)) if meta.is_none() => match self.check_yield() {
                 Ok(()) => {
