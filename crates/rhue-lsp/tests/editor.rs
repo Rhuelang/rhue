@@ -428,10 +428,11 @@ lines]]
     assert_eq!(find("[[two"), ["string"]);
     assert_eq!(find("lines]]"), ["string"]);
     assert!(find("comment ]]").is_empty());
-    // a file that doesn't parse still gets keywords and literals
+    // a file that doesn't parse still gets tokens for what did
     let t = tokens("local x = (1 +\nprint('a')");
     assert!(t.iter().any(|(w, ty, _)| w == "local" && ty == "keyword"));
     assert!(t.iter().any(|(w, ty, _)| w == "'a'" && ty == "string"));
+    assert!(t.iter().any(|(w, ty, _)| w == "x" && ty == "variable"));
 }
 
 // ─ Across Modules ────────────────────────────────────────────────────────────

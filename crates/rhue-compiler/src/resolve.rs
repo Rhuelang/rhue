@@ -101,6 +101,18 @@ impl Resolution {
 }
 
 pub fn resolve(chunk: &Chunk) -> Result<Resolution, Vec<Diagnostic>> {
+    let (out, errors) = resolve_partial(chunk);
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+/// [`resolve`], handing back the resolution even with errors (a `break`
+/// outside a loop doesn't stop the rest resolving), for tooling. Works on trees
+/// from `parse_chunk_partial` too.
+pub fn resolve_partial(chunk: &Chunk) -> (Resolution, Vec<Diagnostic>) {
     let mut r = Resolver {
         out: Resolution {
             names: vec![Binding::Global; chunk.name_count as usize],
@@ -122,11 +134,7 @@ pub fn resolve(chunk: &Chunk) -> Result<Resolution, Vec<Diagnostic>> {
     };
     r.block_body(&chunk.body);
     r.find_shared();
-    if r.errors.is_empty() {
-        Ok(r.out)
-    } else {
-        Err(r.errors)
-    }
+    (r.out, r.errors)
 }
 
 struct LoopCtx {
@@ -567,6 +575,11 @@ impl Resolver {
                 }
             }
             ExprKind::Group(e) => self.expr(e),
+            ExprKind::Error(parts) => {
+                for e in parts {
+                    self.expr(e);
+                }
+            }
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
@@ -642,6 +655,11 @@ fn visit_names(expr: &Expr, f: &mut impl FnMut(&Name)) {
         ExprKind::Group(e)
         | ExprKind::Unary { operand: e, .. }
         | ExprKind::Cast { expr: e, .. } => visit_names(e, f),
+        ExprKind::Error(parts) => {
+            for e in parts {
+                visit_names(e, f);
+            }
+        }
         ExprKind::Binary { lhs, rhs, .. } => {
             visit_names(lhs, f);
             visit_names(rhs, f);

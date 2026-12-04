@@ -222,6 +222,10 @@ pub enum ExprKind {
         expr: Box<Expr>,
         ty: Box<TypeExpr>,
     },
+    /// Where a syntax error was, holding whatever parsed before it (`f.` holds
+    /// `f`). Only in trees from [`parse_chunk_partial`](crate::parse_chunk_partial),
+    /// which tooling reads. Nothing compiles them.
+    Error(Vec<Expr>),
 }
 
 // ─ Types ─────────────────────────────────────────────────────────────────────
@@ -559,6 +563,13 @@ impl fmt::Display for Expr {
                 f.write_str(")")
             }
             ExprKind::Vararg => f.write_str("..."),
+            ExprKind::Error(parts) => {
+                f.write_str("(error")?;
+                for p in parts {
+                    write!(f, " {p}")?;
+                }
+                f.write_str(")")
+            }
             ExprKind::Interp(parts) => {
                 f.write_str("(interp")?;
                 for part in parts {

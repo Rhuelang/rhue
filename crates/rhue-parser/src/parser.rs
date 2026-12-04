@@ -37,6 +37,25 @@ pub fn parse_chunk(source: &str) -> Result<Chunk, Vec<Diagnostic>> {
     }
 }
 
+/// Parses a chunk like [`parse_chunk`] but always hands back a tree, with
+/// every error it found (empty if it parsed). Statements that didn't parse are
+/// left out, and expressions cut short (`local x =` at the end, `f.` on its own
+/// line) are [`ExprKind::Error`]. It's for editor tooling, only compile the
+/// tree when there are no errors.
+pub fn parse_chunk_partial(source: &str) -> (Chunk, Vec<Diagnostic>) {
+    let mut p = Parser::lexed(source);
+    let body = p.block_until_eof();
+    let chunk = Chunk {
+        span: body.span,
+        body,
+        name_count: p.next_name,
+        mode: directive(source),
+    };
+    // lexer errors went in first
+    p.errors.sort_by_key(|d| d.span().start);
+    (chunk, p.errors)
+}
+
 /// Parses one expression and wraps it as `return <expr>` so it goes through the
 /// same pipeline as a chunk (REPL / `eval_expr`).
 pub fn parse_expr(source: &str) -> Result<Chunk, Vec<Diagnostic>> {
@@ -46,6 +65,8 @@ pub fn parse_expr(source: &str) -> Result<Chunk, Vec<Diagnostic>> {
         Ok(e)
     });
     match result {
+        // errors it got past still count
+        Ok(_) if !p.errors.is_empty() => Err(p.errors),
         Ok(e) => {
             let span = e.span;
             let body = Block {
@@ -75,7 +96,10 @@ pub fn parse_type(source: &str) -> Result<TypeExpr, Vec<Diagnostic>> {
         p.expect(Token::Eof, "after the type")?;
         Ok(t)
     });
-    t.map_err(|d| vec![*d])
+    match t {
+        Ok(_) if !p.errors.is_empty() => Err(p.errors),
+        t => t.map_err(|d| vec![*d]),
+    }
 }
 
 struct Parser<'s> {
@@ -133,18 +157,26 @@ fn error(message: impl Into<String>, span: Span) -> Box<Diagnostic> {
 
 impl<'s> Parser<'s> {
     fn new(source: &'s str) -> Result<Self, Vec<Diagnostic>> {
-        let lexed = lex(source);
-        if !lexed.errors.is_empty() {
-            return Err(lexed.errors);
+        let p = Self::lexed(source);
+        if p.errors.is_empty() {
+            Ok(p)
+        } else {
+            Err(p.errors)
         }
-        Ok(Parser {
+    }
+
+    /// A parser with the lexer's errors already in, the lexer skips what it
+    /// can't read so there are tokens either way.
+    fn lexed(source: &'s str) -> Self {
+        let lexed = lex(source);
+        Parser {
             source,
             tokens: lexed.tokens,
             pos: 0,
             depth: 0,
             next_name: 0,
-            errors: Vec::new(),
-        })
+            errors: lexed.errors,
+        }
     }
 
     // ─ Token Helpers ─────────────────────────────────────────────────────────
@@ -219,6 +251,76 @@ impl<'s> Parser<'s> {
             })
     }
 
+    /// [`expect_closer`](Self::expect_closer) for chunks, which takes a
+    /// missing closer as there (see [`lenient`](Self::lenient)).
+    fn close(&mut self, closer: Token, opener: Spanned, what: &str) -> PResult<Spanned> {
+        match self.expect_closer(closer, opener, what) {
+            Ok(t) => Ok(t),
+            Err(d) => {
+                let prev = self.prev();
+                self.lenient(d, prev)
+            }
+        }
+    }
+
+    /// [`expect`](Self::expect), taking a missing token as there when it looks
+    /// left out.
+    fn expect_or_missing(&mut self, token: Token, context: &str) -> PResult<Spanned> {
+        match self.expect(token, context) {
+            Ok(t) => Ok(t),
+            Err(d) => {
+                let prev = self.prev();
+                self.lenient(d, prev)
+            }
+        }
+    }
+
+    /// The last token eaten.
+    fn prev(&self) -> Spanned {
+        self.tokens[self.pos.saturating_sub(1)]
+    }
+
+    /// Whether the current token looks like what comes after something that
+    /// got left out (half-typed code), not like junk. The end, a new line, a
+    /// keyword that starts a statement, a closer or a separator.
+    fn missing_here(&self) -> bool {
+        matches!(
+            self.peek().token,
+            Token::Eof
+                | Token::End
+                | Token::Else
+                | Token::Elseif
+                | Token::Until
+                | Token::Local
+                | Token::Function
+                | Token::If
+                | Token::While
+                | Token::For
+                | Token::Repeat
+                | Token::Return
+                | Token::Break
+                | Token::Do
+                | Token::Then
+                | Token::RParen
+                | Token::RBracket
+                | Token::RBrace
+                | Token::Comma
+                | Token::Semi
+        ) || self.newline_before()
+    }
+
+    /// When something looks left out, reports `d` and carries on with
+    /// `instead`, so the rest of the statement stays in the tree. Otherwise
+    /// it's a normal error and the statement gets skipped.
+    fn lenient<T>(&mut self, d: Box<Diagnostic>, instead: T) -> PResult<T> {
+        if self.missing_here() {
+            self.report(d);
+            Ok(instead)
+        } else {
+            Err(d)
+        }
+    }
+
     fn text(&self, span: Span) -> &'s str {
         span.text(self.source)
     }
@@ -269,7 +371,12 @@ impl<'s> Parser<'s> {
 
     #[allow(clippy::boxed_local)] // errors arrive boxed from `PResult`
     fn report(&mut self, d: Box<Diagnostic>) {
-        if self.errors.len() < MAX_ERRORS {
+        // a second error at the same spot is a knock-on from the first
+        let again = self
+            .errors
+            .last()
+            .is_some_and(|e| e.span().start == d.span().start);
+        if self.errors.len() < MAX_ERRORS && !again {
             self.errors.push(*d);
         }
     }
@@ -458,7 +565,7 @@ impl<'s> Parser<'s> {
             Token::Do => {
                 self.bump();
                 let body = self.block();
-                let end = self.expect_closer(Token::End, t, "do")?;
+                let end = self.close(Token::End, t, "do")?;
                 Ok(stmt(StmtKind::Do(body), end.span))
             }
             Token::While => {
@@ -466,13 +573,13 @@ impl<'s> Parser<'s> {
                 let cond = self.expr()?;
                 self.expect(Token::Do, "after `while` condition")?;
                 let body = self.block();
-                let end = self.expect_closer(Token::End, t, "while")?;
+                let end = self.close(Token::End, t, "while")?;
                 Ok(stmt(StmtKind::While { cond, body }, end.span))
             }
             Token::Repeat => {
                 self.bump();
                 let body = self.block();
-                self.expect_closer(Token::Until, t, "repeat")?;
+                self.close(Token::Until, t, "repeat")?;
                 let cond = self.expr()?;
                 let end = cond.span;
                 Ok(stmt(StmtKind::Repeat { body, cond }, end))
@@ -593,7 +700,7 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        let end = self.expect_closer(Token::End, kw, "if")?;
+        let end = self.close(Token::End, kw, "if")?;
         Ok(Stmt {
             kind: StmtKind::If {
                 branches,
@@ -611,7 +718,7 @@ impl<'s> Parser<'s> {
             let exprs = self.expr_list()?;
             self.expect(Token::Do, "after the `for ... in` list")?;
             let body = self.block();
-            let end = self.expect_closer(Token::End, kw, "for")?;
+            let end = self.close(Token::End, kw, "for")?;
             return Ok(Stmt {
                 kind: StmtKind::GenericFor {
                     names,
@@ -635,7 +742,7 @@ impl<'s> Parser<'s> {
         };
         self.expect(Token::Do, "after the `for` range")?;
         let body = self.block();
-        let end = self.expect_closer(Token::End, kw, "for")?;
+        let end = self.close(Token::End, kw, "for")?;
         Ok(Stmt {
             kind: StmtKind::NumericFor {
                 var,
@@ -706,11 +813,23 @@ impl<'s> Parser<'s> {
             });
         }
 
-        Err(
-            error("incomplete statement: expected an assignment", target.span)
-                .with_label_boxed("this expression's value is never used")
-                .with_help_boxed("only assignments and function calls can be statements"),
-        )
+        let span = target.span;
+        // `f.` already got reported where it went wrong
+        let reported = matches!(target.kind, ExprKind::Error(_));
+        let kept = Stmt {
+            kind: StmtKind::Call(Expr {
+                kind: ExprKind::Error(vec![target]),
+                span,
+            }),
+            span,
+        };
+        if reported {
+            return Ok(kept);
+        }
+        let d = error("incomplete statement: expected an assignment", span)
+            .with_label_boxed("this expression's value is never used")
+            .with_help_boxed("only assignments and function calls can be statements");
+        self.lenient(d, kept)
     }
 
     /// `name[: T], name[: T], ...` (locals and `for` variables).
@@ -750,7 +869,7 @@ impl<'s> Parser<'s> {
             }
         };
         let body = self.block();
-        let end = self.expect_closer(Token::End, kw, "function")?;
+        let end = self.close(Token::End, kw, "function")?;
         Ok(FunctionBody {
             generics,
             params,
@@ -1581,7 +1700,7 @@ impl<'s> Parser<'s> {
             Token::LParen => {
                 let open = self.bump();
                 let inner = self.expr()?;
-                let close = self.eat(Token::RParen).ok_or_else(|| {
+                let close = match self.eat(Token::RParen).ok_or_else(|| {
                     let found = self.peek();
                     Box::new(
                         Diagnostic::error(
@@ -1594,7 +1713,13 @@ impl<'s> Parser<'s> {
                         .with_label("expected `)`")
                         .with_secondary(open.span, "unclosed `(` opened here"),
                     )
-                })?;
+                }) {
+                    Ok(t) => t,
+                    Err(d) => {
+                        let prev = self.prev();
+                        self.lenient(d, prev)?
+                    }
+                };
                 return self.suffixes(Expr {
                     span: open.span.to(close.span),
                     kind: ExprKind::Group(Box::new(inner)),
@@ -1611,11 +1736,19 @@ impl<'s> Parser<'s> {
             }
             Token::Ellipsis => ExprKind::Vararg,
             other => {
-                return Err(error(
+                let d = error(
                     format!("expected an expression, found {}", other.describe()),
                     tok.span,
                 )
-                .with_label_boxed("expected an expression"));
+                .with_label_boxed("expected an expression");
+                let at = tok.span.start;
+                return self.lenient(
+                    d,
+                    Expr {
+                        kind: ExprKind::Error(Vec::new()),
+                        span: Span::new(at, at),
+                    },
+                );
             }
         };
         self.bump();
@@ -1641,7 +1774,8 @@ impl<'s> Parser<'s> {
                     } else {
                         self.expr_list()?
                     };
-                    let close = self.expect(Token::RParen, "to close the argument list")?;
+                    let close =
+                        self.expect_or_missing(Token::RParen, "to close the argument list")?;
                     let span = expr.span.to(close.span);
                     expr = Expr {
                         kind: ExprKind::Call {
@@ -1679,8 +1813,11 @@ impl<'s> Parser<'s> {
                     };
                 }
                 Token::Dot => {
-                    self.bump();
-                    let field = self.expect(Token::Ident, "after `.`")?;
+                    let dot = self.bump();
+                    let field = match self.expect(Token::Ident, "after `.`") {
+                        Ok(f) => f,
+                        Err(d) => return self.cut_short(d, expr, dot.span),
+                    };
                     let key = Expr {
                         kind: ExprKind::String(Rc::from(self.text(field.span))),
                         span: field.span,
@@ -1697,7 +1834,7 @@ impl<'s> Parser<'s> {
                 Token::LBracket => {
                     self.bump();
                     let key = self.expr()?;
-                    let close = self.expect(Token::RBracket, "to close `[`")?;
+                    let close = self.expect_or_missing(Token::RBracket, "to close `[`")?;
                     let span = expr.span.to(close.span);
                     expr = Expr {
                         kind: ExprKind::Index {
@@ -1708,8 +1845,11 @@ impl<'s> Parser<'s> {
                     };
                 }
                 Token::Colon => {
-                    self.bump();
-                    let name = self.expect(Token::Ident, "after `:` (a method name)")?;
+                    let colon = self.bump();
+                    let name = match self.expect(Token::Ident, "after `:` (a method name)") {
+                        Ok(n) => n,
+                        Err(d) => return self.cut_short(d, expr, colon.span),
+                    };
                     let method: Rc<str> = Rc::from(self.text(name.span));
                     let (args, end) = match self.peek().token {
                         Token::LParen => {
@@ -1721,8 +1861,11 @@ impl<'s> Parser<'s> {
                             };
                             (
                                 args,
-                                self.expect(Token::RParen, "to close the argument list")?
-                                    .span,
+                                self.expect_or_missing(
+                                    Token::RParen,
+                                    "to close the argument list",
+                                )?
+                                .span,
                             )
                         }
                         Token::String => {
@@ -1743,7 +1886,7 @@ impl<'s> Parser<'s> {
                             (vec![t], span)
                         }
                         other => {
-                            return Err(error(
+                            let d = error(
                                 format!(
                                     "expected arguments after method `{method}`, found {}",
                                     other.describe()
@@ -1751,7 +1894,8 @@ impl<'s> Parser<'s> {
                                 self.peek().span,
                             )
                             .with_label_boxed("expected `(`")
-                            .with_help_boxed("`a:b` is only valid as a call: `a:b(...)`"));
+                            .with_help_boxed("`a:b` is only valid as a call: `a:b(...)`");
+                            return self.cut_short(d, expr, name.span);
                         }
                     };
                     let span = expr.span.to(end);
@@ -1768,6 +1912,19 @@ impl<'s> Parser<'s> {
                 _ => return Ok(expr),
             }
         }
+    }
+
+    /// `obj.` or `obj:` with nothing usable after, as an error node holding
+    /// `obj` (see [`lenient`](Self::lenient)). `end` is the last token used.
+    fn cut_short(&mut self, d: Box<Diagnostic>, object: Expr, end: Span) -> PResult<Expr> {
+        let span = object.span.to(end);
+        self.lenient(
+            d,
+            Expr {
+                kind: ExprKind::Error(vec![object]),
+                span,
+            },
+        )
     }
 
     /// `{ a, b; name = c, [k] = d, }` (`,` or `;` between, trailing is fine).
@@ -1805,7 +1962,7 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        let close = self.eat(Token::RBrace).ok_or_else(|| {
+        let close = match self.eat(Token::RBrace).ok_or_else(|| {
             let found = self.peek();
             Box::new(
                 Diagnostic::error(
@@ -1818,7 +1975,13 @@ impl<'s> Parser<'s> {
                 .with_label("expected `}` or `,`")
                 .with_secondary(open.span, "table opened here"),
             )
-        })?;
+        }) {
+            Ok(t) => t,
+            Err(d) => {
+                let prev = self.prev();
+                self.lenient(d, prev)?
+            }
+        };
         Ok(Expr {
             kind: ExprKind::Table(items),
             span: open.span.to(close.span),

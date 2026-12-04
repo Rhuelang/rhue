@@ -1094,7 +1094,9 @@ impl Engine {
     /// used, and (with `members_at`, a byte offset) what can come after `expr.`
     /// for the expression ending there. Types are inferred like `--!strict`
     /// would whatever the chunk's mode, errors are whatever its mode reports.
-    /// Modules it `require`s get checked (not run) to learn their types.
+    /// Modules it `require`s get checked (not run) to learn their types. A
+    /// chunk with syntax errors gets analyzed as far as it parsed, and only
+    /// those errors come back.
     ///
     /// Needs the `tooling` feature, which isn't covered by semver.
     #[cfg(feature = "tooling")]

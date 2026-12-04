@@ -47,6 +47,13 @@ impl Checker<'_> {
                 None => self.global_type(n),
             },
             ExprKind::Group(inner) => self.expr_hinted(inner, hint),
+            // the parts still get types (hover works on them)
+            ExprKind::Error(parts) => {
+                for x in parts {
+                    self.expr(x);
+                }
+                Type::Error
+            }
             ExprKind::Unary {
                 op,
                 operand,

@@ -23,7 +23,7 @@ pub struct Outline {
     /// M.f()` sits under `local M`.
     pub symbols: Vec<Symbol>,
     /// Every keyword, literal and name, classified, in source order with no
-    /// overlaps. Only keywords and literals when the file doesn't parse.
+    /// overlaps. When the file doesn't parse, for the parts that did.
     pub tokens: Vec<SemanticToken>,
     /// Locals bound to a module. `local m = require("m")` gives the declaration
     /// of `m` and `"m"`.
@@ -150,19 +150,13 @@ pub struct Exports {
     pub fields: Vec<(String, Span)>,
 }
 
-/// The outline of `source` (see [`Outline`]). A file that doesn't parse or
-/// resolve only gets its lexical tokens.
+/// The outline of `source` (see [`Outline`]). A file that doesn't parse gets
+/// the outline of what did.
 pub fn outline(source: &str) -> Outline {
     let mut out = Outline::default();
     let lexed = rhue_lexer::lex(source);
-    let Ok(chunk) = rhue_parser::parse_chunk(source) else {
-        out.tokens = lexical(&lexed.tokens, &[]);
-        return out;
-    };
-    let Ok(res) = rhue_compiler::resolve::resolve(&chunk) else {
-        out.tokens = lexical(&lexed.tokens, &[]);
-        return out;
-    };
+    let (chunk, _) = rhue_parser::parse_chunk_partial(source);
+    let (res, _) = rhue_compiler::resolve::resolve_partial(&chunk);
     let mut w = Walker {
         source,
         res: &res,
@@ -572,6 +566,11 @@ impl Walker<'_, '_> {
             }
             ExprKind::Name(n) => self.name(n, called, false),
             ExprKind::Group(x) => self.expr(x, false),
+            ExprKind::Error(parts) => {
+                for x in parts {
+                    self.expr(x, false);
+                }
+            }
             ExprKind::Unary { operand, .. } => self.expr(operand, false),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs, false);

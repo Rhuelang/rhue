@@ -5,13 +5,17 @@
 //! Rhue, use the `rhue` crate, that's the API that stays stable.
 //!
 //! It recovers from errors at statement boundaries, so one run can report a
-//! bunch of separate mistakes.
+//! bunch of separate mistakes. [`parse_chunk_partial`] keeps the tree too, for
+//! editors working on half-typed code.
 
 pub mod ast;
 mod parser;
 mod strings;
 
-pub use parser::{MAX_DEPTH, MAX_ERRORS, parse_chunk, parse_definitions, parse_expr, parse_type};
+pub use parser::{
+    MAX_DEPTH, MAX_ERRORS, parse_chunk, parse_chunk_partial, parse_definitions, parse_expr,
+    parse_type,
+};
 
 #[cfg(test)]
 mod tests;

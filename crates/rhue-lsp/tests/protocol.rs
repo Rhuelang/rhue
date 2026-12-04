@@ -181,6 +181,13 @@ fn a_session() {
         labels.contains(&"upper") && labels.contains(&"format"),
         "{labels:?}"
     );
+    // so does hover on the rest of the file
+    let hover = c.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": { "line": 2, "character": 21 } }),
+    );
+    let shown = hover["result"]["contents"]["value"].as_str().unwrap_or("");
+    assert!(shown.contains("string"), "{hover}");
 
     c.notify(
         "textDocument/didChange",

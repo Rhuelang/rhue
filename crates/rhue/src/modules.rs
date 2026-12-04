@@ -300,7 +300,8 @@ pub(crate) fn compile_ast(
 #[non_exhaustive]
 pub struct Analysis {
     /// Syntax, name and type errors (types as the chunk's directive, or the
-    /// engine's default mode, says).
+    /// engine's default mode, says). Only the syntax errors while there are
+    /// any, the rest is still filled in from what parsed.
     pub diagnostics: Vec<rhue_common::Diagnostic>,
     /// The type of each expression and declared name, by span.
     pub types: Vec<(rhue_common::Span, String)>,
@@ -327,25 +328,16 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
         g.sort();
         g
     };
-    let chunk = match rhue_parser::parse_chunk(source) {
-        Ok(c) => c,
-        Err(d) => {
-            return Analysis {
-                diagnostics: d,
-                globals: globals(vm),
-                ..Analysis::default()
-            };
-        }
-    };
-    let res = match rhue_compiler::resolve::resolve(&chunk) {
-        Ok(r) => r,
-        Err(d) => {
-            return Analysis {
-                diagnostics: d,
-                globals: globals(vm),
-                ..Analysis::default()
-            };
-        }
+    // a file that doesn't parse still gets analyzed as far as it did, so
+    // hover and the rest keep working while it's half typed. Its errors are
+    // only the syntax ones then, type errors from a tree with holes in it
+    // would mostly be wrong
+    let (chunk, syntax) = rhue_parser::parse_chunk_partial(source);
+    let (res, unresolved) = rhue_compiler::resolve::resolve_partial(&chunk);
+    let broken = if syntax.is_empty() {
+        unresolved
+    } else {
+        syntax
     };
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
     // learn the types of required modules first
@@ -360,7 +352,11 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
     let hints = crate::hints::hints(&chunk.body, source, &an.types);
     Analysis {
         hints,
-        diagnostics: out.errors,
+        diagnostics: if broken.is_empty() {
+            out.errors
+        } else {
+            broken
+        },
         types: an.types.iter().map(|(s, t)| (*s, t.to_string())).collect(),
         members: an.members.map(|m| {
             m.iter()

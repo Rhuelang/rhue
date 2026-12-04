@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Feat: `docs/embedding.md` says to take `Rc<str>` instead of `String` in natives that get called a lot. It's the script's own string, so there's no copy, about 20ns a call against 100ns or more for `String`.
 - Feat: Added `math.lerp` and `math.noise`, the same as Luau's. Noise uses Luau's permutation table and f32 maths, so a script gets the same values it would in Luau.
 - Feat: `ScriptError::call_then` lets a native call a script function that can yield. Rhue makes the call as if the script had, so the callback can `task.wait` or yield, and a closure gets its results after. `NativeError::call_then` is the same thing in `rhue-vm`.
+- Feat: Hover, go to definition, inlay hints and the outline keep working while a file has syntax errors. They use whatever parsed, and a missing `end` or a half-typed `local x =` doesn't take the rest of the file with it. Only the syntax errors show until it parses again.
 
 ## [3.2.0] - 2026-11-29
 
