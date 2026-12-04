@@ -17,6 +17,8 @@ mod expression_type;
 mod expressions;
 mod fast_paths;
 mod functions;
+#[cfg(feature = "tooling")]
+mod half_typed;
 mod hot_reload;
 mod metatables;
 mod native_budget;

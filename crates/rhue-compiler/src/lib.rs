@@ -1306,7 +1306,9 @@ impl Compiler<'_> {
     fn expr_into_inner(&mut self, expr: &Expr, target: u8) -> CResult {
         let span = expr.span;
         match &expr.kind {
-            ExprKind::Nil => {
+            // error nodes only come from partial parses, which don't get
+            // compiled, nil is just something sane
+            ExprKind::Nil | ExprKind::Error(_) => {
                 self.emit(Instr::abc(Op::LoadNil, target, 0, 0), span);
             }
             ExprKind::Bool(b) => {

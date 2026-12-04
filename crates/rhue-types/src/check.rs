@@ -1580,6 +1580,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Stmt)) {
         ExprKind::Group(x)
         | ExprKind::Unary { operand: x, .. }
         | ExprKind::Cast { expr: x, .. } => walk_expr(x, f),
+        ExprKind::Error(parts) => parts.iter().for_each(|x| walk_expr(x, f)),
         ExprKind::Binary { lhs, rhs, .. } => {
             walk_expr(lhs, f);
             walk_expr(rhs, f);

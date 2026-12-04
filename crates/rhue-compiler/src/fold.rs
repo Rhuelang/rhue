@@ -28,6 +28,7 @@ fn fold_inner(expr: &Expr) -> Expr {
         | ExprKind::String(_)
         | ExprKind::Name(_)
         | ExprKind::Vararg
+        | ExprKind::Error(_)
         // function bodies get folded when they're compiled, statement by
         // statement
         | ExprKind::Function(_) => expr.clone(),

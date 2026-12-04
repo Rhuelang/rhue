@@ -613,3 +613,102 @@ fn mode_directives() {
     let c = parse_chunk("\n--!strict").unwrap();
     assert_eq!(c.mode.unwrap().1.text("\n--!strict"), "--!strict");
 }
+
+// ─ Partial Trees ─────────────────────────────────────────────────────────────
+
+fn partial(src: &str) -> (Chunk, Vec<String>) {
+    let (chunk, errors) = crate::parse_chunk_partial(src);
+    (chunk, errors.into_iter().map(|d| d.message).collect())
+}
+
+/// The value of the `i`th statement, a `local` or an assignment.
+fn value(chunk: &Chunk, i: usize) -> String {
+    match &chunk.body.stmts[i].kind {
+        StmtKind::Local { values, .. } | StmtKind::Assign { values, .. } => values[0].to_string(),
+        StmtKind::Call(e) => e.to_string(),
+        other => panic!("not a value: {other:?}"),
+    }
+}
+
+#[test]
+fn partial_keeps_cut_short_expressions() {
+    let (c, errs) = partial("local a = 1\nlocal x =\nlocal b = 2");
+    assert_eq!(errs, ["expected an expression, found `local`"]);
+    assert_eq!(c.body.stmts.len(), 3);
+    assert_eq!(value(&c, 1), "(error)");
+
+    let (c, errs) = partial("local y = t.\nlocal b = 2");
+    assert_eq!(errs.len(), 1);
+    assert_eq!(value(&c, 0), "(error t)");
+    assert_eq!(c.body.stmts.len(), 2);
+
+    let (c, errs) = partial("print(a, ");
+    assert_eq!(errs, ["expected an expression, found end of input"]);
+    assert_eq!(value(&c, 0), "(call print a (error))");
+
+    let (c, _) = partial("local t = { a = 1, b =\nlocal n = 1");
+    assert!(value(&c, 0).starts_with("(table"), "{}", value(&c, 0));
+    assert_eq!(c.body.stmts.len(), 2);
+
+    // a bare expression stays, wrapped
+    let (c, errs) = partial("obj.field\nlocal n = 1");
+    assert_eq!(errs, ["incomplete statement: expected an assignment"]);
+    assert_eq!(value(&c, 0), "(error (index obj \"field\"))");
+}
+
+#[test]
+fn partial_keeps_blocks_missing_their_end() {
+    let (c, errs) = partial("local function f(a)\n  local b = a\n\nlocal c = f(1)");
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].contains("to close `function`"), "{}", errs[0]);
+    let StmtKind::LocalFunction { func, .. } = &c.body.stmts[0].kind else {
+        panic!("{:?}", c.body.stmts[0]);
+    };
+    assert_eq!(func.body.stmts.len(), 2);
+
+    for src in [
+        "if x then\n  y = 1\n",
+        "while x do\n  y = 1\n",
+        "for i = 1, 2 do\n  y = 1\n",
+        "do\n  y = 1\n",
+        "repeat\n  y = 1\n",
+    ] {
+        let (c, errs) = partial(src);
+        assert_eq!(c.body.stmts.len(), 1, "{src:?}");
+        assert!(!errs.is_empty());
+    }
+}
+
+#[test]
+fn junk_still_skips_the_statement() {
+    // not something left out, so it's skipped like before
+    let (c, errs) = partial("x = 1 2\ny = 3");
+    assert_eq!(errs.len(), 1);
+    assert_eq!(c.body.stmts.len(), 2);
+    let (c, errs) = partial("f(a b)\ny = 3");
+    assert_eq!(
+        errs,
+        ["expected `)` to close the argument list, found identifier"]
+    );
+    assert_eq!(c.body.stmts.len(), 1);
+}
+
+#[test]
+fn partial_matches_the_full_parse() {
+    for src in [
+        "local x = 1",
+        "return f(a, b)",
+        "local x =",
+        "x = = 2\ny = 1",
+        "local s = 'unclosed",
+    ] {
+        let (tree, errors) = crate::parse_chunk_partial(src);
+        match parse_chunk(src) {
+            Ok(c) => {
+                assert!(errors.is_empty());
+                assert_eq!(c, tree);
+            }
+            Err(e) => assert_eq!(e[0], errors[0], "{src:?}"),
+        }
+    }
+}

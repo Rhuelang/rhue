@@ -244,6 +244,7 @@ impl Hints<'_> {
             ExprKind::Group(x)
             | ExprKind::Unary { operand: x, .. }
             | ExprKind::Cast { expr: x, .. } => self.expr(x),
+            ExprKind::Error(parts) => parts.iter().for_each(|x| self.expr(x)),
             ExprKind::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
