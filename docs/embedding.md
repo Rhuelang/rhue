@@ -264,6 +264,19 @@ let mut load = engine.spawn("load.rhue", r#"
 engine.resume_error(&mut load, "not found")?; // couldn't load: load.rhue:2: not found
 ```
 
+A native that calls a script function with `cx.call` can't let that function wait, the call runs nested inside the native and there's no pausing halfway through Rust. Return `ScriptError::call_then` instead and Rhue makes the call for you, as if the script had made it, then hands the results to your closure. Whatever that returns is what the native returns. The callback can `task.wait`, yield or hit an async native, and an error in it goes up through the native like any other, so `pcall` still catches it.
+
+```rust
+use rhue::{Function, ScriptError, Value, Variadic};
+
+// fires a handler and hands back what it returned, even if the handler waits first
+engine.register("invoke", |handler: Function, args: Variadic<Value>| -> Result<(), ScriptError> {
+    Err(ScriptError::call_then(&handler, args.0, |_cx, results| Variadic(results)))
+});
+```
+
+The closure can return another `call_then`, so firing a list of handlers one after another is a chain of them. Outside a coroutine, or when the native got called by another native, it still works, the callback just can't yield there.
+
 To stop a thread for good, `cx.kill_thread(&thread)` works on it in any state, and scripts can't `pcall` their way out of it. A waiting one dies on the spot. One that's waiting on a coroutine it resumed dies when that hands back, and a native killing its own thread should return `ScriptError::killed()` so nothing else runs. Whoever resumed it sees it as dead: `coroutine.resume` gives `false, "thread killed"`, and the host gets an error where `is_killed()` is `true`. `cx.cancel_thread` is the polite one, the thread keeps going and dies the next time it waits. `cx.thread_end(&thread)` says how a dead one went (finished, failed, killed or cancelled).
 
 ```rust

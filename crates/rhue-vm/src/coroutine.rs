@@ -193,6 +193,7 @@ impl Vm {
             open_upvalues: std::mem::take(&mut self.open_upvalues),
             boundary: std::mem::replace(&mut self.boundary, 0),
             pending: None,
+            thens: Vec::new(),
         }
     }
 
@@ -283,6 +284,7 @@ impl Vm {
             Some(end) => {
                 self.close_upvalues(0);
                 self.take_state();
+                self.heap.thread_state_mut(co).thens.clear();
                 self.heap.account_thread(co);
                 self.finish_thread(co, end);
             }

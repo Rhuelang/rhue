@@ -563,7 +563,12 @@ pub(crate) enum Repr {
     OutOfMemory,
     Uncatchable(String),
     Yield(Vec<Value>),
+    CallThen(Function, Vec<Value>, HostThen),
 }
+
+/// A [`ScriptError::call_then`] continuation, results already converted.
+pub(crate) type HostThen =
+    Box<dyn FnOnce(&mut Context<'_>, Vec<Value>) -> Result<Vec<Value>, ScriptError>>;
 
 impl ScriptError {
     /// An error with this message (a script's `pcall` sees it with the call's
@@ -587,6 +592,43 @@ impl ScriptError {
     /// the error yielding there would give.
     pub fn yield_with(values: Vec<Value>) -> Self {
         ScriptError(Repr::Yield(values))
+    }
+
+    /// Not an error. Calls `func` with `args`, then runs `then` with its
+    /// results, and what `then` returns is what the native returns. Unlike
+    /// [`Context::call`] the call isn't nested inside the native, so when a
+    /// script called the native, `func` runs as if the script had called it and
+    /// can yield or wait on the host (`task.wait`, an async native). `then` can
+    /// return another `call_then`, or [`yield_with`](Self::yield_with). An error
+    /// in `func` goes up as if the native raised it, so a `pcall` around the
+    /// native catches it.
+    ///
+    /// ```
+    /// # use rhue::{Context, Engine, Function, ScriptError, Value};
+    /// let mut engine = Engine::new();
+    /// // calls the handler, and doubles what it gives back
+    /// engine.register("invoke", |handler: Function, x: f64| -> Result<f64, ScriptError> {
+    ///     Err(ScriptError::call_then(&handler, vec![Value::Number(x)], |_cx, results| {
+    ///         let n = results.first().and_then(Value::as_number).unwrap_or(0.0);
+    ///         Ok::<_, ScriptError>(n * 2.0)
+    ///     }))
+    /// });
+    /// let n: f64 = engine.eval_as("return invoke(function(x) return x + 1 end, 4)").unwrap();
+    /// assert_eq!(n, 10.0);
+    /// ```
+    ///
+    /// Called some other way (by the host, or by another native through
+    /// [`Context::call`]) it still works, `func` just can't yield there.
+    pub fn call_then<R: crate::IntoNativeResult>(
+        func: &Function,
+        args: Vec<Value>,
+        then: impl FnOnce(&mut Context<'_>, Vec<Value>) -> R + 'static,
+    ) -> Self {
+        ScriptError(Repr::CallThen(
+            func.clone(),
+            args,
+            Box::new(move |cx, values| then(cx, values).into_native_result(cx)),
+        ))
     }
 
     /// What a native returns after [`Context::kill_thread`] on its own thread,
@@ -625,6 +667,7 @@ impl ScriptError {
             Repr::OutOfMemory => rhue_vm::OUT_OF_MEMORY.to_string(),
             Repr::Uncatchable(m) => m.clone(),
             Repr::Yield(_) => "attempt to yield across an R-call boundary".to_string(),
+            Repr::CallThen(..) => "a call_then that never got made".to_string(),
         }
     }
 
@@ -649,6 +692,20 @@ impl ScriptError {
             Repr::Uncatchable(m) => NativeError::Uncatchable(m),
             Repr::Yield(values) => {
                 NativeError::Yield(values.into_iter().map(|v| cx.lower(v)).collect())
+            }
+            Repr::CallThen(func, args, then) => {
+                let func = cx.lower(Value::Function(func));
+                let args: rhue_vm::Rets = args.into_iter().map(|v| cx.lower(v)).collect();
+                NativeError::call_then(func, &args, move |ctx, values| {
+                    crate::native::run_native(ctx, values, 1, |cx, _, out| {
+                        let values = values.iter().map(|&v| cx.lift(v)).collect();
+                        for v in then(cx, values)? {
+                            let v = cx.lower(v);
+                            out.push(v);
+                        }
+                        Ok(())
+                    })
+                })
             }
         }
     }

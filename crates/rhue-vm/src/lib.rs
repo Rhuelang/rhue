@@ -26,6 +26,7 @@
 
 mod bitlib;
 mod buffer;
+mod callthen;
 mod clock;
 mod coroutine;
 mod debug;
@@ -181,6 +182,80 @@ pub enum NativeError {
     /// called the native directly, in a coroutine. Anywhere else it fails the
     /// same way yielding across an R-call boundary would.
     Yield(Rets),
+    /// Not an error. Calls a function and hands its results to a continuation,
+    /// whose own results become the native's (see [`NativeError::call_then`]).
+    CallThen(Box<CallThen>),
+}
+
+/// What runs after a [`NativeError::call_then`] call returns.
+pub type Then = Box<dyn FnOnce(&mut NativeCtx<'_>, &[Value]) -> Result<Rets, NativeError>>;
+
+/// A call for the VM to make on a native's behalf, and what to do with its
+/// results (see [`NativeError::call_then`]).
+#[derive(Clone)]
+pub struct CallThen {
+    func: Value,
+    args: Rets,
+    then: Rc<Cell<Option<Then>>>,
+}
+
+impl CallThen {
+    /// The function and its arguments, and the continuation (`None` once a
+    /// copy of this already ran it).
+    fn take(self) -> (Value, Rets, Option<Then>) {
+        (self.func, self.args, self.then.take())
+    }
+}
+
+impl std::fmt::Debug for CallThen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallThen")
+            .field("func", &self.func)
+            .field("args", &self.args)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CallThen {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.then, &other.then)
+    }
+}
+
+impl NativeError {
+    /// Calls `func` with `args`, then runs `then` with its results, and what
+    /// `then` returns is what the native returns. Unlike [`NativeCtx::call`]
+    /// the call isn't nested in the native: when a script called the native
+    /// directly, `func` runs in the script's own dispatch loop, so it can yield
+    /// (or wait on the host) like anything else the script calls. `then` can
+    /// chain another `call_then` or yield itself. An error in `func` goes up as
+    /// if the native raised it. Called any other way (from another native, as
+    /// a property getter) it still works, `func` just runs to the end first.
+    ///
+    /// Values `then` captures aren't rooted while `func` runs, keep them
+    /// somewhere the collector can see.
+    pub fn call_then(
+        func: Value,
+        args: &[Value],
+        then: impl FnOnce(&mut NativeCtx<'_>, &[Value]) -> Result<Rets, NativeError> + 'static,
+    ) -> Self {
+        NativeError::CallThen(Box::new(CallThen {
+            func,
+            args: Rets::from_slice(args),
+            then: Rc::new(Cell::new(Some(Box::new(then)))),
+        }))
+    }
+}
+
+/// A continuation waiting on its call's frame (see [`NativeError::call_then`]).
+pub(crate) struct ThenWait {
+    then: Then,
+    /// Where the native's results go, and whether `pcall` sits around it.
+    dest: coroutine::Parked,
+    /// Set when the native ran as a metamethod, the result goes on from there.
+    meta: Option<meta::MetaDest>,
+    /// `frames.len()` while the call's frame runs.
+    depth: usize,
 }
 
 /// An error that escaped a [`NativeCtx::call`]. Return it (as
@@ -430,6 +505,8 @@ impl NativeCtx<'_> {
     }
 }
 
+const SPENT_THEN: &str = "a call_then's continuation can only run once";
+
 /// A `GETIMPORT`'s value (`math.floor`), good while `Vm::globals_epoch` is
 /// still `epoch`.
 #[derive(Clone, Copy)]
@@ -465,9 +542,8 @@ pub(crate) struct Frame {
     /// waiting at `ret_to` first.
     xpcall: bool,
     is_main: bool,
-    /// A metamethod frame for `__eq`/`__lt`/`__le`. When it returns, its first
-    /// result decides the caller's jump (`Some(expected)`).
-    cond: Option<bool>,
+    /// What happens once the frame returns, past handing back its results.
+    after: After,
     /// The debug hook was told about this call.
     call_reported: bool,
     /// Set when this frame got entered by tail calls: where they came from, for
@@ -500,6 +576,18 @@ impl TailTrail {
         self.sites[1] = self.sites[0];
         self.sites[0] = Some(site);
     }
+}
+
+/// What a frame's return does besides handing its results back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    Nothing,
+    /// A metamethod frame for `__eq`/`__lt`/`__le`, its first result decides
+    /// the caller's jump (`Cond(expected)`).
+    Cond(bool),
+    /// A `call_then`'s call, the native's continuation runs next (it's the
+    /// last in the thread's `thens`).
+    Then,
 }
 
 const ALL_RESULTS: u32 = u32::MAX;
@@ -1848,6 +1936,11 @@ impl Vm {
         };
         match self.native_from(f, &get, &[Value::Vector(v)]) {
             Ok(values) => Ok(values.first().copied().unwrap_or(Value::Nil)),
+            Err(NativeError::CallThen(ct)) => Ok(self
+                .settle_from(f, pc, *ct)?
+                .first()
+                .copied()
+                .unwrap_or(Value::Nil)),
             Err(e) => Err(self.native_throw(f, pc, e)),
         }
     }
@@ -1943,6 +2036,11 @@ impl Vm {
         };
         match self.native_from(f, &get, &[Value::UserData(u)]) {
             Ok(values) => Ok(values.first().copied().unwrap_or(Value::Nil)),
+            Err(NativeError::CallThen(ct)) => Ok(self
+                .settle_from(f, pc, *ct)?
+                .first()
+                .copied()
+                .unwrap_or(Value::Nil)),
             Err(e) => Err(self.native_throw(f, pc, e)),
         }
     }
@@ -1956,7 +2054,11 @@ impl Vm {
         k: StrRef,
         hook: &NativeFn,
     ) -> Result<Value, Thrown> {
-        match self.native_from(f, hook, &[Value::UserData(u), Value::String(k)]) {
+        let found = match self.native_from(f, hook, &[Value::UserData(u), Value::String(k)]) {
+            Err(NativeError::CallThen(ct)) => Ok(self.settle_from(f, pc, *ct)?),
+            r => r,
+        };
+        match found {
             Ok(values) => match values.first() {
                 Some(&v) => Ok(v),
                 None => Err(self.no_member(f, pc, u, k)),
@@ -2014,6 +2116,7 @@ impl Vm {
         };
         match self.native_from(f, &set, &[Value::UserData(u), value]) {
             Ok(_) => Ok(()),
+            Err(NativeError::CallThen(ct)) => self.settle_from(f, pc, *ct).map(|_| ()),
             Err(e) => Err(self.native_throw(f, pc, e)),
         }
     }
@@ -2289,8 +2392,10 @@ impl Vm {
             Function::Native(native) => {
                 let func = native.func.clone();
                 let args = ArgBuf::from_slice(&self.stack[slot + 1..slot + 1 + nargs]);
-                self.run_native(&func, &args, None)
-                    .map_err(|e| self.native_throw_here(e))
+                match self.run_native(&func, &args, None) {
+                    Err(NativeError::CallThen(ct)) => self.settle_here(*ct),
+                    r => r.map_err(|e| self.native_throw_here(e)),
+                }
             }
             Function::Lua(_) => {
                 let frame = match self.enter_lua(callee, slot, nargs, None, false, main) {
@@ -2331,6 +2436,31 @@ impl Vm {
         result
     }
 
+    /// [`run_native`](Self::run_native) for a `call_then`'s continuation.
+    fn run_then(
+        &mut self,
+        then: Then,
+        args: &[Value],
+        caller: Option<&mut Frame>,
+    ) -> Result<Rets, NativeError> {
+        if self.native_depth >= MAX_NATIVE_DEPTH {
+            return Err("stack overflow (natives nested too deeply)".into());
+        }
+        let roots = self.native_roots.len();
+        self.native_depth += 1;
+        let result = then(
+            &mut NativeCtx {
+                vm: self,
+                caller,
+                parked: false,
+            },
+            args,
+        );
+        self.native_depth -= 1;
+        self.native_roots.truncate(roots);
+        result
+    }
+
     /// A frame holding nothing, swapped in for the current frame while that one
     /// waits in `frames` (so tracebacks and the collector see it).
     #[inline]
@@ -2346,7 +2476,7 @@ impl Vm {
             protected: false,
             xpcall: false,
             is_main: false,
-            cond: None,
+            after: After::Nothing,
             call_reported: false,
             trail: None,
         }
@@ -2412,7 +2542,7 @@ impl Vm {
             protected,
             xpcall: false,
             is_main,
-            cond: None,
+            after: After::Nothing,
             call_reported: false,
             trail: None,
         })
@@ -2449,7 +2579,7 @@ impl Vm {
                 protected: false,
                 xpcall: false,
                 is_main: false,
-                cond: None,
+                after: After::Nothing,
                 call_reported: false,
                 trail: None,
             },
@@ -2699,10 +2829,13 @@ impl Vm {
             // a yield that can't happen here (a native called from another
             // native, a metamethod, `pcall`...)
             NativeError::Yield(_) => NativeError::Message(self.nested_yield_message()),
+            NativeError::CallThen(_) => NativeError::Message("call_then can't be used here".into()),
             e => e,
         };
         match e {
-            NativeError::Yield(_) => unreachable!("turned into a message above"),
+            NativeError::Yield(_) | NativeError::CallThen(_) => {
+                unreachable!("turned into a message above")
+            }
             NativeError::Rethrow(r) => r.0,
             NativeError::OutOfMemory => {
                 error.message = OUT_OF_MEMORY.to_string();
@@ -2938,6 +3071,28 @@ impl Vm {
         }
     }
 
+    /// The rest of a `RETURN` from a comparison metamethod or a `call_then`
+    /// frame, out of the dispatch loop since almost no return needs it.
+    #[cold]
+    #[inline(never)]
+    fn after_return(
+        &mut self,
+        f: &mut Frame,
+        after: After,
+        ret_to: usize,
+        top: &mut usize,
+    ) -> Result<(), Thrown> {
+        match after {
+            After::Nothing => Ok(()),
+            // its result picks the jump
+            After::Cond(expect) => {
+                let result = self.stack[ret_to].is_truthy();
+                self.finish_cond(f, result, expect)
+            }
+            After::Then => self.then_returned(f, ret_to, top),
+        }
+    }
+
     /// Finishes a comparison decided out of line (by a metamethod). Skips the
     /// `JMP` after it, or takes it, like the dispatch loop would.
     fn finish_cond(&mut self, f: &mut Frame, result: bool, expect: bool) -> Result<(), Thrown> {
@@ -3049,6 +3204,11 @@ impl Vm {
                         .map_or(f.base(), |fr| fr.base());
                     self.close_upvalues(base);
                     self.frames.truncate(self.boundary);
+                    let boundary = self.boundary;
+                    let thens = self.thens();
+                    while thens.last().is_some_and(|t| t.depth > boundary) {
+                        thens.pop();
+                    }
                     return Err(thrown);
                 }
                 Err(thrown) => self.unwind(&mut f, &mut top, thrown)?,
@@ -3061,6 +3221,16 @@ impl Vm {
     fn unwind(&mut self, f: &mut Frame, top: &mut usize, thrown: Thrown) -> Result<(), Thrown> {
         loop {
             self.close_upvalues(f.base());
+            if f.after == After::Then {
+                let wait = self
+                    .thens()
+                    .pop()
+                    .expect("a call_then frame's continuation");
+                if wait.dest.catch != coroutine::Catch::None {
+                    *f = self.frames.pop().expect("a call_then frame has a caller");
+                    return self.catch_then(f, wait.dest, thrown, top);
+                }
+            }
             if f.protected {
                 let (dest, want, xpcall) = (f.ret_to(), f.ret_want(), f.xpcall);
                 *f = self
@@ -3218,9 +3388,34 @@ impl Vm {
                         }
                         Ok(())
                     }
-                    Err(e) => Err(self.native_throw(f, pc, e)),
+                    Err(e) => self.native_failed(f, pc, e, func_slot, want, top),
                 }
             }
+        }
+    }
+
+    /// A native a script called returned an error, or a `call_then` (which is
+    /// out here so the call path stays the shape it was).
+    #[inline(never)]
+    fn native_failed(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        e: NativeError,
+        func_slot: usize,
+        want: Option<usize>,
+        top: &mut usize,
+    ) -> Result<(), Thrown> {
+        match e {
+            NativeError::CallThen(ct) => {
+                let dest = coroutine::Parked {
+                    slot: func_slot,
+                    want,
+                    catch: coroutine::Catch::None,
+                };
+                self.call_then(f, pc, *ct, dest, top)
+            }
+            e => Err(self.native_throw(f, pc, e)),
         }
     }
 
@@ -3260,7 +3455,7 @@ impl Vm {
         frame.ret_want = f.ret_want;
         frame.protected = f.protected;
         frame.xpcall = f.xpcall;
-        frame.cond = f.cond;
+        frame.after = f.after;
         let mut trail = f
             .trail
             .take()
@@ -3421,6 +3616,14 @@ impl Vm {
                                 self.throw(f, pc, m)
                             }
                         },
+                        Err(NativeError::CallThen(ct)) => {
+                            let dest = coroutine::Parked {
+                                slot: func_slot,
+                                want,
+                                catch,
+                            };
+                            return self.call_then(f, pc, *ct, dest, top);
+                        }
                         // like a native that called it, so `pcall(error, "x")`
                         // gets no position
                         Err(e) => {
@@ -4328,15 +4531,13 @@ impl Vm {
                             Some(_) => {}
                             None => *top = ret_to + count,
                         }
-                        let cond = f.cond;
+                        let after = f.after;
                         if let Some(trail) = f.trail.take() {
                             self.recycle_trail(trail);
                         }
                         *f = self.frames.pop().expect("frames above the boundary");
-                        // a comparison metamethod, its result picks the jump
-                        if let Some(expect) = cond {
-                            let result = self.stack[ret_to].is_truthy();
-                            self.finish_cond(f, result, expect)?;
+                        if after != After::Nothing {
+                            self.after_return(f, after, ret_to, top)?;
                         }
                         continue 'frame;
                     }
