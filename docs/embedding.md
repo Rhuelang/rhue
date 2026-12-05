@@ -475,3 +475,7 @@ let bytes = Engine::new().compile_to_bytes("counter", &source)?;
 engine.add_module_bytes("counter", &bytes)?;
 engine.check("main.rhue", "--!strict\nlocal c = require('counter').new(1)\nc:bump('x')")?; // error
 ```
+
+A chunk carries its format number in the byte right after `Rhue`, and a newer Rhue reads every format back to 4 (what 1.0 to 3.0 saved), so chunks you shipped keep loading after an upgrade. It only goes one way: an older Rhue refuses a newer chunk, and the error says which formats it reads, so it never runs bytes it doesn't understand.
+
+A minor or a patch never stops reading a format. A major can, and its changelog says so, so that's when to recompile what you've saved. The changelog also says whenever a release starts writing a new one.

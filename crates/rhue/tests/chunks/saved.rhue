@@ -1,0 +1,41 @@
+--!strict
+-- saved by older releases into the .rhuec files next to this one, see
+-- old_chunks.rs. don't edit it, the chunks won't change with it
+
+local Counter = {}
+Counter.__index = Counter
+
+export type Counter = typeof(setmetatable({} :: { n: number, step: number }, Counter))
+
+function Counter.new(step: number): Counter
+    return setmetatable({ n = 0, step = step }, Counter)
+end
+
+function Counter.bump(self: Counter): number
+    self.n += self.step
+    return self.n
+end
+
+local function adder(by: number): (number) -> number
+    return function(x)
+        return x + by
+    end
+end
+
+local M = {}
+M.Counter = Counter
+
+function M.run(): string
+    local c = Counter.new(3)
+    c:bump()
+    c:bump()
+    local add5 = adder(5)
+    local parts = {}
+    for i = 1, 3 do
+        table.insert(parts, tostring(add5(i)))
+    end
+    local point = { x = 1.5, y = -2 }
+    return string.format("%d %s %d %s", c.n, table.concat(parts, ","), math.floor(point.x + point.y), `{#parts} done`)
+end
+
+return M
