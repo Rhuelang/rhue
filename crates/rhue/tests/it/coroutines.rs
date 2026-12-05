@@ -312,6 +312,56 @@ fn coroutines_are_collected_when_unreachable() {
 }
 
 #[test]
+fn new_threads_start_clean_on_a_finished_ones_stack() {
+    // a finished thread's stack gets handed to the next one with its old
+    // values still in it, none of them can show through
+    each(|e| {
+        let src = "
+            local function noisy(...)
+                local a, b, c, d = {}, 'x', 3, true
+                return select('#', ...)
+            end
+            local function quiet(...)
+                local a, b, c, d
+                return select('#', ...), a, b, c, d
+            end
+            local out = {}
+            for i = 1, 20 do
+                coroutine.wrap(noisy)(1, 2, 3, 4, 5, 6)
+                local n, a, b, c, d = coroutine.wrap(quiet)(i)
+                out[#out + 1] = `{n} {a} {b} {c} {d}`
+            end
+            -- one that grows a big stack, then a small one after it
+            local function depth(n)
+                if n == 0 then return 0 end
+                return 1 + depth(n - 1)
+            end
+            local deep = coroutine.wrap(depth)(3000)
+            local after = select('#', coroutine.wrap(quiet)())
+            return out[1], out[20], #out, deep, after";
+        assert_eq!(run(e, src), "1 nil nil nil nil 1 nil nil nil nil 20 3000 5");
+    });
+}
+
+#[test]
+fn finished_threads_dont_keep_values_alive() {
+    each(|e| {
+        let src = "
+            local seen = setmetatable({}, {__mode = 'v'})
+            coroutine.wrap(function()
+                local t = {}
+                seen[1] = t
+            end)()
+            -- a new thread on the same stack, collecting while the old
+            -- value's still sitting above its top
+            coroutine.wrap(function() collectgarbage() end)()
+            collectgarbage()
+            return seen[1] == nil";
+        assert_eq!(run(e, src), "true");
+    });
+}
+
+#[test]
 fn limits_stop_runaway_coroutines() {
     let mut e = Engine::new();
     e.set_instruction_limit(Some(200_000));

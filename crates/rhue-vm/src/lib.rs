@@ -1151,6 +1151,10 @@ pub struct Vm {
     /// Threads waiting in `coroutine.resume` for the one they resumed,
     /// outermost first.
     resumers: Vec<ThreadRef>,
+    /// Stacks and frame lists of threads that finished, for new threads to
+    /// start on instead of growing their own from nothing (see
+    /// [`Vm::new_thread`]).
+    spare_stacks: Vec<(Vec<Value>, Vec<Frame>)>,
     /// How many interpreter loops are nested on the Rust stack (natives calling
     /// back, nested metamethods, resumes). A coroutine can only yield from the
     /// depth it was resumed at.
@@ -1256,6 +1260,7 @@ impl Vm {
             main_thread,
             current: main_thread,
             resumers: Vec::new(),
+            spare_stacks: Vec::new(),
             depth: 0,
             yielded: Rets::new(),
             yield_dest: None,
