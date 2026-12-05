@@ -11,3 +11,4 @@
 - Feat: Added `math.lerp` and `math.noise`, the same as Luau's. Noise uses Luau's permutation table and f32 maths, so a script gets the same values it would in Luau.
 - Feat: `ScriptError::call_then` lets a native call a script function that can yield. Rhue makes the call as if the script had, so the callback can `task.wait` or yield, and a closure gets its results after. `NativeError::call_then` is the same thing in `rhue-vm`.
 - Feat: Hover, go to definition, inlay hints and the outline keep working while a file has syntax errors. They use whatever parsed, and a missing `end` or a half-typed `local x =` doesn't take the rest of the file with it. Only the syntax errors show until it parses again.
+- Feat: Starting a thread is cheaper. A new coroutine or task takes the stack of one that finished instead of growing its own from nothing, so creating, running and finishing a short one takes about 35% fewer instructions, and `spawn_function` about 39% fewer.

@@ -39,6 +39,15 @@ use crate::{
 
 type R = Result<Rets, NativeError>;
 
+/// How many finished threads' stacks get kept for new ones. A host starting a
+/// handler at a time needs one, nested resumes a few more.
+const SPARE_STACKS: usize = 8;
+
+/// Stacks longer than this (in slots, 16 bytes each) go back to the allocator
+/// instead, so one deep recursion doesn't pin its stack for good. With
+/// `SPARE_STACKS` that's 128 KB at most sitting outside the heap's count.
+const SPARE_STACK_SLOTS: usize = 1024;
+
 /// Where a parked call's results go when its thread resumes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parked {
@@ -85,12 +94,32 @@ pub(crate) enum Catch {
 impl Vm {
     /// A new suspended coroutine that will run `body`.
     pub fn new_thread(&mut self, body: Value) -> Value {
+        // a finished thread's stack keeps its length. only `..stack_top` gets
+        // scanned and every slot above gets written before it's read, so the
+        // old values can stay and the register window doesn't need filling
+        let (mut stack, frames) = self.spare_stacks.pop().unwrap_or_default();
+        match stack.first_mut() {
+            Some(slot) => *slot = body,
+            None => stack.push(body),
+        }
         let state = ThreadState {
-            stack: vec![body],
+            stack,
             stack_top: 1,
+            frames,
             ..ThreadState::default()
         };
         Value::Thread(self.heap.alloc_thread(state, CoStatus::Suspended))
+    }
+
+    /// Keeps a finished thread's stack and frame list for the next
+    /// [`new_thread`](Self::new_thread), unless there are enough spare or the
+    /// stack grew big.
+    fn keep_spare(&mut self, state: ThreadState) {
+        if self.spare_stacks.len() < SPARE_STACKS && state.stack.len() <= SPARE_STACK_SLOTS {
+            let mut frames = state.frames;
+            frames.clear();
+            self.spare_stacks.push((state.stack, frames));
+        }
     }
 
     /// Resumes coroutine `co` from the host (or a native). Gives back its
@@ -283,7 +312,8 @@ impl Vm {
         match end {
             Some(end) => {
                 self.close_upvalues(0);
-                self.take_state();
+                let state = self.take_state();
+                self.keep_spare(state);
                 self.heap.thread_state_mut(co).thens.clear();
                 self.heap.account_thread(co);
                 self.finish_thread(co, end);
