@@ -31,6 +31,8 @@
 //! `require("a.b")` loads `a/b.rhue` (or `a/b/init.rhue`) from the
 //! script's folder, or from the current folder for `-e` and the REPL.
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 

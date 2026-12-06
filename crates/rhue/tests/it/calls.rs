@@ -375,3 +375,67 @@ return down(30, function()
 end)";
     assert_eq!(e.eval(src).unwrap(), [Value::String("ok".into())]);
 }
+
+/// The dispatch loop keeps a pointer to the running frame's registers and
+/// takes it again after anything that might move or write the stack (see
+/// `rhue-vm`'s `regs.rs`). Debug builds panic on a missed one, so these go
+/// through every spot that has to: `...` growing the stack, writes to an
+/// open upvalue, `CLOSE`, closures, globals, collections and budget refills,
+/// each followed by more register use in the same frame.
+#[test]
+fn registers_survive_the_stack_moving_under_a_frame() {
+    let scripts = [
+        // `...` copied past the end of the stack, then registers used again
+        (
+            "local t = table.create(7000, 1)
+local function f(...)
+    local before = 1
+    local x = {...}
+    return #x + before
+end
+local s = 0
+for k = 50, 7000, 13 do
+    s += f(table.unpack(t, 1, k))
+end
+return s",
+            1_884_270.0,
+        ),
+        // writes to an open upvalue, closing it, closures made in a loop
+        (
+            "local total = 0
+local fs = {}
+for i = 1, 300 do
+    local n = i
+    local function bump() n += 1 total += n end
+    bump()
+    fs[i] = function() return n end
+end
+local s = 0
+for _, f in fs do s += f() end
+return s + total",
+            2.0 * 45_450.0,
+        ),
+        // globals written between register uses
+        (
+            "for i = 1, 500 do counter = (counter or 0) + i end
+local a = counter
+counter = nil
+return a",
+            125_250.0,
+        ),
+    ];
+    for (src, want) in scripts {
+        for stress in [false, true] {
+            let mut e = Engine::new();
+            e.set_gc_stress(stress);
+            // with a limit the budget gets refilled slice by slice, in the middle
+            // of frames
+            e.set_instruction_limit(Some(10_000_000));
+            assert_eq!(
+                e.eval(src).unwrap_or_else(|err| panic!("{src}\n{err}")),
+                [Value::Number(want)],
+                "{src} (gc stress {stress})"
+            );
+        }
+    }
+}

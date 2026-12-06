@@ -18,6 +18,8 @@
 //! script runs the hook checks for new messages every line, and while it's
 //! stopped the hook waits on them.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};

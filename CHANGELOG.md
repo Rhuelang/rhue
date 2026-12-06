@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: Scripts run faster. The VM reaches a frame's registers through a pointer instead of a bounds-checked slice, which takes 3 to 10% off most benchmarks (`loops` −9.7%, `fib` −5.5%, `methods` −5.6%). It's the one bit of `unsafe` in Rhue, kept to `rhue-vm/src/regs.rs`, checked by Miri and by a debug-build guard.
+
 ## [3.3.0] - 2026-12-05
 
 Things a big host needed. Errors hand out their stack as data, the collector can run when the host says or a little at a time, tasks can pause where they run out instead of dying and debuggers can park them, `require` types and takes host values, and natives can call script functions that yield. Editor features keep working while a file doesn't parse, and starting a thread costs about a third less. It's a minor, everything that worked on 3.2 works the same, and saved chunks are still format 6.

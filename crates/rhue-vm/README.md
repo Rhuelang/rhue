@@ -23,7 +23,7 @@ What's in here:
 - the standard library: `table`, `string` with Lua patterns, `math`, `utf8`, a sandbox-safe `os`, `bit32`, `buffer`, `vector`, `debug`, `coroutine`
 - instruction and memory limits, and interrupts from other threads
 
-There's no `unsafe` anywhere in it, so bad bytecode can't do worse than panic, and the verifier in `rhue-bytecode` stops that too.
+Its one `unsafe` block is the dispatch loop's pointer to the running frame's registers (`src/regs.rs`), checked once per frame instead of on every instruction. Register operands are bytes and the window is 264 slots, so bad bytecode still can't reach past it or do worse than panic, and the verifier in `rhue-bytecode` stops that too.
 
 ```rust
 use std::rc::Rc;

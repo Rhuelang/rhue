@@ -1,0 +1,1 @@
+- Feat: Scripts run faster. The VM reaches a frame's registers through a pointer instead of a bounds-checked slice, which takes 3 to 10% off most benchmarks (`loops` −9.7%, `fib` −5.5%, `methods` −5.6%). It's the one bit of `unsafe` in Rhue, kept to `rhue-vm/src/regs.rs`, checked by Miri and by a debug-build guard.

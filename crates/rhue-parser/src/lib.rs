@@ -8,6 +8,8 @@
 //! bunch of separate mistakes. [`parse_chunk_partial`] keeps the tree too, for
 //! editors working on half-typed code.
 
+#![forbid(unsafe_code)]
+
 pub mod ast;
 mod parser;
 mod strings;

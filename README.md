@@ -181,7 +181,7 @@ cargo run -p rhue-cli  # REPL
 
 A lot of those tests are property and fuzz tests: random programs, damaged chunks, patterns checked against the `regex` crate, and suites re-run with the GC collecting (or taking a tiny incremental step) at every safe point.
 
-Needs Rust 1.88 or newer (edition 2024), and there's no `unsafe` in Rhue's own crates. CI runs everything on Linux, macOS and Windows, plus clippy, rustfmt, rustdoc, an MSRV build and `cargo package`.
+Needs Rust 1.88 or newer (edition 2024). Rhue's own crates have one `unsafe` block between them, the dispatch loop's pointer to the running frame's registers in `rhue-vm` (the why is in [`docs/DESIGN.md`](docs/DESIGN.md)), and every other crate forbids it. CI runs everything on Linux, macOS and Windows, plus clippy, rustfmt, rustdoc, an MSRV build, `cargo package` and Miri over the scripts that go through that pointer.
 
 ## 📄 License
 
