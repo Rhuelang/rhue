@@ -1,0 +1,951 @@
+# Rhue
+
+> Luau-style scripting for Rust, compiled to register bytecode. Same syntax and `--!strict` gradual typing as Luau, embeds about as easily as Rhai, runs on its own VM. Version 3.3.0, Rust 1.88+, MIT or Apache-2.0.
+
+This file is for LLMs and tools that want all of Rhue in one read. It has two halves that don't depend on each other:
+
+- Part 1, the Rust side: embedding Rhue in a Rust program (the `rhue` crate).
+- Part 2, the Rhue side: writing scripts in the language itself.
+
+If you're writing a `.rhue` script, Part 2 is all you need. If you're writing the Rust host, read Part 1 and skim Part 2's differences from Luau.
+
+Links: site https://rhue.dev, API docs https://docs.rs/rhue, source https://github.com/rhuelang/rhue
+
+The short version for both: Rhue is Luau. If you know Luau, assume it works the same and check the "Differences from Luau" list in Part 2. If you know mlua or Rhai, Part 1 maps over closely.
+
+
+==============================================================================
+PART 1: THE RUST SIDE (embedding)
+==============================================================================
+
+## Install
+
+```toml
+[dependencies]
+rhue = "3"
+```
+
+Features:
+- `serde` adds `rhue::serde::{to_value, from_value}`
+- `tooling` adds what the language server uses (`Engine::analyze`, outlines, inlay hints). Unstable, can change in minor releases, don't build on it unless you're an editor tool.
+
+Everything you need is re-exported from `rhue`. Don't depend on `rhue-vm`, `rhue-derive` etc. directly.
+
+## Hello
+
+```rust
+use rhue::Engine;
+
+fn main() -> Result<(), rhue::Error> {
+    let mut engine = Engine::new();
+    engine.register("shout", |s: String| s.to_uppercase() + "!");
+
+    let out: String = engine.eval_as(r#"return shout("hello from rhue")"#)?;
+    println!("{out}"); // HELLO FROM RHUE!
+    Ok(())
+}
+```
+
+## The main types
+
+- `Engine` owns the VM, globals, modules, type environment and task scheduler. Not `Send`, everything is `Rc` inside. One per thread.
+- `Context<'_>` is a borrowed view of the engine, from `engine.context()` or as the first argument of a native. Most table/thread/object work goes through it.
+- `Value` is a script value: `Nil`, `Bool(bool)`, `Number(f64)`, `String(Rc<str>)`, `Function(Function)`, `Table(Table)`, `UserData(AnyUserData)`, `Thread(Thread)`, `Buffer(Buffer)`, `Vector([f32; 3])`. It's `#[non_exhaustive]`. Helpers: `type_name()`, `type_of()`, `as_number()`, `as_str()`, `is_nil()`, `is_truthy()`, and `From` for `f64`, `i32`, `bool`, `&str`, `String`, `()`, `Function`, `Table`.
+- `Function`, `Table`, `Thread`, `Buffer`, `AnyUserData` are handles. Anything handed back to Rust is pinned, the GC leaves it alone while you hold it.
+- `Error` is what the host gets back. `ScriptError` is what a native returns to raise inside a script.
+- `Chunk` is compiled bytecode (`compile`, `load`).
+- `Task` is a script running as a pausable thread (`spawn`).
+- `Environment` is a separate set of globals for a plugin/script.
+
+All numbers are `f64`, like Luau. A native taking `i64` (or `u32` etc.) accepts whole numbers only, `2.5` is an argument error. Take `f64` when a fraction is fine.
+
+## Making an engine
+
+- `Engine::new()` has the whole standard library (base functions, `coroutine`, `table`, `string`, `math`, `utf8`, `os`, `bit32`, `buffer`, `vector`, `debug`, `require`). The library tables are frozen.
+- `Engine::unfrozen()` is the same with the library tables writable, for scripts that do `function string.trim(s) ... end`. Every environment shares those tables, so only use it when scripts trust each other. `engine.freeze_libraries()` freezes them later, after you add your own helpers.
+- `Engine::bare()` has no globals at all.
+- `Engine::with_options(CompileOptions)` / `engine.options_mut()` for compiler options (`fold_constants`).
+- `engine.open_tasks()` adds the `task` library. Not on by default.
+
+## Running code
+
+```rust
+let values: Vec<Value> = engine.eval("return 1, 'two'")?;   // everything returned
+let n: f64 = engine.eval_as("return 1 + 2")?;               // converted
+let v: Value = engine.eval_expr("1 + 2")?;                  // an expression, no `return`
+engine.eval_named("main.rhue", source)?;                    // name shows up in errors
+
+let chunk = engine.compile("main.rhue", source)?;           // compile (and type-check) without running
+engine.run(&chunk)?;
+engine.check("main.rhue", source)?;                         // type-check only
+let ty: String = engine.expression_type("math.max")?;       // what the checker thinks of an expression
+```
+
+Globals stick around between `eval`s on the same engine, top-level `local`s don't. Anything the host wants to read back has to be a global.
+
+## Globals
+
+```rust
+engine.set_global("name", "Aalto");
+let v: Value = engine.global("name");
+let s: String = engine.get("name")?;            // converted, Err if the type's wrong
+engine.global_type("name");                     // Some("string") from the checker
+engine.declare("score", "number")?;             // tell the checker about a global you'll set later
+```
+
+## Registering functions
+
+Closures with typed arguments. Arguments and results convert on their own, and the checker gets a type from the signature (`|a: f64, b: Option<String>| -> Vec<String>` is `(number, string?) -> {string}`).
+
+```rust
+use rhue::{Context, Engine, Function, ScriptError, Variadic, Value};
+
+engine.register("add", |a: f64, b: f64| a + b);
+engine.register("sum", |xs: Variadic<f64>| xs.iter().sum::<f64>());
+
+// Err raises a script error. Err(String) or Err(ScriptError) both work
+engine.register("half", |n: i64| -> Result<i64, String> {
+    if n % 2 == 0 { Ok(n / 2) } else { Err(format!("{n} is odd")) }
+});
+
+// take `&mut Context` first to call back into scripts
+engine.register("twice", |cx: &mut Context, f: Function, x: f64| -> Result<f64, ScriptError> {
+    let once: f64 = cx.call(&f, x)?;
+    cx.call(&f, once)
+});
+```
+
+A wrong argument type becomes `invalid argument #1 to 'add' (number expected, got string)`.
+
+Conversions that work as arguments and results (`FromValue` / `IntoValue`):
+- `f64`, integer types (whole numbers only), `bool`, `String`, `Rc<str>`, `&str` (result only)
+- `Option<T>` (nil is `None`)
+- `Vec<T>` (array-like table), `HashMap<K, V>` (table)
+- `[f32; 3]` (vector)
+- `Value`, `Function`, `Table`, `Thread`, `Buffer`, `AnyUserData`
+- any `UserData` type (by clone) and `Ud<T>` (the live object)
+- `()` for nothing
+- tuples for several results, and as `args` to `call`
+- `Variadic<T>` for "the rest of the arguments" or several results
+
+String arguments: `String` copies the script's string every call. `Rc<str>` gets the one the script already has, use it for anything called per frame. There's no `&str` argument.
+
+Natives that do a lot of work in one call can count it against the instruction limit with `cx.charge(n)`, and check room before a big allocation with `cx.reserve(bytes)`.
+
+## Calling scripts from Rust
+
+```rust
+engine.eval("function greet(who) return 'hi ' .. who end")?;
+let s: String = engine.call_global("greet", "Zae")?;
+
+let f: Function = engine.get("greet")?;
+let s: String = engine.call(&f, "Zae")?;
+let (a, b): (f64, f64) = engine.call(&f, (1, 2))?;      // tuples for several args/results
+engine.call_value(&some_value, ())?;                    // anything callable, `__call` tables too
+```
+
+Each call from the host gets a fresh instruction budget.
+
+## Tables from Rust
+
+```rust
+let mut cx = engine.context();
+let t = cx.new_table();
+cx.set(&t, "retries", 3)?;
+cx.set(&t, 1, "first")?;
+let n: f64 = cx.get(&t, "retries")?;
+let len = cx.len(&t);
+for (k, v) in cx.pairs(&t) { /* ... */ }
+let all_globals = cx.globals_table();
+cx.set_global("config", t);
+```
+
+Buffers: `cx.create_buffer(&bytes)`, `cx.buffer_bytes(&b)`, `cx.write_buffer(...)`.
+
+## Errors
+
+`rhue::Error` has `kind: ErrorKind` (`Syntax`, `Compile`, `Type`, `Runtime`, `Load`, non-exhaustive) and `diagnostics: Vec<Diagnostic>`.
+
+```rust
+match engine.eval_expr("1 + true") {
+    Err(e) => {
+        eprint!("{}", e.render(true));   // ariadne-rendered with source and traceback, `true` = color
+        e.to_string();                   // "attempt to perform arithmetic (add) on boolean"
+        e.traceback();                   // &[StackFrame] (function, source, line), innermost first
+        e.is_killed(); e.is_interrupted();
+    }
+    Ok(v) => println!("{v}"),
+}
+```
+
+`Error` is `Clone + Send`, it keeps its own copy of the source.
+
+`ScriptError` (from a native):
+- `ScriptError::new("msg")`, or just `Err("msg".to_string())`
+- `ScriptError::raise(value)` raises any value, like `error(value)`
+- `ScriptError::yield_with(values)` pauses the script (see Tasks)
+- `ScriptError::call_then(&f, args, |cx, results| ...)` calls a script function in a way that can yield (see Tasks)
+- `ScriptError::killed()` when a native kills its own thread
+- `.message()`, `.is_killed()`, `.is_catchable()`
+
+## Limits and sandboxing
+
+```rust
+engine.set_instruction_limit(Some(1_000_000)); // runaway loops, per call
+engine.set_memory_limit(Some(64 << 20));       // heap cap, OOM can't be pcall'd
+engine.set_max_call_depth(200);                // recursion, 10,000 by default
+engine.on_print(|line| eprintln!("[script] {line}"));
+
+let handle = engine.interrupt_handle();        // Send + Sync, call handle.interrupt() from another thread
+```
+
+Going over a limit is a normal `Err` and the engine is still usable after. The heavy stdlib functions (patterns, `table.move`, `table.concat`, `string.rep`) count against the instruction limit too. An interrupted script stops the next time it loops or calls something, with an error `pcall` can't catch. A script busy computing is hogging its thread, so on a single-threaded runtime the interrupt has to come from another thread. If nothing's running, the next script run gets stopped.
+
+Scripts have no file system, process or environment access. `os` is only `time`, `clock`, `date`, `difftime`. There's no `io`, `load`, `loadstring`, `getfenv` or `_G`. `require` only finds modules the host gives it.
+
+## GC
+
+Runs on its own when the heap doubles. Options:
+
+```rust
+engine.set_auto_gc(false); engine.gc();        // pick the moment yourself, e.g. between frames
+engine.set_incremental_gc(true);               // a bit at a time while scripts allocate, short pauses
+let finished_cycle = engine.gc_step(kb);       // one incremental slice by hand
+engine.memory_used(); engine.heap_stats();
+```
+
+## UserData: Rust types as script objects
+
+The easy path is derive:
+
+```rust
+use rhue::{Engine, UserData};
+
+#[derive(UserData, Clone)]
+struct Player {
+    name: String,
+    hp: f64,
+    #[rhue(readonly)]      // scripts can read, not assign
+    level: u32,
+    #[rhue(skip)]          // scripts can't see it
+    secret: String,
+    // #[rhue(name = "Other")] renames a field, or the type on the struct
+}
+
+engine
+    .register_type::<Player>()
+    .function("new", |name: String| Player { name, hp: 100.0, level: 1, secret: String::new() })
+    .method("heal", |p: &mut Player, amount: f64| p.hp += amount)
+    .method("describe", |p: &Player| format!("{} ({})", p.name, p.hp));
+
+engine.eval(r#"
+    hero = Player.new("Aalto")
+    hero:heal(25)
+    hero.name ..= "!"
+"#)?;
+let copy: Player = engine.get("hero")?;            // a clone
+let live: rhue::Ud<Player> = engine.get("hero")?;  // the live object, .borrow() / .borrow_mut()
+```
+
+Field types have to be `Clone + IntoValue + FromValue`. Generic structs, enums and tuple structs aren't supported by derive, implement `UserData` by hand:
+
+```rust
+impl rhue::UserData for Thing {
+    const NAME: &'static str = "Thing";
+    fn register(t: &mut rhue::TypeBuilder<'_, Self>) {
+        t.method("poke", |x: &mut Thing| x.poked += 1);
+    }
+}
+```
+
+`TypeBuilder` has `method`, `function` (static, on the class table), `getter`, `setter`, `field`, `operator`.
+
+Borrowing: values from `register_type` live in an `Rc<RefCell<T>>`. A method taking `&mut T` has the object to itself, so a callback it runs that touches the same object gets `Player is already in use`. Take `&T` when the method only reads, then callbacks can read it too. Methods can take `&mut Context` first, same as natives.
+
+`typeof(hero)` in a script is `"Player"`, `type(hero)` is `"userdata"`.
+
+## Operators on host types
+
+Works on `register_type` and `define_class`:
+
+```rust
+use rhue::Operator;
+
+engine.register_type::<Vec2>()
+    .operator(Operator::Add, |a: Vec2, b: Vec2| Vec2::new(a.x + b.x, a.y + b.y))
+    .operator(Operator::Mul, |a: Vec2, n: f64| Vec2::new(a.x * n, a.y * n))
+    .operator(Operator::Mul, |n: f64, a: Vec2| Vec2::new(a.x * n, a.y * n))
+    .operator(Operator::Eq, |a: Vec2, b: Vec2| a == b)
+    .operator(Operator::ToString, |a: Vec2| format!("{}, {}", a.x, a.y));
+```
+
+`Operator`: `Add Sub Mul Div IDiv Mod Pow Unm Concat Len Eq Lt Le ToString Call Iter`. Giving the same one twice overloads it, picked by operand types at run time and in the checker. Left operand's handler goes first, then the right's, so `2 * v` needs the `(f64, Vec2)` overload. `Eq` only runs for two different objects, the same object is always equal to itself. Table keys stay on identity. Scripts can't touch any of it, `getmetatable(v)` gives `"The metatable is locked"`.
+
+## Class trees (one handle type, many classes)
+
+For a host where every object is one handle type and classes form a tree (`Box` is a `Shape` is a `Node`). Members get `&H`, no `RefCell`, so re-entry just works and the handle does its own locking.
+
+```rust
+let node = engine.define_class::<Handle>("Node")
+    .property("Name", |h: &Handle| h.name(), |h: &Handle, v: String| h.set_name(v))
+    .method("Destroy", |h: &Handle| h.destroy())
+    .finish();
+let shape = engine.define_class::<Handle>("Shape")
+    .parent(&node)
+    .method("Grow", |h: &Handle, by: f64| h.grow(by))
+    .finish();
+
+let obj = engine.context().create_object(&shape, handle);
+engine.set_global("thing", obj);
+```
+
+- A child has everything its parent has, the checker takes a `Shape` wherever a `Node` goes.
+- `typeof(thing)` is the root's name (`"Node"`), `tostring` shows the class's own.
+- `engine.extend_class(&node)` adds members later, every class under it gets them.
+- `ClassBuilder`: `parent`, `getter`, `setter`, `property`, `method`, `operator`, `index`, `finish`, plus:
+  - `getter_with` / `setter_with` take `&mut Context` and return `Result`, so a setter can refuse a value or fire a changed signal.
+  - `getter_dyn`, `setter_dyn`, `property_dyn`, `method_dyn` take the script type as a string and work in `Value`s, for hosts that build classes from reflection data. They return `Err` when the type string doesn't parse. A name the checker hasn't seen yet becomes a class, so order doesn't matter.
+
+```rust
+let mut class = engine.define_class::<Handle>(&info.name);
+for prop in &info.props {
+    class.getter_dyn(&prop.name, &prop.ty, read(prop))?;
+    if prop.writable { class.setter_dyn(&prop.name, &prop.ty, write(prop))?; }
+}
+class.method_dyn("FindFirstChild", "(Node, string, boolean?) -> Node?", find_first_child)?;
+```
+
+Index hooks, for names that aren't members (`world.Lamp` finds a child). Members always win. `Ok(None)` errors like there was no hook. Reads only, writing an unknown name still errors.
+
+```rust
+engine.extend_class(&node).index(|cx: &mut Context, h: &Handle, name: &str| {
+    Ok(h.find_child(name).map(|c| cx.object(&node_class, c.id(), || c)))
+});
+engine.declare_index("Node", "Node")?; // strict scripts know world.Lamp is a Node
+```
+
+Identity: `create_object` makes a new script object every call. When the same host object can come back more than once, use `cx.object(&class, id, || handle)`. It returns the object scripts already have for that `u64` id (per class tree), so `==` and table keys work. Nothing on the host side keeps it alive, once no script holds it, it's collected and the next call makes a new one. Weak tables (`__mode = "k"`) work with these.
+
+Getting a handle back out of a `Value`: `Value::UserData(u)` then `u.handle::<Handle>()` (`Option<Rc<H>>`). For derive types, `u.downcast::<T>()` or `u.is::<T>()`.
+
+## Vector members
+
+`vector` is a plain value, but a host can give it members:
+
+```rust
+engine.vector()
+    .property("Magnitude", |v: [f32; 3]| (v[0]*v[0] + v[1]*v[1] + v[2]*v[2]).sqrt())
+    .method("Dot", |a: [f32; 3], b: [f32; 3]| a[0]*b[0] + a[1]*b[1] + a[2]*b[2])
+    .constructor("Vector3")                      // Vector3.new(x, y, z?), Vector3.zero, Vector3.one
+    .function("Vector3", "fromX", |x: f32| [x, 0.0, 0.0]);
+```
+
+`x`, `y`, `z` (and `X`, `Y`, `Z`) always win.
+
+## Telling the checker about the host
+
+- Registered functions and derive types get types automatically.
+- `engine.declare("name", "type")` for anything else.
+- `engine.declare_index("Class", "Type")` for an index hook's result.
+- `engine.declare_class_param("Node", "IsA", 0)` marks a method argument (counted from 0 after `self`) as naming a class, so `n:IsA("Box")` narrows and `FindFirstChildOfClass("Box")` is `Box?`. `engine.declare_global_class_param("Instance.new", 0)` for globals.
+- `engine.set_default_type_mode(TypeMode::Strict)` checks scripts with no directive. Default is `NoCheck`.
+
+## Definitions files (.d.rhue)
+
+`rhue --check` and `rhue-lsp` don't have your host. Write what the engine knows out:
+
+```rust
+std::fs::write("host.d.rhue", engine.definitions())?;               // sorted, diffs cleanly, nothing has to run first
+engine.load_definitions("host.d.rhue", src)?;                        // read one in (types only)
+let missing = engine.check_definitions("host.d.rhue", include_str!("host.d.rhue"))?;
+assert!(missing.is_empty(), "stale: {missing:?}");                   // keep a checked-in file honest in a test
+```
+
+Luau declaration syntax:
+
+```lua
+type Signal<T...> = {
+    Connect: (any, (T...) -> ()) -> Connection,
+}
+
+declare class Node
+    read ClassName: string
+    Name: string
+    function FindFirstChild(self, arg1: string): Node?
+    @class(className) function IsA(self, className: string): boolean
+    function __add(self, arg1: Node): Node
+    [string]: Node                      -- the index hook's type
+end
+
+declare class Shape extends Node
+    read Touched: Signal<Shape>
+end
+
+declare world: Node
+@class(name) declare function Instance.new(name: string): Node
+```
+
+A function declared twice is overloaded. Generated files number parameters (`arg1`), hand-written ones can name them. `check_definitions` compares names, not types.
+
+## Modules
+
+```rust
+engine.add_module("vec", include_str!("scripts/vec.rhue"));       // from source
+engine.add_module_bytes("stats", &bytes)?;                         // from a compiled chunk
+engine.set_module_loader(|name| std::fs::read_to_string(           // on demand
+    format!("scripts/{}.rhue", name.replace('.', "/"))).ok());
+```
+
+`require` runs a module once and caches it. Rhue never reads files on its own. Cycles are an error. Required modules keep their types in checked code. `rhue::module_paths(dir, name)` gives the two paths the CLI tries (`a/b.rhue`, `a/b/init.rhue`).
+
+Requiring by object (`require(script.Parent.Gun)`) needs two resolvers, one for the checker and one at run time. Both map to the same names and cache as `require("Gun")`:
+
+```rust
+engine.set_module_path_resolver(|from, path| match path {
+    ["script", "Parent", name] => Some(sibling_of(from, name)),
+    _ => None,                                     // None means `any`
+});
+engine.set_module_value_resolver(|v| match v {
+    Value::UserData(u) => u.handle::<Instance>().and_then(|i| module_name_of(&i)),
+    _ => None,                                     // None means a script error
+});
+```
+
+## Hot reload
+
+```rust
+engine.reload_module("npc", new_source)?;   // or engine.reload("npc") to ask the loader again
+for name in engine.loaded_modules() { /* ... */ }
+```
+
+Functions change in place, so anything holding one runs the new code from its next call. The module's tables and captured locals keep their values. A broken edit is an `Err` and the old code keeps going. A call already running finishes on the old code.
+
+## Compiled chunks
+
+```rust
+let bytes = engine.compile_to_bytes("main.rhue", &source)?;  // keeps types; chunk.to_bytes() doesn't
+let chunk = other_engine.load(&bytes)?;                        // ErrorKind::Load if it's not valid
+other_engine.run(&chunk)?;
+rhue::is_chunk(&bytes);
+chunk.disassemble();
+```
+
+Loading runs the bytecode verifier first, so a broken or hand-made chunk is refused. About 9x faster than compiling. Newer Rhue reads every older chunk format back to 4 (what 1.0 through 3.0 wrote). Older Rhue refuses newer chunks. Only a major release may drop a format, and its changelog says so.
+
+## Environments (separate globals per plugin)
+
+```rust
+let a = engine.create_environment();
+let b = engine.create_environment();
+engine.eval_in(&a, "name = 'A'; function greet() print('hi from ' .. name) end")?;
+engine.eval_in(&b, "name = 'B'")?;    // its own `name`, `greet` is nil here
+engine.eval_in(&a, "greet()")?;        // hi from A
+```
+
+Reads fall back to the engine's globals, writes stay in the environment. Also `compile_in`, `run_in`, `spawn_in`, `spawn_chunk_in`, and `env.globals()` for the table.
+
+Who's calling: `env.set_data(x)` hangs anything on an environment, `cx.caller_environment()` finds the one the calling function was defined in, then `env.data::<T>()`. Threads get `cx.set_thread_data` / `cx.thread_data`.
+
+```rust
+engine.register("delete_save", |cx: &mut Context<'_>| -> Result<(), ScriptError> {
+    let trusted = cx.caller_environment()
+        .and_then(|env| env.data::<Permissions>())
+        .is_some_and(|p| *p == Permissions::Trusted);
+    if !trusted { return Err(ScriptError::new("not allowed")); }
+    Ok(())
+});
+```
+
+One script per player only needs compiling once:
+
+```rust
+let chunk = engine.compile("character.rhue", &source)?;
+for player in players {
+    let env = engine.create_environment();
+    engine.context().set(env.globals(), "player", player)?;
+    engine.spawn_chunk_in(&env, &chunk)?;
+}
+```
+
+Library tables are shared between environments, which is why `Engine::new` freezes them. `math.floor = nil` errors, `math = {}` is fine (that's the environment's own global).
+
+## Tasks (scripts that wait)
+
+A native pauses a script by returning `ScriptError::yield_with(values)`. Whatever the host passes to `resume` becomes the call's result.
+
+```rust
+use rhue::{Engine, ScriptError, TaskState, Value};
+
+engine.register("ask", |q: String| -> Result<String, ScriptError> {
+    Err(ScriptError::yield_with(vec![Value::from(q)]))
+});
+let mut dialog = engine.spawn("npc.rhue", r#"
+    local name = ask("What's your name?")
+    return "Nice to meet you, " .. name
+"#)?;
+// dialog.state() == TaskState::Suspended(["What's your name?"])
+engine.resume(&mut dialog, vec![Value::from("Aalto")])?;
+// dialog.state() == TaskState::Finished(["Nice to meet you, Aalto"])
+
+engine.resume_error(&mut task, "not found")?;  // the waiting call raises instead, pcall catches it
+```
+
+`TaskState`: `Suspended(Vec<Value>)`, `Finished(Vec<Value>)`, `Paused`. `task.is_finished()`, `task.thread()`. Also `spawn_chunk`, `spawn_function(&f, args)` (runs a handler on its own thread, so it can wait and its errors don't stop others).
+
+`cx.call` runs a script function nested inside the native, so that function can't yield. `ScriptError::call_then` makes the call as if the script had, so the callback can `task.wait` or yield:
+
+```rust
+engine.register("invoke", |handler: Function, args: Variadic<Value>| -> Result<(), ScriptError> {
+    Err(ScriptError::call_then(&handler, args.0, |_cx, results| Variadic(results)))
+});
+```
+
+The `task` library (`engine.open_tasks()`): `task.wait`, `task.delay`, `task.spawn`, `task.defer`, `task.cancel`. Time only moves when the host calls `engine.step(dt)`, which returns the errors from tasks that died. One task erroring doesn't stop the rest. `engine.task_clock()`, `engine.pending_tasks()`.
+
+```rust
+engine.open_tasks();
+engine.spawn("blink.rhue", "while true do light.on = not light.on task.wait(0.5) end")?;
+loop {
+    for error in engine.step(frame_time) { eprint!("{}", error.render(true)); }
+}
+```
+
+Spreading long scripts over frames: with `set_instruction_limit` plus `engine.set_pause_on_budget(true)`, a task that runs out of budget goes `Paused` instead of dying, and the next `resume`/`step` continues from the exact instruction.
+
+Stopping threads:
+- `cx.kill_thread(&thread)` kills it in any state, scripts can't `pcall` out of it. `coroutine.resume` on it gives `false, "thread killed"`.
+- `cx.cancel_thread(&thread)` is the polite one, it dies next time it waits.
+- `cx.thread_end(&thread)` says how a dead one went (`ThreadEnd`: finished, failed, killed, cancelled).
+
+Host-driven coroutines: `cx.create_thread(&f)`, `cx.resume(&co, args)`, `cx.resume_error`, `cx.thread_status(&co)` (`"suspended"`, `"running"`, `"normal"`, `"dead"`), `cx.close_thread`, `cx.current_thread()`.
+
+## Async hosts
+
+```rust
+engine.register_async("fetch", |url: String| async move {
+    let res = reqwest::get(url).await.map_err(|e| e.to_string())?;
+    res.text().await.map_err(|e| e.to_string())
+});
+engine.set_sleep(tokio::time::sleep);    // task.wait on real time
+let page = engine.eval_async(r#"return fetch("https://example.com")"#).await?;
+engine.call_async::<R>(&f, args).await?;
+engine.run_until_idle().await;            // finish whatever task.spawn left running
+```
+
+The script calls it like a normal function and waits. An `Err` raises where it was called. The futures aren't `Send`, so on tokio use a current-thread runtime or a `LocalSet`. Dropping the `eval_async` future cancels the script.
+
+## WebAssembly and clocks
+
+Builds for `wasm32-unknown-unknown`. There's no clock there, so `os.time`, `os.clock` and task timers error until you give one:
+
+```rust
+engine.set_clock(|| Duration::from_secs_f64(js_sys::Date::now() / 1000.0)); // time since the Unix epoch
+```
+
+Works anywhere if you want scripts on a fake clock.
+
+## serde
+
+With the `serde` feature, roughly JSON-shaped:
+
+```rust
+let value = rhue::serde::to_value(&mut engine.context(), &config)?;
+engine.set_global("config", value);
+let config: Config = rhue::serde::from_value(&mut engine.context(), engine.global("config"))?;
+```
+
+## Debug hooks
+
+```rust
+use rhue::{DebugEvent, HookMask};
+
+engine.set_debug_hook(HookMask::new().line(true), |dbg, event| {
+    if let DebugEvent::Line(12) = event {
+        let frame = dbg.frame(0).unwrap();          // StackFrame { function, source, line }
+        for (name, value) in dbg.locals(0) { println!("{name} = {value:?}"); }
+    }
+    Ok(())                                         // Err(msg) stops the script, uncatchable
+});
+engine.clear_debug_hook();
+```
+
+`Debugger` also has `depth`, `stack`, `upvalues`, `eval(level, expr)`, `context`, and `park()` / `can_park()` to stop a task right there without blocking the host (how `rhue-dap` does breakpoints). About 3% slower with no hook set.
+
+## Coming from Rhai
+
+| Rhai | Rhue |
+| --- | --- |
+| `register_fn` | `register` |
+| `register_type_with_name` | `define_class` (one handle, many classes) or `register_type` (one type, one class) |
+| `register_get` / `register_set` / `register_get_set` | `getter`, `setter`, `property`, or `_dyn` / `_with` |
+| `register_indexer_get` | `.index(...)` plus `declare_index` |
+| `register_indexer_set` | nothing, writes to unknown names error |
+| `Dynamic` | `Value` |
+| `FnPtr` / `FnPtr::call` | `Function` / `cx.call`, `engine.call`, `spawn_function` |
+| `NativeCallContext` | `&mut Context` as the first argument |
+| `Scope` | `Environment` (holds globals, not locals) |
+| `AST`, `compile` | `Chunk`, `compile` / `compile_in` |
+| `run_ast_with_scope` | `run_in`, or `spawn_chunk_in` |
+| `call_fn` | `call_global` |
+| `EvalAltResult` | `rhue::Error` for the host, `ScriptError` from a native |
+| `set_max_operations` | `set_instruction_limit` |
+| `set_max_call_levels` | `set_max_call_depth` |
+| `on_progress` | `kill_thread`, `interrupt_handle`, `set_pause_on_budget` |
+| `set_module_resolver` | `set_module_loader` plus the two resolvers |
+| `Engine::new_raw` | `Engine::bare` |
+
+Methods take the object first and scripts call them with `:`, there's no `this`. Rhai arrays and object maps are both tables.
+
+## Coming from mlua
+
+Close to mlua's shape. `Lua` is `Engine`, `create_function` is `register` (or `cx.create_function` for a value), `UserData` is derive or `register_type`, `Lua::load(src).eval()` is `eval`. Scripts get no `load`/`loadstring`, and numbers are always `f64`, there's no separate integer type.
+
+## Common mistakes
+
+- Expecting top-level `local`s to be readable from Rust after `eval`. Use globals.
+- Using `cx.call` for a handler that might `task.wait`. Use `spawn_function` or `ScriptError::call_then`.
+- `create_object` for an object scripts may already have. Use `cx.object` so identity holds.
+- Taking `&mut T` in a method that runs a callback touching the same object. Take `&T`.
+- Forgetting `open_tasks()` and wondering where `task` went.
+- Putting `i64` on an argument that can be fractional.
+- Running async futures on a multi-threaded tokio runtime without a `LocalSet`.
+
+## Tools (all on crates.io)
+
+- `rhue-cli` (command `rhue`): REPL, `rhue FILE`, `rhue -e '...'`, `rhue --check [--definitions host.d.rhue] FILE`, `rhue --strict FILE`, `rhue compile FILE [-o out] [--strict]`, `rhue test [--filter TEXT]`, `rhue fmt [--check] [--indent N] FILES`. `require("a.b")` loads `a/b.rhue` or `a/b/init.rhue` next to the script.
+- `rhue-lsp`: LSP over stdio. Diagnostics, hover, inlay hints, go to definition, references, rename, completion, signature help, semantic tokens, quick fixes, formatting. Reads every `*.d.rhue` at the workspace root, or the `rhue.definitions` setting.
+- `rhue-dap`: Debug Adapter Protocol over stdio. Breakpoints with conditions, hit counts and logpoints, stepping, watches, console eval, hot reload on save.
+
+Neovim, treating `.rhue` as Luau for highlighting:
+
+```lua
+vim.filetype.add({ extension = { rhue = "luau" } })
+vim.lsp.config("rhue", { cmd = { "rhue-lsp" }, filetypes = { "luau" }, root_markers = { ".git" } })
+vim.lsp.enable("rhue")
+```
+
+
+==============================================================================
+PART 2: THE RHUE SIDE (the language)
+==============================================================================
+
+Rhue is Luau. Same syntax, same gradual types, same standard library where it makes sense in a sandbox. Files end in `.rhue`, definitions files in `.d.rhue`, compiled chunks in `.rhuec`. Write it like modern Luau and it'll almost always just work. The differences are listed at the end of this part.
+
+## Syntax at a glance
+
+```lua
+--!strict
+local name = "Aalto"                     -- locals, always prefer them
+local n = 10
+n += 1                                   -- compound assignment: += -= *= /= //= %= ^= ..=
+print(`hello {name}, n is {n}`)          -- string interpolation with backticks
+print("a" .. "b", #"abc", 7 // 2, 7 % 3, 2 ^ 10)   -- ab  3  3  1  1024
+
+local label = if n > 5 then "big" else "small"    -- if expression
+
+for i = 1, 10, 2 do end                  -- numeric for
+for i, v in { "a", "b" } do end          -- generic for straight over a table, no ipairs needed
+for k, v in pairs(t) do end              -- pairs and ipairs work too
+while cond do end
+repeat until cond
+
+for _, v in list do
+    if v == 0 then continue end          -- continue
+    if v < 0 then break end
+end
+
+local function add(a: number, b: number): number
+    return a + b
+end
+
+local t = { 1, 2, 3, key = "value", ["with space"] = true }
+local x, y = 1, 2
+local function multi() return 1, 2, 3 end
+local function varargs(...) return select("#", ...), ... end
+
+-- comments
+--[[ block comment ]]
+local s = [[long
+string]]
+```
+
+Numbers are always 64-bit floats. Strings are UTF-8, indexed from 1. Tables are indexed from 1. `nil` and `false` are falsy, everything else (including `0` and `""`) is truthy. `~=` is not-equal.
+
+## Types
+
+Off unless a file opts in. The first line picks the mode:
+
+- `--!strict` checks everything, infers what it can
+- `--!nonstrict` checks, but unannotated things are `any`
+- `--!nocheck` (or nothing) doesn't check
+
+A chunk with type errors doesn't run, the error comes back like a syntax error. Types never change how code runs, and anything the checker accepts without an `:: any` can't hit a type error at runtime.
+
+```lua
+--!strict
+type Item = { name: string, price: number, tags: {string}? }
+export type Point = { x: number, y: number }   -- visible to whoever requires this module
+
+local function total(items: {Item}): number
+    local sum = 0
+    for _, item in items do sum += item.price end
+    return sum
+end
+
+local function firstTag(item: Item): string
+    if not item.tags then          -- without this: "Value of type '{string}?' could be nil"
+        return "untagged"
+    end
+    return item.tags[1]
+end
+
+local maybe: number? = nil          -- optional, same as number | nil
+local either: string | number = 3   -- union
+local both: A & B                   -- intersection
+local f: (number, string) -> boolean
+local d: { [string]: number }       -- dictionary
+local arr: { number }               -- array
+local v = something :: number       -- cast
+local k: "on" | "off" = "on"        -- singleton types
+local t: typeof(other)              -- type of a value
+```
+
+Generics, type packs and defaults:
+
+```lua
+--!strict
+local function first<T>(list: {T}): T? return list[1] end
+
+local function call<A..., R...>(f: (A...) -> R..., ...: A...): R...
+    return f(...)
+end
+local n: number = call(math.max, 1, 5)
+
+type Callback<A...> = (A...) -> ()
+type Box<T = number> = { value: T }
+local onHit: Callback<string, number> = function(who, damage) end
+```
+
+Read-only and write-only properties:
+
+```lua
+type Config = { read name: string, write log: (string) -> () }
+```
+
+Narrowing works with `if x then`, `if x ~= nil`, `type(x) == "string"`, `typeof(x) == "Player"`, and through `and`/`or`. In strict mode, `local x` with no value gets its type from what's assigned to it later. `local x = nil` stays `any`.
+
+Host functions and classes have types too, from their Rust signatures or the host's definitions file, so strict scripts get checked against the host's API.
+
+## Functions and closures
+
+```lua
+local function counter()
+    local n = 0
+    return function() n += 1 return n end
+end
+local next = counter()
+next() next()
+print(next())                -- 3
+```
+
+Tail calls are real tail calls. Default recursion cap is 10,000 deep (the host can change it).
+
+## Classes and metatables
+
+The usual Luau pattern, and the checker understands it:
+
+```lua
+--!strict
+local Account = {}
+Account.__index = Account
+
+function Account.new(owner: string, balance: number)
+    return setmetatable({ owner = owner, balance = balance }, Account)
+end
+
+function Account:deposit(n: number)
+    self.balance += n               -- `self` is typed
+end
+
+function Account.__add(a, b)
+    return Account.new(`{a.owner}&{b.owner}`, a.balance + b.balance)
+end
+
+Account.__tostring = function(a) return `{a.owner}: ${a.balance}` end
+
+local joint = Account.new("Aalto", 10) + Account.new("Fern", 5)
+joint:deposit(1)
+print(joint)                        -- Aalto&Fern: $16
+```
+
+Inheritance through `__index` chains works and is typed. Fields only a method adds come out optional.
+
+Metamethods: `__index`, `__newindex`, `__call`, `__tostring`, `__len`, `__concat`, `__unm`, `__add`, `__sub`, `__mul`, `__div`, `__idiv`, `__mod`, `__pow`, `__eq`, `__lt`, `__le`, `__iter`, `__metatable`, `__mode`.
+
+- `__iter` makes `for k, v in obj do` work.
+- `__mode = "k"`, `"v"` or `"kv"` makes a table weak. Strings and numbers never get cleared out.
+- `__metatable` locks `getmetatable`. Host objects come locked.
+- Strings share a metatable, so `s:upper()` works.
+
+`obj:method(x)` is `obj.method(obj, x)`.
+
+## Coroutines
+
+```lua
+local function range(n)
+    return coroutine.wrap(function()
+        for i = 1, n do coroutine.yield(i) end
+    end)
+end
+for i in range(3) do print(i) end      -- 1 2 3
+
+local co = coroutine.create(function(a)
+    local b = coroutine.yield(a * 2)
+    return a + b
+end)
+print(coroutine.resume(co, 5))         -- true  10
+print(coroutine.resume(co, 1))         -- true  6
+print(coroutine.status(co))            -- dead
+```
+
+You can yield inside `pcall` and metamethods. You can't yield inside a callback a native is running (a `table.sort` comparator, for example).
+
+## Errors
+
+```lua
+local ok, err = pcall(function() error("nope") end)        -- false  "file:1: nope"
+local ok, err = pcall(error, { code = 42 })                -- any value can be an error
+xpcall(f, function(e) return debug.traceback(e) end)
+assert(x > 0, "x must be positive")
+error("msg", 2)                                            -- level 2 blames the caller
+```
+
+Running out of instructions or memory, and being killed by the host, can't be caught by `pcall`.
+
+## Patterns and strings
+
+Lua 5.4 patterns, byte-based like Lua's (not regex):
+
+```lua
+local k, v = ("retries = 3"):match("^(%w+)%s*=%s*(%d+)$")     -- "retries", "3"
+for word in ("the quick brown fox"):gmatch("%a+") do print(word) end
+print(("$name is $age"):gsub("%$(%w+)", { name = "Aalto", age = 3 }))   -- Aalto is 3   2
+print(("hello world"):gsub("%w+", string.upper))                       -- HELLO WORLD  2
+local parts = ("a,b,c"):split(",")                                     -- { "a", "b", "c" }
+print(string.format("%5.2f|%s|%d|%q", 3.14159, "x", 42, "hi"))         --  3.14|x|42|"hi"
+```
+
+Classes: `%a %d %l %u %s %w %x %p %c %g`, uppercase negates. `.` any byte, `*` `+` `-` `?` quantifiers, `^` `$` anchors, `%b()` balanced, `%f[set]` frontier, captures with `()`, `%1` back-references.
+
+Escapes in strings: `\n \t \\ \" \' \xNN \u{NNNN}`, decimal `\NNN`, and `\z` to skip the spaces after it. A `\` right before a line break keeps the line break in the string. Quoted strings can't otherwise span lines, use `[[...]]` for that. An escape that makes invalid UTF-8 (like `"\xff"`) is a compile error.
+
+## Buffers, bits, vectors, frozen tables
+
+```lua
+local header = buffer.create(8)
+buffer.writeu32(header, 0, 0x52485545)           -- little-endian, offsets from 0
+buffer.writeu16(header, 4, 18)
+buffer.writebits(header, 48, 3, 5)
+print(buffer.readu16(header, 4), bit32.extract(buffer.readu32(header, 0), 24, 8))  -- 18  82
+
+local Config = table.freeze({ retries = 3 })
+Config.retries = 4                               -- error: attempt to modify a readonly table
+local mine = table.clone(Config)                 -- shallow, writable
+
+--!strict
+local function step(p: vector, vel: vector, dt: number): vector
+    return p + vel * dt
+end
+local p = step(vector.zero, vector.create(3, 0, 4), 0.5)   -- 1.5, 0, 2
+print(p.x, vector.magnitude(p))
+```
+
+Buffers are bounds-checked and count against the memory limit. Vectors are three f32s stored in the value (no allocation), with `+ - * /` and `.x .y .z`. Binary data goes in buffers since there's no `string.pack`.
+
+## Modules
+
+A module is a file that returns a value, usually a table:
+
+```lua
+-- geometry.rhue
+--!strict
+local M = {}
+export type Rect = { w: number, h: number }
+function M.area(r: Rect): number return r.w * r.h end
+return M
+```
+
+```lua
+-- main.rhue
+--!strict
+local geometry = require("geometry")    -- typed, `geometry.Rect` works as a type
+print(geometry.area({ w = 3, h = 4 }))
+```
+
+`require` runs a module once and caches it. Where modules come from is the host's call. With the CLI, `require("a.b")` finds `a/b.rhue` or `a/b/init.rhue` next to the script. Cycles are an error.
+
+## Standard library
+
+Base functions: `print`, `type`, `typeof`, `tostring`, `tonumber`, `pairs`, `ipairs`, `next`, `select`, `error`, `assert`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `setmetatable`, `getmetatable`, `unpack`, `collectgarbage`, `require`.
+
+Libraries, exactly what's in them:
+
+- `coroutine`: close, create, isyieldable, resume, running, status, wrap, yield
+- `table`: clear, clone, concat, create, find, freeze, insert, isfrozen, move, pack, remove, sort, unpack
+- `string`: byte, char, find, format, gmatch, gsub, len, lower, match, rep, reverse, split, sub, upper
+- `math`: abs, ceil, clamp, cos, exp, floor, fmod, huge, lerp, log, max, min, noise, pi, random, randomseed, round, sign, sin, sqrt, tan
+- `utf8`: char, codepoint, codes, len, offset
+- `os`: clock, date, difftime, time (dates are UTC)
+- `bit32`: arshift, band, bnot, bor, btest, bxor, byteswap, countlz, countrz, extract, lrotate, lshift, replace, rrotate, rshift
+- `buffer`: copy, create, fill, fromstring, len, readbits, readf32, readf64, readi8, readi16, readi32, readu8, readu16, readu32, readstring, tostring, writebits, writef32, writef64, writei8, writei16, writei32, writeu8, writeu16, writeu32, writestring
+- `vector`: abs, angle, ceil, clamp, create, cross, dot, floor, magnitude, max, min, normalize, one, sign, zero
+- `debug`: info, traceback
+- `task` (only if the host opened it): wait, delay, spawn, defer, cancel
+
+Not there, don't use them: `io`, `load`, `loadstring`, `dofile`, `getfenv`, `setfenv`, `_G`, `_VERSION`, `newproxy`, `gcinfo`, `string.pack`, `string.unpack`, and `math.asin`/`acos`/`atan`/`atan2`/`sinh`/`cosh`/`tanh`/`log10`/`modf`/`frexp`/`ldexp`/`pow` (use `^` for powers). Host functions and globals are whatever the host registered, check its `.d.rhue` file.
+
+## The task library
+
+Only when the host calls `open_tasks()`. Time moves when the host steps it, usually once a frame.
+
+```lua
+task.wait(0.5)                              -- pause this script for half a second
+local t = task.delay(2, function() print("later") end)
+task.spawn(function() print("now, on its own thread") end)
+task.defer(function() print("after the current work") end)
+task.cancel(t)
+```
+
+## Tests (rhue test)
+
+Files named `*_test.rhue` or `*.test.rhue`, each in its own engine:
+
+```lua
+--!strict
+local cart = require("lib.cart")
+
+describe("cart", function()
+    test("totals prices", function()
+        expect(cart.total({ { price = 2 }, { price = 3 } })).toBe(5)
+    end)
+    test("rejects negative prices", function()
+        expect(function() cart.total({ { price = -1 } }) end).toThrow("negative")
+    end)
+end)
+```
+
+Matchers include `toBe`, `toEqual`, `toThrow`, `toBeCloseTo`, and `.never` to negate. All typed.
+
+## Differences from Luau
+
+- Strings are UTF-8. An escape making invalid UTF-8 is a compile error, not a byte string. So no `string.pack`/`unpack`, binary goes in buffers.
+- `os` only has `time`, `clock`, `date`, `difftime`, and dates are UTC (no time zone database).
+- No `io`, no `load`/`loadstring`, no `getfenv`/`setfenv`, no `_G`. `require` never reads files on its own.
+- Strict code with a type error doesn't run, the error comes back from compile like a syntax error.
+- The math library is smaller (see the list above).
+- The REPL keeps `local`s between entries.
+- `@` is a token (used in `.d.rhue` files for `@class`), so a script with a stray `@` gets a parse error.
+
+## Style
+
+`rhue fmt` keeps your line breaks and comments and only fixes spacing and indentation, tabs by default (`--indent 4` for spaces). Prefer `local` everywhere, `--!strict` at the top of anything that isn't a throwaway, `for _, v in t do` over `ipairs`, and string interpolation over long `..` chains.
