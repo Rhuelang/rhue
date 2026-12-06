@@ -45,6 +45,10 @@ impl Regs {
 
     /// The registers, as the array they always were.
     ///
+    /// Takes `self` by value and hands back whatever lifetime the caller asks
+    /// for, since the reference points into the stack and was never tied to
+    /// the `Regs` (it's just a copied pointer).
+    ///
     /// # Safety
     ///
     /// No write to the stack through anything but this window, and nothing
@@ -52,7 +56,7 @@ impl Regs {
     /// reference has to be gone before anything else touches the stack.
     #[inline(always)]
     #[allow(unsafe_code)]
-    pub(crate) unsafe fn window(&self) -> &mut [Value; REG_WINDOW] {
+    pub(crate) unsafe fn window<'a>(self) -> &'a mut [Value; REG_WINDOW] {
         // SAFETY: `new` checked the stack had REG_WINDOW slots from `at`, the
         // caller promises it hasn't moved or been written around us since, and
         // that this is the only reference into it while it lives
