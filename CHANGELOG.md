@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.3.0] - 2026-12-05
+
+Things a big host needed. Errors hand out their stack as data, the collector can run when the host says or a little at a time, tasks can pause where they run out instead of dying and debuggers can park them, `require` types and takes host values, and natives can call script functions that yield. Editor features keep working while a file doesn't parse, and starting a thread costs about a third less. It's a minor, everything that worked on 3.2 works the same, and saved chunks are still format 6.
 
 - Feat: `Error::traceback()` gives a runtime error's stack as frames (function, source, line), innermost first, so a host can link each one to its script instead of parsing the rendered text. Empty for errors that never ran.
 - Feat: `Engine::set_auto_gc(false)` stops the collector from running on its own, so a host can call `gc()` between frames instead. Going over the memory limit and `collectgarbage()` still collect.
