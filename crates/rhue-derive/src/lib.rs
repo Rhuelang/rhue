@@ -1,6 +1,8 @@
 //! `#[derive(UserData)]` for Rhue. Use it through the `rhue` crate, which
 //! re-exports it. `rhue::UserData` has what it generates.
 
+#![forbid(unsafe_code)]
+
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;

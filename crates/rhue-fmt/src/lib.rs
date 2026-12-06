@@ -26,6 +26,8 @@
 //! property test checks that inputs that only differ in spacing and
 //! indentation format the same.
 
+#![forbid(unsafe_code)]
+
 use rhue_common::Diagnostic;
 use rhue_lexer::Token;
 

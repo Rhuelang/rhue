@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: Scripts run faster. The VM reaches a frame's registers through a pointer instead of a bounds-checked slice, which takes 3 to 10% off most benchmarks (`loops` −9.7%, `fib` −5.5%, `methods` −5.6%). It's the one bit of `unsafe` in Rhue, kept to `rhue-vm/src/regs.rs`, checked by Miri and by a debug-build guard.
+
 ## [3.5.0] - 2026-12-10
 
 Strings are bytes now, like Luau's, so `"\xff"` and `string.char(200)` are one byte each, and `string.pack`/`unpack` are in for binary data. It's a minor: valid UTF-8 text works the same as on 3.4, and hosts only see the new `Value::Bytes` for strings that aren't. Saved chunks are format 7, and older ones still load. What can change a script's output is below under Changed.

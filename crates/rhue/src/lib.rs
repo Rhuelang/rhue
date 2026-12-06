@@ -152,6 +152,7 @@
 //! ```
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 mod asyncs;
 mod chunk;
