@@ -182,12 +182,12 @@ fn verify_one(proto: &Proto, is_main: bool) -> Result<(), VerifyError> {
                 .ok_or_else(|| err(format!("no constant K{k}")))
         };
         let string_constant = |k: usize| match constant(k)? {
-            Constant::String(_) => Ok(()),
+            Constant::String(_) | Constant::Bytes(_) => Ok(()),
             Constant::Number(_) => Err(err(format!("K{k} must be a string"))),
         };
         let number_constant = |k: usize| match constant(k)? {
             Constant::Number(_) => Ok(()),
-            Constant::String(_) => Err(err(format!("K{k} must be a number"))),
+            Constant::String(_) | Constant::Bytes(_) => Err(err(format!("K{k} must be a number"))),
         };
         let mut jump = |by: i32| {
             let target = pc as i64 + 1 + by as i64;

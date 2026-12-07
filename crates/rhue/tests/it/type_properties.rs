@@ -397,7 +397,7 @@ fn other_chunk_formats_are_refused() {
         let mut old = bytes.clone();
         old[MAGIC.len()] = version;
         let err = Engine::new().add_module_bytes("m", &old).unwrap_err();
-        assert!(err.to_string().contains("reads formats 4 to 6"), "{err}");
+        assert!(err.to_string().contains("reads formats 4 to 7"), "{err}");
     }
 }
 

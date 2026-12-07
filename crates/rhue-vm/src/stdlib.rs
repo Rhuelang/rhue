@@ -105,16 +105,38 @@ pub(crate) fn install(vm: &mut Vm) {
             ("sub", Rc::new(string_sub)),
             (
                 "upper",
-                Rc::new(|ctx, args| string_map(ctx, args, "upper", |s| s.to_uppercase())),
+                Rc::new(|ctx, args| {
+                    string_map(
+                        ctx,
+                        args,
+                        "upper",
+                        str::to_uppercase,
+                        <[u8]>::to_ascii_uppercase,
+                    )
+                }),
             ),
             (
                 "lower",
-                Rc::new(|ctx, args| string_map(ctx, args, "lower", |s| s.to_lowercase())),
+                Rc::new(|ctx, args| {
+                    string_map(
+                        ctx,
+                        args,
+                        "lower",
+                        str::to_lowercase,
+                        <[u8]>::to_ascii_lowercase,
+                    )
+                }),
             ),
             (
                 "reverse",
                 Rc::new(|ctx, args| {
-                    string_map(ctx, args, "reverse", |s| s.chars().rev().collect())
+                    string_map(
+                        ctx,
+                        args,
+                        "reverse",
+                        |s| s.chars().rev().collect(),
+                        |b| b.iter().rev().copied().collect(),
+                    )
                 }),
             ),
             ("rep", Rc::new(string_rep)),
@@ -126,6 +148,9 @@ pub(crate) fn install(vm: &mut Vm) {
             ("gsub", Rc::new(crate::strpat::string_gsub)),
             ("split", Rc::new(string_split)),
             ("format", Rc::new(string_format)),
+            ("pack", Rc::new(crate::strpack::string_pack)),
+            ("unpack", Rc::new(crate::strpack::string_unpack)),
+            ("packsize", Rc::new(crate::strpack::string_packsize)),
         ],
     );
     let Value::Table(string_ref) = string else {
@@ -408,6 +433,20 @@ pub(crate) fn text_arg(
     }
 }
 
+/// [`text_arg`] in bytes, exactly what the string holds.
+pub(crate) fn bytes_arg(
+    ctx: &NativeCtx<'_>,
+    args: &[Value],
+    i: usize,
+    fname: &str,
+) -> Result<Vec<u8>, NativeError> {
+    match args.get(i).copied().unwrap_or(Value::Nil) {
+        Value::String(s) => Ok(ctx.heap().bytes(s).to_vec()),
+        Value::Number(n) => Ok(rhue_bytecode::format_number(n).into_bytes()),
+        other => Err(bad_arg(i + 1, fname, "string", other)),
+    }
+}
+
 /// A table argument the function's going to change, so not a frozen one.
 fn writable_arg(
     ctx: &NativeCtx<'_>,
@@ -650,7 +689,7 @@ fn rawset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn rawlen(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     match arg(args, 0, "rawlen")? {
         Value::Table(t) => Ok(smallvec![Value::Number(ctx.heap().table(t).len() as f64)]),
-        Value::String(s) => Ok(smallvec![Value::Number(ctx.heap().get(s).len() as f64)]),
+        Value::String(s) => Ok(smallvec![Value::Number(ctx.heap().bytes(s).len() as f64)]),
         other => Err(bad_arg(1, "rawlen", "table or string", other)),
     }
 }
@@ -802,13 +841,14 @@ fn table_remove(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "concat")?;
     let sep = match args.get(1) {
-        None | Some(Value::Nil) => String::new(),
-        Some(_) => text_arg(ctx, args, 1, "concat")?,
+        None | Some(Value::Nil) => Vec::new(),
+        Some(_) => bytes_arg(ctx, args, 1, "concat")?,
     };
+    let sep = String::from_utf8(sep).map_err(|e| e.into_bytes());
     let n = ctx.heap().table(t).len() as i64;
     let i = opt_int(args, 2, "concat", 1)?;
     let j = opt_int(args, 3, "concat", n)?;
-    let mut out = String::new();
+    let mut out = StrBuf::default();
     for k in i..=j {
         // charged as it goes, a huge j only costs what's actually there before
         // the loop hits a hole and errors
@@ -816,7 +856,10 @@ fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         // checked as it grows (the final size isn't known up front)
         ctx.reserve(out.len())?;
         match ctx.heap().table(t).get(Value::Number(k as f64)) {
-            Value::String(s) => out.push_str(ctx.heap().get(s)),
+            Value::String(s) => match ctx.heap().text(s) {
+                Some(text) => out.push_str(text),
+                None => out.push_bytes(ctx.heap().bytes(s)),
+            },
             Value::Number(x) => out.push_str(&rhue_bytecode::format_number(x)),
             other => {
                 return Err(format!(
@@ -827,10 +870,62 @@ fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             }
         }
         if k < j {
-            out.push_str(&sep);
+            match &sep {
+                Ok(text) => out.push_str(text),
+                Err(bytes) => out.push_bytes(bytes),
+            }
         }
     }
-    Ok(smallvec![ctx.string(&out)])
+    Ok(smallvec![out.finish(ctx)])
+}
+
+/// A string being built that stays a `String` until a piece that isn't UTF-8
+/// shows up, so joining text never has to check it all again at the end.
+enum StrBuf {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl Default for StrBuf {
+    fn default() -> Self {
+        StrBuf::Text(String::new())
+    }
+}
+
+impl StrBuf {
+    fn len(&self) -> usize {
+        match self {
+            StrBuf::Text(t) => t.len(),
+            StrBuf::Bytes(b) => b.len(),
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        match self {
+            StrBuf::Text(t) => t.push_str(s),
+            StrBuf::Bytes(b) => b.extend_from_slice(s.as_bytes()),
+        }
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        match self {
+            StrBuf::Text(t) => {
+                let mut b = std::mem::take(t).into_bytes();
+                b.extend_from_slice(bytes);
+                *self = StrBuf::Bytes(b);
+            }
+            StrBuf::Bytes(b) => b.extend_from_slice(bytes),
+        }
+    }
+
+    // halves of a character can still add up to text, `string_from_bytes`
+    // sorts that out
+    fn finish(self, ctx: &mut NativeCtx<'_>) -> Value {
+        match self {
+            StrBuf::Text(t) => ctx.string(&t),
+            StrBuf::Bytes(b) => ctx.string_from_bytes(&b),
+        }
+    }
 }
 
 fn table_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -1034,19 +1129,36 @@ fn merge_sort(
 // ─ string ────────────────────────────────────────────────────────────────────
 
 fn string_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "len")?;
+    let s = bytes_arg(ctx, args, 0, "len")?;
     Ok(smallvec![Value::Number(s.len() as f64)])
 }
 
+/// `upper`, `lower` and `reverse`: `text` for UTF-8 strings, `bytes` (ASCII
+/// only, like Luau) for the rest.
 fn string_map(
     ctx: &mut NativeCtx<'_>,
     args: &[Value],
     fname: &str,
-    f: impl Fn(&str) -> String,
+    text: impl Fn(&str) -> String,
+    bytes: impl Fn(&[u8]) -> Vec<u8>,
 ) -> R {
-    let s = text_arg(ctx, args, 0, fname)?;
-    let out = f(&s);
-    Ok(smallvec![ctx.string(&out)])
+    // text in, text out, so only the bytes side needs checking again
+    if let Some(&Value::String(s)) = args.first() {
+        let out = match ctx.heap().text(s) {
+            Some(t) => Ok(text(t)),
+            None => Err(bytes(ctx.heap().bytes(s))),
+        };
+        return Ok(smallvec![match out {
+            Ok(t) => ctx.string(&t),
+            Err(b) => ctx.string_from_bytes(&b),
+        }]);
+    }
+    let s = bytes_arg(ctx, args, 0, fname)?;
+    let out = match std::str::from_utf8(&s) {
+        Ok(t) => ctx.string(&text(t)),
+        Err(_) => ctx.string_from_bytes(&bytes(&s)),
+    };
+    Ok(smallvec![out])
 }
 
 /// Lua's index rules: negative counts from the end, then clamp to the string.
@@ -1067,21 +1179,28 @@ pub(crate) fn byte_range(len: usize, i: i64, j: i64) -> (usize, usize) {
 }
 
 fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "sub")?;
+    // bytes, like Luau, so a cut through a character keeps the bytes it got
+    if let Some(&Value::String(s)) = args.first() {
+        let i = opt_int(args, 1, "sub", 1)?;
+        let j = opt_int(args, 2, "sub", -1)?;
+        let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
+        return Ok(smallvec![Value::String(
+            ctx.heap_mut().intern_slice(s, a, b)
+        )]);
+    }
+    let s = bytes_arg(ctx, args, 0, "sub")?;
     let i = opt_int(args, 1, "sub", 1)?;
     let j = opt_int(args, 2, "sub", -1)?;
     let (a, b) = byte_range(s.len(), i, j);
-    // Rhue strings are UTF-8, a cut through a character becomes U+FFFD
-    let out = String::from_utf8_lossy(&s.as_bytes()[a..b]).into_owned();
-    Ok(smallvec![ctx.string(&out)])
+    Ok(smallvec![ctx.string_from_bytes(&s[a..b])])
 }
 
 fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "rep")?;
+    let s = bytes_arg(ctx, args, 0, "rep")?;
     let n = int(args, 1, "rep")?.max(0) as usize;
     let sep = match args.get(2) {
-        None | Some(Value::Nil) => String::new(),
-        Some(_) => text_arg(ctx, args, 2, "rep")?,
+        None | Some(Value::Nil) => Vec::new(),
+        Some(_) => bytes_arg(ctx, args, 2, "rep")?,
     };
     let size = (s.len() + sep.len()).saturating_mul(n);
     if size > 1 << 28 {
@@ -1093,113 +1212,131 @@ fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     }
     ctx.reserve(size)?;
     ctx.charge(n as u64 + size as u64 / 64)?;
-    let mut out = String::with_capacity(size);
+    let mut out = Vec::with_capacity(size);
     for i in 0..n {
         if i > 0 {
-            out.push_str(&sep);
+            out.extend_from_slice(&sep);
         }
-        out.push_str(&s);
+        out.extend_from_slice(&s);
     }
-    Ok(smallvec![ctx.string(&out)])
+    Ok(smallvec![ctx.string_from_bytes(&out)])
 }
 
 fn string_byte(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "byte")?;
+    let s = bytes_arg(ctx, args, 0, "byte")?;
     let i = opt_int(args, 1, "byte", 1)?;
     let j = opt_int(args, 2, "byte", i)?;
     let (a, b) = byte_range(s.len(), i, j);
-    Ok(s.as_bytes()[a..b]
-        .iter()
-        .map(|&c| Value::Number(c as f64))
-        .collect())
+    Ok(s[a..b].iter().map(|&c| Value::Number(c as f64)).collect())
 }
 
 fn string_char(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let mut out = String::new();
+    let mut out = Vec::with_capacity(args.len());
     for i in 0..args.len() {
         let c = int(args, i, "char")?;
-        // Rhue strings are UTF-8, so values are code points (0..=255 match Lua
-        // for ASCII, 128..=255 become the Latin-1 characters)
-        let ch = u32::try_from(c)
-            .ok()
-            .and_then(char::from_u32)
-            .filter(|_| c <= 255)
-            .ok_or_else(|| {
-                NativeError::Message(format!(
-                    "invalid argument #{} to 'char' (value out of range)",
-                    i + 1
-                ))
-            })?;
-        out.push(ch);
+        let byte = u8::try_from(c).map_err(|_| {
+            NativeError::Message(format!(
+                "invalid argument #{} to 'char' (value out of range)",
+                i + 1
+            ))
+        })?;
+        out.push(byte);
     }
-    Ok(smallvec![ctx.string(&out)])
+    Ok(smallvec![ctx.string_from_bytes(&out)])
 }
 
 fn string_split(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "split")?;
+    let s = bytes_arg(ctx, args, 0, "split")?;
     let sep = match args.get(1) {
-        None | Some(Value::Nil) => ",".to_string(),
-        Some(_) => text_arg(ctx, args, 1, "split")?,
+        None | Some(Value::Nil) => b",".to_vec(),
+        Some(_) => bytes_arg(ctx, args, 1, "split")?,
     };
-    let parts: Vec<String> = if sep.is_empty() {
-        s.chars().map(String::from).collect()
+    let parts: Vec<&[u8]> = if sep.is_empty() {
+        // characters for text, bytes for anything else
+        match std::str::from_utf8(&s) {
+            Ok(t) => t
+                .char_indices()
+                .map(|(i, c)| &s[i..i + c.len_utf8()])
+                .collect(),
+            Err(_) => s.chunks(1).collect(),
+        }
     } else {
-        s.split(sep.as_str()).map(String::from).collect()
+        split_bytes(&s, &sep)
     };
     let mut t = Table::with_capacity(parts.len(), 0);
     for (i, p) in parts.iter().enumerate() {
-        let v = ctx.string(p);
+        let v = ctx.string_from_bytes(p);
         let _ = t.set(Value::Number((i + 1) as f64), v);
     }
     Ok(smallvec![ctx.new_table(t)])
 }
 
+/// `s` cut at every `sep` (which isn't empty), like `str::split`.
+fn split_bytes<'a>(s: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + sep.len() <= s.len() {
+        if &s[i..i + sep.len()] == sep {
+            parts.push(&s[start..i]);
+            i += sep.len();
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
 /// `string.format` with `%d %i %u %c %x %X %o %e %E %f %g %G %q %s %%`,
-/// flags `-+ #0`, width and precision.
+/// flags `-+ #0`, width and precision. Works in bytes, so strings that aren't
+/// UTF-8 go through as they are. Widths and `%.Ns` count characters for text
+/// and bytes for everything else.
 fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let fmt = text_arg(ctx, args, 0, "format")?;
-    let mut out = String::new();
-    let mut chars = fmt.chars().peekable();
+    let fmt = bytes_arg(ctx, args, 0, "format")?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut at = 0;
+    let peek = |at: usize| fmt.get(at).copied();
     let mut argn = 1;
-    while let Some(c) = chars.next() {
-        if c != '%' {
+    while let Some(c) = peek(at) {
+        at += 1;
+        if c != b'%' {
             out.push(c);
             continue;
         }
         let mut flags = String::new();
-        while let Some(&f) = chars.peek() {
-            if "-+ #0".contains(f) {
-                flags.push(f);
-                chars.next();
-            } else {
-                break;
-            }
+        while let Some(f) = peek(at).filter(|f| b"-+ #0".contains(f)) {
+            flags.push(f as char);
+            at += 1;
         }
-        let mut width = String::new();
-        while let Some(&d) = chars.peek().filter(|c| c.is_ascii_digit()) {
-            width.push(d);
-            chars.next();
+        let mut width = 0usize;
+        while let Some(d) = peek(at).filter(u8::is_ascii_digit) {
+            width = width.saturating_mul(10).saturating_add((d - b'0') as usize);
+            at += 1;
         }
         let mut precision: Option<usize> = None;
-        if chars.peek() == Some(&'.') {
-            chars.next();
-            let mut p = String::new();
-            while let Some(&d) = chars.peek().filter(|c| c.is_ascii_digit()) {
-                p.push(d);
-                chars.next();
+        if peek(at) == Some(b'.') {
+            at += 1;
+            let mut p = 0usize;
+            while let Some(d) = peek(at).filter(u8::is_ascii_digit) {
+                p = p.saturating_mul(10).saturating_add((d - b'0') as usize);
+                at += 1;
             }
-            precision = Some(p.parse().unwrap_or(0));
+            precision = Some(p);
         }
-        let Some(conv) = chars.next() else {
+        let Some(conv) = peek(at) else {
             return Err("invalid conversion '%' to 'format'".into());
         };
+        at += 1;
+        let conv = conv as char;
         if conv == '%' {
-            out.push('%');
+            out.push(b'%');
             continue;
         }
         let i = argn;
         argn += 1;
-        let body = match conv {
+        let body: Vec<u8> = match conv {
             'd' | 'i' | 'u' => {
                 let n = num(args, i, "format")?;
                 if !rhue_bytecode::is_integer(n) {
@@ -1215,14 +1352,10 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                         s.insert(0, '0');
                     }
                 }
-                sign(n < 0.0, &flags) + &s
+                (sign(n < 0.0, &flags) + &s).into_bytes()
             }
-            'c' => {
-                let n = int(args, i, "format")?;
-                char::from_u32(n as u32)
-                    .map(String::from)
-                    .unwrap_or_default()
-            }
+            // a byte, like C's
+            'c' => vec![int(args, i, "format")? as u8],
             'x' | 'X' | 'o' => {
                 let n = int(args, i, "format")?;
                 let s = match conv {
@@ -1230,7 +1363,7 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                     'X' => format!("{:X}", n),
                     _ => format!("{:o}", n),
                 };
-                if flags.contains('#') && n != 0 {
+                let s = if flags.contains('#') && n != 0 {
                     (match conv {
                         'x' => "0x",
                         'X' => "0X",
@@ -1240,60 +1373,73 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                         + &s
                 } else {
                     s
-                }
+                };
+                s.into_bytes()
             }
             'f' | 'F' => {
                 let n = num(args, i, "format")?;
-                sign(n < 0.0, &flags) + &format!("{:.*}", precision.unwrap_or(6), n.abs())
+                (sign(n < 0.0, &flags) + &format!("{:.*}", precision.unwrap_or(6), n.abs()))
+                    .into_bytes()
             }
             'e' | 'E' => {
                 let n = num(args, i, "format")?;
                 let s = c_exponent(n.abs(), precision.unwrap_or(6));
                 let s = if conv == 'E' { s.to_uppercase() } else { s };
-                sign(n < 0.0, &flags) + &s
+                (sign(n < 0.0, &flags) + &s).into_bytes()
             }
             'g' | 'G' => {
                 let n = num(args, i, "format")?;
                 let s = c_general(n.abs(), precision.unwrap_or(6), flags.contains('#'));
                 let s = if conv == 'G' { s.to_uppercase() } else { s };
-                sign(n < 0.0, &flags) + &s
+                (sign(n < 0.0, &flags) + &s).into_bytes()
             }
             's' => {
                 let v = arg(args, i, "format")?;
-                let s = ctx.display(v);
-                match precision {
-                    Some(p) => s.chars().take(p).collect(),
-                    None => s,
+                let s = match v {
+                    Value::String(sr) => ctx.heap().bytes(sr).to_vec(),
+                    other => ctx.display(other).into_bytes(),
+                };
+                match (precision, std::str::from_utf8(&s)) {
+                    (Some(p), Ok(text)) => text.chars().take(p).collect::<String>().into_bytes(),
+                    (Some(p), Err(_)) => s[..p.min(s.len())].to_vec(),
+                    (None, _) => s,
                 }
             }
             'q' => {
                 let v = arg(args, i, "format")?;
                 match v {
-                    Value::String(sr) => quote(ctx.heap().get(sr)),
-                    other => ctx.display(other),
+                    Value::String(sr) => quote(ctx.heap().bytes(sr)),
+                    other => ctx.display(other).into_bytes(),
                 }
             }
             other => return Err(format!("invalid conversion '%{other}' to 'format'").into()),
         };
-        let width: usize = width.parse().unwrap_or(0);
-        let pad = width.saturating_sub(body.chars().count());
-        if flags.contains('-') {
-            out.push_str(&body);
-            out.extend(std::iter::repeat_n(' ', pad));
-        } else if flags.contains('0') && "dioxXuefgEG".contains(conv) {
-            let (sign_part, digits) = match body.chars().next() {
-                Some(c @ ('-' | '+' | ' ')) => (c.to_string(), body[1..].to_string()),
-                _ => (String::new(), body.clone()),
-            };
-            out.push_str(&sign_part);
-            out.extend(std::iter::repeat_n('0', pad));
-            out.push_str(&digits);
+        let pad = if width == 0 {
+            0
         } else {
-            out.extend(std::iter::repeat_n(' ', pad));
-            out.push_str(&body);
+            let len = match std::str::from_utf8(&body) {
+                Ok(text) => text.chars().count(),
+                Err(_) => body.len(),
+            };
+            width.saturating_sub(len)
+        };
+        if flags.contains('-') {
+            out.extend_from_slice(&body);
+            out.extend(std::iter::repeat_n(b' ', pad));
+        } else if flags.contains('0') && "dioxXuefgEG".contains(conv) {
+            let (sign_part, digits) = match body.first() {
+                Some(b'-' | b'+' | b' ') => body.split_at(1),
+                _ => (&body[..0], &body[..]),
+            };
+            out.extend_from_slice(sign_part);
+            out.extend(std::iter::repeat_n(b'0', pad));
+            out.extend_from_slice(digits);
+        } else {
+            out.extend(std::iter::repeat_n(b' ', pad));
+            out.extend_from_slice(&body);
         }
     }
-    Ok(smallvec![ctx.string(&out)])
+    Ok(smallvec![ctx.string_from_bytes(&out)])
 }
 
 fn sign(negative: bool, flags: &str) -> String {
@@ -1357,19 +1503,19 @@ fn c_general(n: f64, precision: usize, keep_zeros: bool) -> String {
     }
 }
 
-fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
+fn quote(s: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'"'];
+    for &c in s {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\0' => out.extend_from_slice(b"\\0"),
             c => out.push(c),
         }
     }
-    out.push('"');
+    out.push(b'"');
     out
 }
 

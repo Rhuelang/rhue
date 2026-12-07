@@ -171,6 +171,9 @@ const BUILTINS: &[(&str, &str)] = &[
         "{
             len: (string) -> number,
             sub: (string, number, number?) -> string,
+            pack: (string, ...any) -> string,
+            unpack: (string, string, number?) -> ...any,
+            packsize: (string) -> number,
             upper: (string) -> string,
             lower: (string) -> string,
             reverse: (string) -> string,
@@ -224,6 +227,7 @@ const BUILTINS: &[(&str, &str)] = &[
             len: (string, number?, number?) -> (number?, number?),
             offset: (string, number, number?) -> number?,
             codes: (string) -> ((string, number) -> (number?, number), string, number),
+            charpattern: string,
         }",
     ),
     (

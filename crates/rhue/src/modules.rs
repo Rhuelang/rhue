@@ -382,6 +382,9 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
 pub(crate) fn require(cx: &mut Context<'_>, module: Value) -> Result<Value, ScriptError> {
     let name = match module {
         Value::String(s) => s.to_string(),
+        Value::Bytes(_) => {
+            return Err(ScriptError::new("module names have to be UTF-8"));
+        }
         other => {
             let resolver = host(cx.vm()).value_resolver.clone();
             match resolver.as_ref().map(|r| r(&other)) {

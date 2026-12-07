@@ -50,7 +50,7 @@ fn main() -> Result<(), rhue::Error> {
 
 - `Engine` owns the VM, globals, modules, type environment and task scheduler. Not `Send`, everything is `Rc` inside. One per thread.
 - `Context<'_>` is a borrowed view of the engine, from `engine.context()` or as the first argument of a native. Most table/thread/object work goes through it.
-- `Value` is a script value: `Nil`, `Bool(bool)`, `Number(f64)`, `String(Rc<str>)`, `Function(Function)`, `Table(Table)`, `UserData(AnyUserData)`, `Thread(Thread)`, `Buffer(Buffer)`, `Vector([f32; 3])`. It's `#[non_exhaustive]`. Helpers: `type_name()`, `type_of()`, `as_number()`, `as_str()`, `is_nil()`, `is_truthy()`, and `From` for `f64`, `i32`, `bool`, `&str`, `String`, `()`, `Function`, `Table`.
+- `Value` is a script value: `Nil`, `Bool(bool)`, `Number(f64)`, `String(Rc<str>)`, `Bytes(Rc<[u8]>)` (a string that isn't valid UTF-8), `Function(Function)`, `Table(Table)`, `UserData(AnyUserData)`, `Thread(Thread)`, `Buffer(Buffer)`, `Vector([f32; 3])`. It's `#[non_exhaustive]`. Helpers: `type_name()`, `type_of()`, `as_number()`, `as_str()`, `is_nil()`, `is_truthy()`, and `From` for `f64`, `i32`, `bool`, `&str`, `String`, `()`, `Function`, `Table`.
 - `Function`, `Table`, `Thread`, `Buffer`, `AnyUserData` are handles. Anything handed back to Rust is pinned, the GC leaves it alone while you hold it.
 - `Error` is what the host gets back. `ScriptError` is what a native returns to raise inside a script.
 - `Chunk` is compiled bytecode (`compile`, `load`).
@@ -669,7 +669,7 @@ local s = [[long
 string]]
 ```
 
-Numbers are always 64-bit floats. Strings are UTF-8, indexed from 1. Tables are indexed from 1. `nil` and `false` are falsy, everything else (including `0` and `""`) is truthy. `~=` is not-equal.
+Numbers are always 64-bit floats. Strings are bytes (almost always UTF-8 text), indexed from 1. Tables are indexed from 1. `nil` and `false` are falsy, everything else (including `0` and `""`) is truthy. `~=` is not-equal.
 
 ## Types
 
@@ -837,7 +837,7 @@ print(string.format("%5.2f|%s|%d|%q", 3.14159, "x", 42, "hi"))         --  3.14|
 
 Classes: `%a %d %l %u %s %w %x %p %c %g`, uppercase negates. `.` any byte, `*` `+` `-` `?` quantifiers, `^` `$` anchors, `%b()` balanced, `%f[set]` frontier, captures with `()`, `%1` back-references.
 
-Escapes in strings: `\n \t \\ \" \' \xNN \u{NNNN}`, decimal `\NNN`, and `\z` to skip the spaces after it. A `\` right before a line break keeps the line break in the string. Quoted strings can't otherwise span lines, use `[[...]]` for that. An escape that makes invalid UTF-8 (like `"\xff"`) is a compile error.
+Escapes in strings: `\n \t \\ \" \' \xNN \u{NNNN}`, decimal `\NNN`, and `\z` to skip the spaces after it. A `\` right before a line break keeps the line break in the string. Quoted strings can't otherwise span lines, use `[[...]]` for that. Escapes can make any bytes (`"\xff"` is one byte), but a type singleton or an interpolated string still has to be UTF-8.
 
 ## Buffers, bits, vectors, frozen tables
 
@@ -860,7 +860,7 @@ local p = step(vector.zero, vector.create(3, 0, 4), 0.5)   -- 1.5, 0, 2
 print(p.x, vector.magnitude(p))
 ```
 
-Buffers are bounds-checked and count against the memory limit. Vectors are three f32s stored in the value (no allocation), with `+ - * /` and `.x .y .z`. Binary data goes in buffers since there's no `string.pack`.
+Buffers are bounds-checked and count against the memory limit. Vectors are three f32s stored in the value (no allocation), with `+ - * /` and `.x .y .z`. Binary data can go in buffers or through `string.pack`/`unpack`.
 
 ## Modules
 
@@ -902,7 +902,7 @@ Libraries, exactly what's in them:
 - `debug`: info, traceback
 - `task` (only if the host opened it): wait, delay, spawn, defer, cancel
 
-Not there, don't use them: `io`, `load`, `loadstring`, `dofile`, `getfenv`, `setfenv`, `_G`, `newproxy`, `string.pack`, `string.unpack`, `string.packsize`, `utf8.charpattern`. `table.getn`, `maxn`, `foreach` and `foreachi` are off unless the host calls `engine.allow_deprecated(Deprecated::TableGetn)` (and so on, `Deprecated::ALL` for all of them) or runs `rhue --deprecated`. Host functions and globals are whatever the host registered, check its `.d.rhue` file.
+Not there, don't use them: `io`, `load`, `loadstring`, `dofile`, `getfenv`, `setfenv`, `_G`, `newproxy`. `table.getn`, `maxn`, `foreach` and `foreachi` are off unless the host calls `engine.allow_deprecated(Deprecated::TableGetn)` (and so on, `Deprecated::ALL` for all of them) or runs `rhue --deprecated`. Host functions and globals are whatever the host registered, check its `.d.rhue` file.
 
 ## The task library
 

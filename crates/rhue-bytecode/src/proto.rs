@@ -11,6 +11,9 @@ use crate::{Instr, Op, format_number};
 pub enum Constant {
     Number(f64),
     String(Rc<str>),
+    /// A string that isn't valid UTF-8 (`"\xff"`). Valid ones are always
+    /// `String`.
+    Bytes(Rc<[u8]>),
 }
 
 /// A local variable, for debuggers: which register holds it, and when.
@@ -352,6 +355,7 @@ impl Proto {
         match self.constants.get(k) {
             Some(Constant::Number(n)) => format_number(*n),
             Some(Constant::String(s)) => format!("{s:?}"),
+            Some(Constant::Bytes(b)) => format!("\"{}\"", b.escape_ascii()),
             None => "<missing constant>".into(),
         }
     }

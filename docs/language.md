@@ -161,7 +161,7 @@ local p = step(vector.zero, vector.create(3, 0, 4), 0.5)   -- 1.5, 0, 2
 print(p, vector.magnitude(p), vector.normalize(p))          -- 2.5   0.6, 0, 0.8
 ```
 
-One difference on purpose: strings are always UTF-8, so there's no `string.pack`/`unpack`. Binary stuff goes in buffers.
+Strings are bytes, like Luau's, so `"\xff"` and `string.pack` work. A host asking for a Rust `String` gets an error if the bytes aren't UTF-8, `Value::Bytes` is how it gets them as they are.
 
 ## Modules
 
@@ -182,7 +182,6 @@ engine.eval(r#"--!strict
 
 Small list so far. If you hit something else that behaves differently, it's either a bug or it belongs here, so open an issue.
 
-- Strings are UTF-8. An escape that makes invalid UTF-8 (`"\xff"`) is a compile error instead of a byte string.
 - `os` only has `time`, `clock`, `date` and `difftime`, and dates are UTC since there's no time zone database. Nothing touches files, processes or the environment.
 - There's no `io`, and `require` never reads files by itself, the host decides where modules come from.
 - `--!strict` code with a type error doesn't run, the error comes back from `compile` or `eval` like a syntax error would.

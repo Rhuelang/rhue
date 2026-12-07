@@ -1683,10 +1683,7 @@ impl<'s> Parser<'s> {
             Token::Nil => ExprKind::Nil,
             Token::True => ExprKind::Bool(true),
             Token::False => ExprKind::Bool(false),
-            Token::String => {
-                let text = strings::decode(self.text(tok.span), tok.span).map_err(Box::new)?;
-                ExprKind::String(Rc::from(text))
-            }
+            Token::String => strings::literal(self.text(tok.span), tok.span).map_err(Box::new)?,
             Token::InterpString => self.interp_string(tok.span)?,
             Token::Ident => {
                 self.bump();
@@ -1787,11 +1784,8 @@ impl<'s> Parser<'s> {
                 }
                 Token::String => {
                     let t = self.bump();
-                    let text = strings::decode(self.text(t.span), t.span).map_err(Box::new)?;
-                    let arg = Expr {
-                        kind: ExprKind::String(Rc::from(text)),
-                        span: t.span,
-                    };
+                    let kind = strings::literal(self.text(t.span), t.span).map_err(Box::new)?;
+                    let arg = Expr { kind, span: t.span };
                     let span = expr.span.to(t.span);
                     expr = Expr {
                         kind: ExprKind::Call {
@@ -1870,15 +1864,9 @@ impl<'s> Parser<'s> {
                         }
                         Token::String => {
                             let t = self.bump();
-                            let text =
-                                strings::decode(self.text(t.span), t.span).map_err(Box::new)?;
-                            (
-                                vec![Expr {
-                                    kind: ExprKind::String(Rc::from(text)),
-                                    span: t.span,
-                                }],
-                                t.span,
-                            )
+                            let kind =
+                                strings::literal(self.text(t.span), t.span).map_err(Box::new)?;
+                            (vec![Expr { kind, span: t.span }], t.span)
                         }
                         Token::LBrace => {
                             let t = self.table_constructor()?;

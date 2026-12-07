@@ -33,6 +33,8 @@ impl Checker<'_> {
             ExprKind::Bool(b) => Type::BoolLit(*b),
             ExprKind::Number(_) => Type::Number,
             ExprKind::String(s) => Type::StrLit(s.clone()),
+            // no singleton type for bytes, it's just a string
+            ExprKind::Bytes(_) => Type::String,
             // any value can go in a hole (it goes through `tostring`)
             ExprKind::Interp(parts) => {
                 for part in parts {

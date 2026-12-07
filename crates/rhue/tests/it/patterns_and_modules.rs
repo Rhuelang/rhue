@@ -174,12 +174,28 @@ fn pattern_errors() {
 #[test]
 fn patterns_work_on_bytes() {
     let mut e = Engine::new();
-    // `.` is one byte, so `é` (two bytes) takes two, a lone half comes out as
-    // U+FFFD, as with `string.sub`. Whole characters survive
+    // `.` is one byte, so `é` (two bytes) takes two, and a lone half is just
+    // that byte, as with `string.sub`. Whole characters survive
     assert_eq!(run(&mut e, "return ('héllo'):gsub('.', '-')"), "------ 6");
     assert_eq!(run(&mut e, "return ('héllo'):match('h(.+)o')"), "éll");
     assert_eq!(run(&mut e, "return ('héllo'):find('l')"), "4 4");
-    assert_eq!(run(&mut e, "return #('é'):match('.')"), "3");
+    assert_eq!(
+        run(&mut e, "return #('é'):match('.'), ('é'):match('.'):byte()"),
+        "1 195"
+    );
+    // and the halves put back together are the character again
+    assert_eq!(
+        run(
+            &mut e,
+            "local a, b = ('é'):match('(.)(.)')\nreturn a .. b == 'é'"
+        ),
+        "true"
+    );
+    // patterns can hold bytes that aren't UTF-8 too
+    assert_eq!(
+        run(&mut e, "return ('a\\xffb\\xfe'):gsub('[\\xfe-\\xff]', '.')"),
+        "a.b. 2"
+    );
 }
 
 // ─ utf8 and os ───────────────────────────────────────────────────────────────

@@ -385,6 +385,7 @@ impl<'de> de::Deserializer<'de> for Deserializer<'_, '_> {
                 }
             }
             Value::String(s) => visitor.visit_str(&s),
+            Value::Bytes(b) => visitor.visit_bytes(&b),
             Value::Buffer(b) => visitor.visit_byte_buf(self.cx.buffer_bytes(&b)),
             // a vector reads as its three components
             Value::Vector(v) => visitor.visit_seq(Seq {
@@ -498,6 +499,7 @@ impl<'de> de::Deserializer<'de> for Deserializer<'_, '_> {
         match self.value {
             Value::Buffer(b) => visitor.visit_byte_buf(self.cx.buffer_bytes(&b)),
             Value::String(s) => visitor.visit_bytes(s.as_bytes()),
+            Value::Bytes(b) => visitor.visit_bytes(&b),
             ref other => Err(unexpected(other, "a buffer")),
         }
     }

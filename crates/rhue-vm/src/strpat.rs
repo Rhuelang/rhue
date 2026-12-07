@@ -1,9 +1,8 @@
 //! The pattern-matching half of the `string` library: `find`, `match`, `gmatch`
 //! and `gsub` (see [`crate::pattern`] for the patterns).
 //!
-//! Positions are byte offsets, like Lua. Captured text that cuts through a
-//! multi-byte character comes out with U+FFFD in its place, same as
-//! `string.sub`.
+//! Positions are byte offsets, like Lua, and captures are the bytes they
+//! cover, even when that cuts through a multi-byte character.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -18,17 +17,13 @@ use smallvec::smallvec;
 use crate::pattern::{self, Capture, Matcher, Start};
 use crate::{Meter, NativeCtx, NativeError, Rets, Value};
 
-use crate::stdlib::{bad_arg, opt_int, text_arg};
+use crate::stdlib::{bad_arg, bytes_arg, opt_int};
 
 type R = Result<Rets, NativeError>;
 
-/// `bytes` as a script string. Borrowed when it's valid UTF-8, which it almost
-/// always is, so only a cut through a character pays for the lossy copy
+/// `bytes` as a script string, exactly (they don't have to be UTF-8).
 fn str_value(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Value {
-    match std::str::from_utf8(bytes) {
-        Ok(s) => ctx.string(s),
-        Err(_) => ctx.string(&String::from_utf8_lossy(bytes)),
-    }
+    ctx.string_from_bytes(bytes)
 }
 
 fn capture_value(ctx: &mut NativeCtx<'_>, src: &[u8], c: Capture) -> Value {
@@ -54,18 +49,18 @@ fn start_index(len: usize, init: i64) -> Option<usize> {
 
 fn find_aux(ctx: &mut NativeCtx<'_>, args: &[Value], find: bool) -> R {
     let fname = if find { "find" } else { "match" };
-    let s = text_arg(ctx, args, 0, fname)?;
-    let pat = text_arg(ctx, args, 1, fname)?;
+    let s = bytes_arg(ctx, args, 0, fname)?;
+    let pat = bytes_arg(ctx, args, 1, fname)?;
     let init = opt_int(args, 2, fname, 1)?;
     let Some(start) = start_index(s.len(), init) else {
         return Ok(smallvec![Value::Nil]);
     };
     let plain = find && args.get(3).is_some_and(|v| v.is_truthy());
-    if find && (plain || !pattern::has_specials(pat.as_bytes())) {
+    if find && (plain || !pattern::has_specials(pat.as_slice())) {
         return Ok(
-            match s.as_bytes()[start..]
+            match s.as_slice()[start..]
                 .windows(pat.len().max(1))
-                .position(|w| w == pat.as_bytes())
+                .position(|w| w == pat.as_slice())
                 .or_else(|| pat.is_empty().then_some(0))
             {
                 Some(i) => smallvec![
@@ -76,9 +71,9 @@ fn find_aux(ctx: &mut NativeCtx<'_>, args: &[Value], find: bool) -> R {
             },
         );
     }
-    let src = s.as_bytes();
+    let src = s.as_slice();
     let meter = ctx.meter();
-    let found = pattern::find(src, pat.as_bytes(), start, &meter);
+    let found = pattern::find(src, pat.as_slice(), start, &meter);
     ctx.return_budget(&meter);
     match found.map_err(|e| meter.fail(e))? {
         Some((a, b, mut caps)) => {
@@ -108,12 +103,12 @@ pub(crate) fn string_match(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 /// `string.gmatch(s, pattern [, init])`: an iterator over the matches.
 pub(crate) fn string_gmatch(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "gmatch")?;
-    let pat = text_arg(ctx, args, 1, "gmatch")?;
+    let s = bytes_arg(ctx, args, 0, "gmatch")?;
+    let pat = bytes_arg(ctx, args, 1, "gmatch")?;
     let init = opt_int(args, 2, "gmatch", 1)?;
     let start = start_index(s.len(), init).unwrap_or(s.len() + 1);
-    let src: Rc<[u8]> = Rc::from(s.into_bytes());
-    let pat: Rc<[u8]> = Rc::from(pat.into_bytes());
+    let src: Rc<[u8]> = Rc::from(s);
+    let pat: Rc<[u8]> = Rc::from(pat);
     let pos = Cell::new(start);
     let last: Cell<Option<usize>> = Cell::new(None);
     let iter = move |ctx: &mut NativeCtx<'_>, _: &[Value]| -> R {
@@ -167,20 +162,20 @@ fn next_match(
 
 /// `string.gsub(s, pattern, repl [, n])`.
 pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "gsub")?;
-    let pat = text_arg(ctx, args, 1, "gsub")?;
+    let s = bytes_arg(ctx, args, 0, "gsub")?;
+    let pat = bytes_arg(ctx, args, 1, "gsub")?;
     let repl = args.get(2).copied().unwrap_or(Value::Nil);
     let repl_text = match repl {
-        Value::String(_) | Value::Number(_) => Some(text_arg(ctx, args, 2, "gsub")?),
+        Value::String(_) | Value::Number(_) => Some(bytes_arg(ctx, args, 2, "gsub")?),
         Value::Table(_) | Value::Function(_) => None,
         other => return Err(bad_arg(3, "gsub", "string/function/table", other)),
     };
-    let src = s.as_bytes();
+    let src = s.as_slice();
     let max = match args.get(3) {
         None | Some(Value::Nil) => usize::MAX,
         Some(_) => opt_int(args, 3, "gsub", 0)?.max(0) as usize,
     };
-    let (anchor, p) = if pat.as_bytes().first() == Some(&b'^') {
+    let (anchor, p) = if pat.as_slice().first() == Some(&b'^') {
         (true, 1)
     } else {
         (false, 0)
@@ -190,7 +185,7 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         ctx,
         &meter,
         src,
-        pat.as_bytes(),
+        pat.as_slice(),
         p,
         anchor,
         max,
@@ -218,7 +213,7 @@ fn gsub_loop(
     anchor: bool,
     max: usize,
     repl: Value,
-    repl_text: Option<&str>,
+    repl_text: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), NativeError> {
     let mut m = Matcher::new(src, pat, meter);
     let start = if anchor { Start::Anywhere } else { m.start(p) };
@@ -268,11 +263,10 @@ fn add_value(
     s: usize,
     e: usize,
     repl: Value,
-    repl_text: Option<&str>,
+    repl_text: Option<&[u8]>,
     out: &mut Vec<u8>,
 ) -> Result<(), NativeError> {
     if let Some(r) = repl_text {
-        let r = r.as_bytes();
         let mut k = 0;
         while k < r.len() {
             let c = r[k];
@@ -322,7 +316,7 @@ fn add_value(
     };
     match value {
         Value::Nil | Value::Bool(false) => out.extend_from_slice(&src[s..e]),
-        Value::String(r) => out.extend_from_slice(ctx.heap().get(r).as_bytes()),
+        Value::String(r) => out.extend_from_slice(ctx.heap().bytes(r)),
         Value::Number(x) => out.extend_from_slice(rhue_bytecode::format_number(x).as_bytes()),
         other => {
             return Err(NativeError::Message(format!(

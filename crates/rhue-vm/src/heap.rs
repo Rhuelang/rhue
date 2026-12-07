@@ -484,11 +484,47 @@ const SWEEP_COST: isize = 16;
 /// The work a stress step does, about one small object.
 const STRESS_STEP: usize = 64;
 
+/// What a string holds. Nearly always text, `Bytes` is only for contents that
+/// aren't valid UTF-8 (byte escapes, `string.char(200)`, `string.pack`), so a
+/// given run of bytes only ever has one of the two forms.
+// 16 bytes, same as a bare `Rc<str>`, the rare stuff sits behind the `Rc`
+#[derive(Clone, Debug)]
+pub(crate) enum StrData {
+    Text(Rc<str>),
+    Bytes(Rc<ByteStr>),
+}
+
+/// A string that isn't UTF-8, plus a lossy copy as text, made the first time
+/// something asks for text.
+#[derive(Debug)]
+pub(crate) struct ByteStr {
+    bytes: Box<[u8]>,
+    lossy: std::cell::OnceCell<Box<str>>,
+}
+
+impl StrData {
+    #[inline]
+    fn bytes(&self) -> &[u8] {
+        match self {
+            StrData::Text(s) => s.as_bytes(),
+            StrData::Bytes(b) => &b.bytes,
+        }
+    }
+
+    fn same_alloc(&self, other: &StrData) -> bool {
+        match (self, other) {
+            (StrData::Text(a), StrData::Text(b)) => Rc::ptr_eq(a, b),
+            (StrData::Bytes(a), StrData::Bytes(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 /// The weak intern map, string contents → handle. Hashed with foldhash, seeded
 /// randomly per heap (so scripts can't pick colliding keys ahead of time), and
-/// looked up by `&str` with the hash computed once.
+/// looked up by bytes with the hash computed once.
 struct InternTable {
-    table: hashbrown::HashTable<(Rc<str>, StrRef)>,
+    table: hashbrown::HashTable<(StrData, StrRef)>,
     state: foldhash::fast::RandomState,
 }
 
@@ -509,26 +545,26 @@ impl fmt::Debug for InternTable {
 
 impl InternTable {
     #[inline]
-    fn hash(&self, text: &str) -> u64 {
-        self.state.hash_one(text)
+    fn hash(&self, bytes: &[u8]) -> u64 {
+        self.state.hash_one(bytes)
     }
 
     #[inline]
-    fn get(&self, hash: u64, text: &str) -> Option<StrRef> {
+    fn get(&self, hash: u64, bytes: &[u8]) -> Option<StrRef> {
         self.table
-            .find(hash, |(s, _)| **s == *text)
+            .find(hash, |(s, _)| s.bytes() == bytes)
             .map(|&(_, r)| r)
     }
 
-    fn insert(&mut self, hash: u64, text: Rc<str>, r: StrRef) {
+    fn insert(&mut self, hash: u64, data: StrData, r: StrRef) {
         let state = &self.state;
         self.table
-            .insert_unique(hash, (text, r), |(s, _)| state.hash_one(&**s));
+            .insert_unique(hash, (data, r), |(s, _)| state.hash_one(s.bytes()));
     }
 
-    fn remove(&mut self, text: &Rc<str>) {
-        let hash = self.hash(text);
-        if let Ok(entry) = self.table.find_entry(hash, |(s, _)| Rc::ptr_eq(s, text)) {
+    fn remove(&mut self, data: &StrData) {
+        let hash = self.hash(data.bytes());
+        if let Ok(entry) = self.table.find_entry(hash, |(s, _)| s.same_alloc(data)) {
             entry.remove();
         }
     }
@@ -536,7 +572,7 @@ impl InternTable {
 
 #[derive(Debug)]
 pub struct Heap {
-    strings: Slab<Rc<str>>,
+    strings: Slab<StrData>,
     interned: InternTable,
     tables: Slab<Table>,
     functions: Slab<Function>,
@@ -633,33 +669,76 @@ impl Heap {
 
     /// The handle for `text`, allocating it if it isn't interned yet.
     pub fn intern(&mut self, text: &str) -> StrRef {
-        let hash = self.interned.hash(text);
-        if let Some(r) = self.interned.get(hash, text) {
+        let hash = self.interned.hash(text.as_bytes());
+        if let Some(r) = self.interned.get(hash, text.as_bytes()) {
             self.revive_string(r);
             return r;
         }
-        self.insert_string(hash, Rc::from(text))
+        self.insert_string(hash, StrData::Text(Rc::from(text)))
     }
 
     /// Same as [`Heap::intern`], for a `String` you already have. It doesn't save
     /// a copy, `Rc<str>` needs its own allocation either way
     pub fn intern_owned(&mut self, text: String) -> StrRef {
-        let hash = self.interned.hash(&text);
-        if let Some(r) = self.interned.get(hash, &text) {
+        self.intern(&text)
+    }
+
+    /// The handle for a string with these bytes, which don't have to be UTF-8.
+    pub fn intern_bytes(&mut self, bytes: &[u8]) -> StrRef {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return self.intern(text);
+        }
+        let hash = self.interned.hash(bytes);
+        if let Some(r) = self.interned.get(hash, bytes) {
             self.revive_string(r);
             return r;
         }
-        self.insert_string(hash, Rc::from(text))
+        self.insert_string(
+            hash,
+            StrData::Bytes(Rc::new(ByteStr {
+                bytes: bytes.into(),
+                lossy: std::cell::OnceCell::new(),
+            })),
+        )
     }
 
-    fn insert_string(&mut self, hash: u64, text: Rc<str>) -> StrRef {
-        self.bytes += STRING_BYTES + text.len();
-        let (index, generation) = self.strings.alloc(text.clone());
+    /// The handle for bytes `a..b` of `r`, what `sub` makes. Text cut on
+    /// character boundaries is still text, so it skips checking it again, and
+    /// a piece that's already interned doesn't get copied at all.
+    pub fn intern_slice(&mut self, r: StrRef, a: usize, b: usize) -> StrRef {
+        let (hash, found) = {
+            let s = self.strings.get(r.index, r.generation, "string");
+            let piece = match s {
+                StrData::Text(t) => t.get(a..b),
+                StrData::Bytes(_) => None,
+            };
+            let Some(piece) = piece else {
+                let piece = s.bytes()[a..b].to_vec();
+                return self.intern_bytes(&piece);
+            };
+            let hash = self.interned.hash(piece.as_bytes());
+            match self.interned.get(hash, piece.as_bytes()) {
+                Some(found) => (hash, Err(found)),
+                None => (hash, Ok(StrData::Text(Rc::from(piece)))),
+            }
+        };
+        match found {
+            Err(found) => {
+                self.revive_string(found);
+                found
+            }
+            Ok(data) => self.insert_string(hash, data),
+        }
+    }
+
+    fn insert_string(&mut self, hash: u64, data: StrData) -> StrRef {
+        self.bytes += STRING_BYTES + data.bytes().len();
+        let (index, generation) = self.strings.alloc(data.clone());
         if self.cycling() {
             born(&mut self.marks.strings, index, self.sweeping);
         }
         let r = StrRef { index, generation };
-        self.interned.insert(hash, text, r);
+        self.interned.insert(hash, data, r);
         r
     }
 
@@ -672,13 +751,37 @@ impl Heap {
         }
     }
 
-    /// The text behind a handle.
+    /// The text behind a handle. A string that isn't UTF-8 comes back with
+    /// U+FFFD where the bad bytes are, so this is for showing a string or
+    /// using it as a name. [`bytes`](Self::bytes) is what it really holds.
     pub fn get(&self, r: StrRef) -> &str {
-        self.strings.get(r.index, r.generation, "string")
+        match self.strings.get(r.index, r.generation, "string") {
+            StrData::Text(t) => t,
+            StrData::Bytes(b) => b
+                .lossy
+                .get_or_init(|| String::from_utf8_lossy(&b.bytes).into()),
+        }
     }
 
-    pub fn get_rc(&self, r: StrRef) -> Rc<str> {
-        self.strings.get(r.index, r.generation, "string").clone()
+    /// The string's text, `None` if it isn't valid UTF-8.
+    pub fn text(&self, r: StrRef) -> Option<&str> {
+        match self.strings.get(r.index, r.generation, "string") {
+            StrData::Text(t) => Some(t),
+            StrData::Bytes(_) => None,
+        }
+    }
+
+    /// The bytes behind a handle, exactly.
+    pub fn bytes(&self, r: StrRef) -> &[u8] {
+        self.strings.get(r.index, r.generation, "string").bytes()
+    }
+
+    /// The text as an `Rc`, `None` if it isn't valid UTF-8.
+    pub fn get_rc(&self, r: StrRef) -> Option<Rc<str>> {
+        match self.strings.get(r.index, r.generation, "string") {
+            StrData::Text(t) => Some(t.clone()),
+            StrData::Bytes(_) => None,
+        }
     }
 
     // ─ Userdata ──────────────────────────────────────────────────────────────
@@ -1314,7 +1417,7 @@ impl Heap {
                     let interned = &mut self.interned;
                     self.strings
                         .sweep::<BOUNDED>(&marks.strings, pos, budget, |s| {
-                            freed_bytes += STRING_BYTES + s.len();
+                            freed_bytes += STRING_BYTES + s.bytes().len();
                             interned.remove(&s);
                         })
                 }

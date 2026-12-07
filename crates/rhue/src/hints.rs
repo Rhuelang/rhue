@@ -290,6 +290,7 @@ impl Hints<'_> {
             | ExprKind::Bool(_)
             | ExprKind::Number(_)
             | ExprKind::String(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Vararg
             | ExprKind::Name(_) => {}
         }

@@ -1,8 +1,8 @@
 //! `buffer`, same as Luau: fixed-size mutable byte arrays. Offsets count from
 //! 0, numbers are little-endian, and every access is bounds-checked. Integers
 //! get wrapped to their width when written (`writeu8(b, 0, 256)` stores 0).
-//! Rhue strings are UTF-8, so `tostring` and `readstring` refuse bytes that
-//! aren't.
+//! Strings are bytes, so `tostring` and `readstring` give back exactly what's
+//! there.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -14,7 +14,7 @@ use std::rc::Rc;
 use smallvec::smallvec;
 
 use crate::heap::BufRef;
-use crate::stdlib::{bad_arg, num, text_arg};
+use crate::stdlib::{bad_arg, bytes_arg, num};
 use crate::{NativeCtx, NativeError, Rets, Value, Vm};
 
 type R = Result<Rets, NativeError>;
@@ -113,14 +113,6 @@ macro_rules! numeric {
     };
 }
 
-fn utf8(bytes: &[u8], f: &str) -> Result<String, NativeError> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| {
-        NativeError::Message(format!(
-            "'{f}' needs the bytes to be valid UTF-8 (Rhue strings are)"
-        ))
-    })
-}
-
 fn create(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let size = int(a, 0, "create")?;
     if size < 0 || size as usize > MAX_BUFFER {
@@ -137,18 +129,16 @@ fn create(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 }
 
 fn fromstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
-    let s = text_arg(ctx, a, 0, "fromstring")?;
+    let s = bytes_arg(ctx, a, 0, "fromstring")?;
     ctx.reserve(s.len())?;
-    let b = ctx
-        .heap_mut()
-        .alloc_buffer(s.into_bytes().into_boxed_slice());
+    let b = ctx.heap_mut().alloc_buffer(s.into_boxed_slice());
     Ok(smallvec![Value::Buffer(b)])
 }
 
 fn tostring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "tostring")?;
-    let s = utf8(ctx.heap().buffer(b), "tostring")?;
-    Ok(smallvec![ctx.string(&s)])
+    let s = ctx.heap().buffer(b).to_vec();
+    Ok(smallvec![ctx.string_from_bytes(&s)])
 }
 
 fn len(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
@@ -161,21 +151,21 @@ fn readstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let (offset, count) = (int(a, 1, "readstring")?, int(a, 2, "readstring")?);
     let bytes = ctx.heap().buffer(b);
     let r = range(bytes.len(), offset, count)?;
-    let s = utf8(&bytes[r], "readstring")?;
-    Ok(smallvec![ctx.string(&s)])
+    let s = bytes[r].to_vec();
+    Ok(smallvec![ctx.string_from_bytes(&s)])
 }
 
 fn writestring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "writestring")?;
     let offset = int(a, 1, "writestring")?;
-    let s = text_arg(ctx, a, 2, "writestring")?;
+    let s = bytes_arg(ctx, a, 2, "writestring")?;
     let count = opt_int(a, 3, "writestring")?.unwrap_or(s.len() as i64);
     if count < 0 || count as usize > s.len() {
         return Err("invalid argument #4 to 'writestring' (string length overflow)".into());
     }
     let bytes = ctx.heap_mut().buffer_mut(b);
     let r = range(bytes.len(), offset, count)?;
-    bytes[r].copy_from_slice(&s.as_bytes()[..count as usize]);
+    bytes[r].copy_from_slice(&s[..count as usize]);
     Ok(smallvec![])
 }
 
