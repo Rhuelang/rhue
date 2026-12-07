@@ -398,3 +398,167 @@ return debug.traceback(co, 'co'), debug.info(co, 0, 'n')";
     check("local s: string = debug.traceback('x', 1)\nlocal t: string = debug.traceback((coroutine.running()))").unwrap();
     assert!(check("local n: number = debug.traceback()").is_err());
 }
+
+// ─ Math ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn math_catches_up_with_luau() {
+    let cases = [
+        ("math.atan2(1, 1) == math.pi / 4", "true"),
+        ("math.atan2(0, -1) == math.pi", "true"),
+        ("math.atan(1) == math.pi / 4", "true"),
+        ("math.asin(1) == math.pi / 2, math.acos(1)", "true, 0"),
+        ("math.sinh(0), math.cosh(0), math.tanh(0)", "0, 1, 0"),
+        ("math.pow(2, 10), math.pow(4, 0.5)", "1024, 2"),
+        ("math.log10(1000), math.log10(0)", "3, -inf"),
+        ("math.deg(math.pi), math.rad(180) == math.pi", "180, true"),
+        ("math.modf(3.75)", "3, 0.75"),
+        ("math.modf(-3.75)", "-3, -0.75"),
+        ("math.modf(math.huge)", "inf, 0"),
+        ("math.frexp(8)", "0.5, 4"),
+        ("math.frexp(-0.75)", "-0.75, 0"),
+        ("math.frexp(0)", "0, 0"),
+        // a subnormal still comes back with 0.5 <= |m| < 1
+        ("math.frexp(5e-324)", "0.5, -1073"),
+        ("math.ldexp(0.5, 4), math.ldexp(1, -1)", "8, 0.5"),
+        ("math.ldexp(5e-324, 1074), math.ldexp(1, 1024)", "1, inf"),
+        ("math.ldexp(2^1000, -1100) == 2^-100", "true"),
+        (
+            "local m, e = math.frexp(123.456)\nreturn math.ldexp(m, e)",
+            "123.456",
+        ),
+        (
+            "math.map(5, 0, 10, 0, 100), math.map(0.5, 0, 1, 10, 20)",
+            "50, 15",
+        ),
+        ("math.map(2, 0, 10, 10, 0)", "8"),
+    ];
+    for (src, want) in cases {
+        let src = if src.contains("return") {
+            src.to_string()
+        } else {
+            format!("return {src}")
+        };
+        assert_eq!(run(&src), want, "{src}");
+    }
+    assert_eq!(
+        error("return math.atan2(1)"),
+        "invalid argument #2 to 'atan2' (number expected, got nil)"
+    );
+    assert_eq!(
+        error("return math.map(1, 2, 3, 4)"),
+        "invalid argument #5 to 'map' (number expected, got nil)"
+    );
+    check(
+        "local a: number = math.atan2(1, 2) + math.deg(1) + math.map(1, 0, 2, 0, 4)
+local w: number, f: number = math.modf(1.5)
+local m: number, e: number = math.frexp(3)",
+    )
+    .unwrap();
+    assert!(check("local s: string = math.pow(2, 2)").is_err());
+}
+
+#[test]
+fn version_and_gcinfo() {
+    assert_eq!(run("return _VERSION"), "Luau");
+    assert_eq!(
+        run("local k = gcinfo()\nreturn type(k), k == math.floor(k), k > 0"),
+        "number, true, true"
+    );
+    check("local v: string = _VERSION\nlocal k: number = gcinfo()").unwrap();
+}
+
+// ─ Deprecated ────────────────────────────────────────────────────────────────
+
+/// An engine with every deprecated function on.
+fn with_deprecated() -> Engine {
+    let mut e = Engine::new();
+    for d in rhue::Deprecated::ALL {
+        e.allow_deprecated(d);
+    }
+    e
+}
+
+#[test]
+fn deprecated_functions_are_off_by_default() {
+    assert_eq!(
+        run("return table.getn, table.maxn, table.foreach, table.foreachi"),
+        "nil, nil, nil, nil"
+    );
+    assert!(check("local n = table.getn({})").is_err());
+}
+
+#[test]
+fn deprecated_functions_behind_their_flags() {
+    let mut e = Engine::new();
+    e.allow_deprecated(rhue::Deprecated::TableGetn);
+    // only the one that got turned on, and the library stays frozen
+    let (n, maxn, frozen): (f64, Value, bool) = e
+        .eval_as("return table.getn({1, 2, 3}), table.maxn, table.isfrozen(table)")
+        .unwrap();
+    assert_eq!((n, maxn, frozen), (3.0, Value::Nil, true));
+
+    let mut e = with_deprecated();
+    let mut eval = |src: &str| -> String {
+        let vals: Vec<Value> = e
+            .eval_as::<rhue::Variadic<Value>>(src)
+            .unwrap_or_else(|err| panic!("{src}\n{}", err.render(false)))
+            .0;
+        vals.iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    assert_eq!(
+        eval(
+            "local t = {1, 2, nil, 4}
+return table.getn({}), table.getn({1, 2}), table.getn(t) == #t"
+        ),
+        "0, 2, true"
+    );
+    assert_eq!(
+        eval("return table.maxn({}), table.maxn({1, 2, [10] = 1, [2.5] = 1, x = 1, [-4] = 1})"),
+        "0, 10"
+    );
+    // foreach goes over every pair and stops at the first non-nil result
+    assert_eq!(
+        eval(
+            "local n = 0
+table.foreach({a = 1, b = 2, 3}, function(k, v) n += v end)
+return n, table.foreach({5, 6, 7}, function(k, v) if v == 6 then return k end end)"
+        ),
+        "6, 2"
+    );
+    assert_eq!(
+        eval(
+            "local seen = {}
+local r = table.foreachi({'a', 'b', 'c'}, function(i, v) table.insert(seen, i .. v) end)
+return table.concat(seen, ' '), r,
+  table.foreachi({1, 2, 3}, function(i, v) if v > 1 then return v * 10 end end)"
+        ),
+        "1a 2b 3c, nil, 20"
+    );
+    // removing pairs from inside foreach is fine
+    assert_eq!(
+        eval(
+            "local t = {a = 1, b = 2, c = 3}
+table.foreach(t, function(k) t[k] = nil end)
+return next(t)"
+        ),
+        "nil"
+    );
+    let err = e.eval_as::<Value>("table.foreach({}, 1)").unwrap_err();
+    assert_eq!(
+        err.diagnostic().message,
+        "invalid argument #2 to 'foreach' (function expected, got number)"
+    );
+    // and the checker knows them
+    e.check(
+        "t.rhue",
+        "--!strict\nlocal n: number = table.getn({1}) + table.maxn({})\ntable.foreachi({'a'}, function(i: number, s: string) end)",
+    )
+    .unwrap();
+    // the rest of the table library's types are still there
+    e.check("t.rhue", "--!strict\nlocal s: string = table.concat({'a'})")
+        .unwrap();
+}
