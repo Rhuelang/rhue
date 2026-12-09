@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.4.0.md",
+      "tag": "3.4.0",
+      "title": "Luau's math",
+      "version": "3.4.0",
+      "date": "2026-12-09"
+    },
+    {
       "file": "v3.3.0.md",
       "tag": "3.3.0",
       "title": "What a host needs",
