@@ -334,4 +334,14 @@ fn vector_members_check() {
     assert!(host_check("local v = Vector3.new(1, 2) return v.Nope").is_err());
     // plain engines still don't know them
     assert!(check("return vector.one.Magnitude").is_err());
+    // nonstrict locals are `any`, and `any - any` is `any`, not a number
+    host_vectors()
+        .check(
+            "t.rhue",
+            "--!nonstrict\nlocal a = Vector3.new(1, 2, 3)\nlocal b = Vector3.zero\nlocal function f(x, y) return (x - y).Magnitude end\nreturn (a - b).Magnitude, f(a, b)",
+        )
+        .map_err(|e| e.render(false))
+        .unwrap();
+    // a vector still can't take a string
+    assert!(host_check("return Vector3.one * \"2\"").is_err());
 }

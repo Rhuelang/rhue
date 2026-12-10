@@ -318,7 +318,7 @@ impl Checker<'_> {
             Le | Ge => "__le",
             Eq | Ne | And | Or => "",
         };
-        if let Some(t) = self.vector_arith(op, l, r, op_span) {
+        if let Some(t) = self.vector_arith(op, l, r, event, op_span) {
             return t;
         }
         if !event.is_empty()
@@ -331,6 +331,9 @@ impl Checker<'_> {
             };
         }
         match op {
+            // `any` on either side could be anything with a metamethod, so
+            // the result is `any` too, like Luau
+            Add | Sub | Mul | Div | IDiv | Mod | Pow if l.is_any() || r.is_any() => Type::Any,
             Add | Sub | Mul | Div | IDiv | Mod | Pow => {
                 self.expect(lspan, l, &Type::Number);
                 self.expect(rspan, r, &Type::Number);
@@ -370,8 +373,16 @@ impl Checker<'_> {
 
     /// Arithmetic involving a vector, the way Luau allows it: `+ - * / //`
     /// between vectors, and `v * n`, `n * v`, `v / n`, `n / v`, `v // n`.
-    /// `None` when neither side is a vector.
-    fn vector_arith(&mut self, op: BinOp, l: &Type, r: &Type, span: Span) -> Option<Type> {
+    /// `None` when neither side is a vector, or when the other side has its
+    /// own metamethod for it (a host's `transform * vector`).
+    fn vector_arith(
+        &mut self,
+        op: BinOp,
+        l: &Type,
+        r: &Type,
+        event: &str,
+        span: Span,
+    ) -> Option<Type> {
         use BinOp::*;
         let (lv, rv) = (self.is_vector(l), self.is_vector(r));
         if !(lv || rv) || !matches!(op, Add | Sub | Mul | Div | IDiv | Mod | Pow) {
@@ -385,6 +396,10 @@ impl Checker<'_> {
             (false, false) => unreachable!("one is a vector"),
         };
         if !other_ok {
+            let other = if lv { r } else { l };
+            if lv != rv && self.metamethod(other, event).is_some() {
+                return None;
+            }
             self.error(
                 span,
                 format!(

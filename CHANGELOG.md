@@ -6,6 +6,11 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: A host class with its own `*` for vectors (`transform * vector`) type-checks now. The checker used to reject anything but a number next to a vector before it looked at the other side's metamethods.
+- Fix: In `--!nonstrict`, arithmetic on `any` is `any`, like in Luau, so `(a - b).Magnitude` on unannotated locals isn't an error anymore.
+
 ## [3.4.0] - 2026-12-09
 
 The rest of Luau's `math`, plus `_VERSION` and `gcinfo`, and the table functions Luau deprecated for older scripts, off unless the host turns them on. It's a minor, everything that worked on 3.3 works the same, and saved chunks are still format 6.
