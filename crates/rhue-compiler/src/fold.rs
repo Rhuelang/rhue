@@ -26,6 +26,7 @@ fn fold_inner(expr: &Expr) -> Expr {
         | ExprKind::Bool(_)
         | ExprKind::Number(_)
         | ExprKind::String(_)
+        | ExprKind::Bytes(_)
         | ExprKind::Name(_)
         | ExprKind::Vararg
         | ExprKind::Error(_)

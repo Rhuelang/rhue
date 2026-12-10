@@ -40,6 +40,7 @@ mod oslib;
 pub mod pattern;
 mod reload;
 mod stdlib;
+mod strpack;
 mod strpat;
 pub mod table;
 mod value;
@@ -472,6 +473,11 @@ impl NativeCtx<'_> {
 
     pub fn string(&mut self, text: &str) -> Value {
         Value::String(self.vm.heap.intern(text))
+    }
+
+    /// A string with these bytes, which don't have to be UTF-8.
+    pub fn string_from_bytes(&mut self, bytes: &[u8]) -> Value {
+        Value::String(self.vm.heap.intern_bytes(bytes))
     }
 
     pub fn str(&self, v: Value) -> Option<&str> {
@@ -2161,6 +2167,7 @@ impl Vm {
             .map(|c| match c {
                 Constant::Number(n) => Value::Number(*n),
                 Constant::String(s) => Value::String(self.heap.intern(s)),
+                Constant::Bytes(b) => Value::String(self.heap.intern_bytes(b)),
             })
             .collect::<Vec<_>>()
             .into();
@@ -3720,7 +3727,7 @@ impl Vm {
     ) -> Result<(), Thrown> {
         let size: usize = (0..c)
             .map(|i| match self.stack[from + i] {
-                Value::String(s) => self.heap.get(s).len(),
+                Value::String(s) => self.heap.bytes(s).len(),
                 _ => 24,
             })
             .sum();
@@ -3730,7 +3737,15 @@ impl Vm {
         let mut out = take_scratch(&mut self.scratch);
         for i in 0..c {
             match self.stack[from + i] {
-                Value::String(s) => out.push_str(self.heap.get(s)),
+                Value::String(s) => match self.heap.text(s) {
+                    Some(t) => out.push_str(t),
+                    None => {
+                        self.scratch = out;
+                        let parts: Vec<Value> = self.stack[from..from + c].to_vec();
+                        self.stack[dest] = self.concat_bytes(&parts);
+                        return Ok(());
+                    }
+                },
                 Value::Number(x) => write_number(&mut out, x),
                 // might have `__tostring`
                 v @ (Value::Table(_) | Value::UserData(_)) if self.metatable_of(v).is_some() => {
@@ -4058,7 +4073,9 @@ impl Vm {
                     },
                     Op::Not => regs[a] = Value::Bool(!regs[b].is_truthy()),
                     Op::Len => match regs[b] {
-                        Value::String(s) => regs[a] = Value::Number(self.heap.get(s).len() as f64),
+                        Value::String(s) => {
+                            regs[a] = Value::Number(self.heap.bytes(s).len() as f64)
+                        }
                         Value::Table(t) if self.heap.table(t).meta().is_none() => {
                             regs[a] = Value::Number(self.heap.table(t).len() as f64)
                         }
@@ -4071,10 +4088,19 @@ impl Vm {
                     Op::Concat => {
                         let (l, r) = (regs[b], regs[c]);
                         if let (Value::String(x), Value::String(y)) = (l, r) {
-                            let size = self.heap.get(x).len() + self.heap.get(y).len();
+                            let size = self.heap.bytes(x).len() + self.heap.bytes(y).len();
                             if self.heap.would_exceed(size) {
                                 return Err(self.out_of_memory(f, at));
                             }
+                        }
+                        if [l, r]
+                            .iter()
+                            .any(|v| matches!(*v, Value::String(s) if self.heap.text(s).is_none()))
+                        {
+                            sync!();
+                            let v = self.concat_bytes(&[l, r]);
+                            self.stack[base + a] = v;
+                            continue 'frame;
                         }
                         let mut out = take_scratch(&mut self.scratch);
                         for v in [l, r] {
@@ -4644,12 +4670,33 @@ fn vector_component(v: [f32; 3], key: Value, heap: &Heap) -> Option<f64> {
     Some(f64::from(v[i]))
 }
 
+impl Vm {
+    /// `..` when a piece isn't UTF-8, the rare case, done in bytes. Pieces
+    /// are strings and numbers (whatever else `display` shows).
+    #[cold]
+    fn concat_bytes(&mut self, parts: &[Value]) -> Value {
+        let mut out = Vec::new();
+        for &v in parts {
+            match v {
+                Value::String(s) => out.extend_from_slice(self.heap.bytes(s)),
+                Value::Number(n) => {
+                    let mut t = String::new();
+                    write_number(&mut t, n);
+                    out.extend_from_slice(t.as_bytes());
+                }
+                other => out.extend_from_slice(self.display(other).as_bytes()),
+            }
+        }
+        Value::String(self.heap.intern_bytes(&out))
+    }
+}
+
 fn compare(op: Op, l: Value, r: Value, heap: &Heap) -> Result<bool, String> {
     let lt = op == Op::Lt;
     match (l, r) {
         (Value::Number(x), Value::Number(y)) => Ok(if lt { x < y } else { x <= y }),
         (Value::String(x), Value::String(y)) => {
-            let (x, y) = (heap.get(x), heap.get(y));
+            let (x, y) = (heap.bytes(x), heap.bytes(y));
             Ok(if lt { x < y } else { x <= y })
         }
         _ => Err(format!(

@@ -1,9 +1,28 @@
 //! Turns string literal tokens into their runtime text.
 //!
-//! Rhue strings are UTF-8 (`str`), not byte strings like Lua's. Escapes that
-//! would make invalid UTF-8 (`"\xff"`) get rejected at compile time.
+//! Strings are bytes like Lua's, so `"\xff"` is fine in an expression, it
+//! comes out as [`ExprKind::Bytes`] when it isn't valid UTF-8. Type singletons
+//! and interpolated text still have to be UTF-8.
+
+use std::rc::Rc;
 
 use rhue_common::{Diagnostic, Span};
+
+use crate::ast::ExprKind;
+
+/// Decodes a string literal in an expression: [`ExprKind::String`], or
+/// [`ExprKind::Bytes`] when the escapes make something that isn't UTF-8.
+#[allow(clippy::result_large_err)]
+pub fn literal(raw: &str, span: Span) -> Result<ExprKind, Diagnostic> {
+    if raw.starts_with('[') {
+        return Ok(ExprKind::String(Rc::from(decode_long(raw))));
+    }
+    let bytes = escaped_bytes(&raw[1..raw.len() - 1], span.start + 1, false)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => ExprKind::String(Rc::from(text)),
+        Err(e) => ExprKind::Bytes(Rc::from(e.into_bytes())),
+    })
+}
 
 /// Decodes a quoted (`"..."`, `'...'`) or long (`[[...]]`) string token.
 #[allow(clippy::result_large_err)] // cold path: one call per string literal
@@ -39,6 +58,19 @@ pub fn decode_interp_text(body: &str, start: u32) -> Result<String, Diagnostic> 
 
 #[allow(clippy::result_large_err)]
 fn decode_escaped(body: &str, base: u32, interp: bool) -> Result<String, Diagnostic> {
+    let bytes = escaped_bytes(body, base, interp)?;
+    String::from_utf8(bytes).map_err(|_| {
+        Diagnostic::error(
+            "string is not valid UTF-8",
+            Span::new(base - 1, base + rhue_common::offset(body.len()) + 1),
+        )
+        .with_label("an escape in this string produces invalid UTF-8")
+        .with_note("type singletons and interpolated strings have to be UTF-8")
+    })
+}
+
+#[allow(clippy::result_large_err)]
+fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnostic> {
     let mut bytes: Vec<u8> = Vec::with_capacity(body.len());
     let src = body.as_bytes();
     let err = |at: usize, len: usize, msg: &str| {
@@ -130,14 +162,7 @@ fn decode_escaped(body: &str, base: u32, interp: bool) -> Result<String, Diagnos
         }
     }
 
-    String::from_utf8(bytes).map_err(|_| {
-        Diagnostic::error(
-            "string is not valid UTF-8",
-            Span::new(base - 1, base + rhue_common::offset(body.len()) + 1),
-        )
-        .with_label("an escape in this string produces invalid UTF-8")
-        .with_note("Rhue strings are UTF-8; use `\\u{...}` for non-ASCII characters")
-    })
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -181,5 +206,18 @@ mod tests {
         assert_eq!(e(r#""\300""#), "decimal escape is larger than 255");
         assert_eq!(e(r#""\xff""#), "string is not valid UTF-8");
         assert_eq!(e(r#""\u{110000}""#), "invalid unicode code point");
+    }
+
+    #[test]
+    fn expression_literals_can_be_bytes() {
+        let lit = |raw: &str| literal(raw, Span::new(0, rhue_common::offset(raw.len()))).unwrap();
+        assert!(matches!(lit(r#""\xC3\xA9""#), ExprKind::String(s) if &*s == "é"));
+        assert!(matches!(lit(r#""a\xff\0""#), ExprKind::Bytes(b) if &*b == b"a\xff\0"));
+        assert!(matches!(lit(r#"'\200'"#), ExprKind::Bytes(b) if *b == [200]));
+        // long strings have no escapes, so they're always text
+        assert!(matches!(lit(r"[[\xff]]"), ExprKind::String(s) if &*s == r"\xff"));
+        // bad escapes are still errors
+        let raw = r#""\x4""#;
+        assert!(literal(raw, Span::new(0, rhue_common::offset(raw.len()))).is_err());
     }
 }

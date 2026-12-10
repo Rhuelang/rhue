@@ -152,12 +152,19 @@ buffer.copy(c, 0, c, 2, 3)             -- overlapping, within one buffer
 buffer.fill(c, 5, 33)                  -- '!!!' to the end
 return n, buffer.tostring(s), buffer.readstring(c, 0, 3), buffer.tostring(c)";
     assert_eq!(run(src), "6, Jéllo, llo, llolo!!!");
-    // strings are UTF-8, so bytes that aren't don't become one
-    let e = error("local b = buffer.fromstring('é')\nreturn buffer.readstring(b, 0, 1)");
-    assert!(e.contains("valid UTF-8"), "{e}");
-    let e =
-        error("local b = buffer.create(1)\nbuffer.writeu8(b, 0, 255)\nreturn buffer.tostring(b)");
-    assert!(e.contains("valid UTF-8"), "{e}");
+    // strings are bytes, so what comes out is exactly what's there
+    assert_eq!(
+        run(
+            "local b = buffer.fromstring('é')\nreturn buffer.readstring(b, 0, 1):byte(), #buffer.tostring(b)"
+        ),
+        "195, 2"
+    );
+    assert_eq!(
+        run(
+            "local b = buffer.create(2)\nbuffer.writeu8(b, 0, 255)\nreturn buffer.tostring(b) == '\\xff\\0'"
+        ),
+        "true"
+    );
     assert!(
         error("buffer.writestring(buffer.create(8), 0, 'ab', 3)")
             .contains("string length overflow")

@@ -40,10 +40,11 @@ pub const MAGIC: &[u8; 5] = b"\x1bRhue";
 /// Bumped whenever the encoding or instruction set changes. Chunks from any
 /// other version get refused instead of misread. Formats 1 to 3 never shipped,
 /// so 4 is the first one any release reads.
-pub const FORMAT_VERSION: u8 = 6;
+pub const FORMAT_VERSION: u8 = 7;
 
 /// The oldest format this still reads. 5 only added an upvalue kind (captured
-/// by value) and 6 an opcode (`GETIMPORT`), so a format 4 chunk loads as it is.
+/// by value), 6 an opcode (`GETIMPORT`) and 7 a constant kind (a string that
+/// isn't UTF-8), so a format 4 chunk loads as it is.
 /// This only goes up in a major release.
 pub const OLDEST_FORMAT: u8 = 4;
 
@@ -227,6 +228,11 @@ impl Writer {
                     self.0.push(1);
                     self.str(s);
                 }
+                Constant::Bytes(b) => {
+                    self.0.push(2);
+                    self.uv(b.len() as u64);
+                    self.0.extend_from_slice(b);
+                }
             }
         }
         self.uv(p.spans.len() as u64);
@@ -385,6 +391,15 @@ impl Reader<'_> {
                     Constant::Number(f64::from_le_bytes(b.try_into().unwrap()))
                 }
                 1 => Constant::String(self.str()?),
+                2 if self.version >= 7 => {
+                    let n = self.count(1)?;
+                    let bytes = self.take(n)?;
+                    // one that's valid UTF-8 would be a `String`
+                    if std::str::from_utf8(bytes).is_ok() {
+                        return Err(self.fail("a byte string constant that's UTF-8"));
+                    }
+                    Constant::Bytes(Rc::from(bytes))
+                }
                 _ => return Err(self.fail("unknown constant kind")),
             });
         }

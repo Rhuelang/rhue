@@ -40,6 +40,14 @@ impl ConversionError {
             got: got.type_of().to_string(),
         }
     }
+
+    /// A string that isn't UTF-8 where Rust wanted text.
+    pub(crate) fn not_utf8() -> Self {
+        ConversionError {
+            expected: "string".into(),
+            got: "a string that isn't UTF-8".into(),
+        }
+    }
 }
 
 impl fmt::Display for ConversionError {
@@ -397,6 +405,7 @@ impl FromValue for String {
     fn from_value(value: Value, _: &mut Context<'_>) -> Result<Self, ConversionError> {
         match value {
             Value::String(s) => Ok(s.to_string()),
+            Value::Bytes(_) => Err(ConversionError::not_utf8()),
             other => Err(ConversionError::new("string", &other)),
         }
     }
@@ -410,6 +419,7 @@ impl FromValue for Rc<str> {
     fn from_value(value: Value, _: &mut Context<'_>) -> Result<Self, ConversionError> {
         match value {
             Value::String(s) => Ok(s),
+            Value::Bytes(_) => Err(ConversionError::not_utf8()),
             other => Err(ConversionError::new("string", &other)),
         }
     }

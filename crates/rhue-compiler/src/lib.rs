@@ -123,6 +123,7 @@ enum ConstKey {
     /// Keyed by bits, so `0` and `-0` stay different.
     Number(u64),
     String(Rc<str>),
+    Bytes(Rc<[u8]>),
 }
 
 struct LoopState {
@@ -1319,6 +1320,11 @@ impl Compiler<'_> {
                 let k = self.string_constant(s, span)?;
                 self.emit(Instr::abx(Op::LoadK, target, k), span);
             }
+            ExprKind::Bytes(b) => {
+                let k =
+                    self.constant(ConstKey::Bytes(b.clone()), Constant::Bytes(b.clone()), span)?;
+                self.emit(Instr::abx(Op::LoadK, target, k), span);
+            }
             ExprKind::Interp(parts) => {
                 // every piece into consecutive registers, then one INTERP
                 let base = self.fs.free_reg;
@@ -1559,7 +1565,11 @@ impl Compiler<'_> {
                 self.cond_jump(inner, when)
             }
             // constant conditions: an unconditional jump or nothing at all
-            ExprKind::Nil | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::String(_) => {
+            ExprKind::Nil
+            | ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::String(_)
+            | ExprKind::Bytes(_) => {
                 let truthy = !matches!(expr.kind, ExprKind::Nil | ExprKind::Bool(false));
                 Ok(if truthy == when {
                     vec![self.emit_jump(span)]

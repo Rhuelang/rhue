@@ -555,6 +555,7 @@ impl Walker<'_, '_> {
             | ExprKind::Bool(_)
             | ExprKind::Number(_)
             | ExprKind::String(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Vararg => {}
             ExprKind::Interp(parts) => {
                 for p in parts {

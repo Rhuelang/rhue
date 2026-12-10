@@ -29,6 +29,10 @@ pub enum Value {
     Number(f64),
     /// A string (UTF-8).
     String(Rc<str>),
+    /// A string that isn't valid UTF-8 (`"\xff"`, `string.char(200)`). To a
+    /// script it's an ordinary string. A valid one always comes out as
+    /// [`Value::String`].
+    Bytes(Rc<[u8]>),
     /// A function, from a script or registered from Rust.
     Function(Function),
     /// A table.
@@ -168,7 +172,7 @@ impl Value {
             Value::Nil => "nil",
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
-            Value::String(_) => "string",
+            Value::String(_) | Value::Bytes(_) => "string",
             Value::Function(_) => "function",
             Value::Table(_) => "table",
             Value::UserData(_) => "userdata",
@@ -221,6 +225,7 @@ impl fmt::Display for Value {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Number(n) => f.write_str(&rhue_bytecode::format_number(*n)),
             Value::String(s) => f.write_str(s),
+            Value::Bytes(b) => f.write_str(&String::from_utf8_lossy(b)),
             Value::Function(func) => write!(f, "function: 0x{:08x}", func.r.id()),
             Value::Table(t) => write!(f, "table: 0x{:08x}", t.r.id()),
             Value::UserData(u) => write!(f, "{}: 0x{:08x}", u.type_name, u.r.id()),

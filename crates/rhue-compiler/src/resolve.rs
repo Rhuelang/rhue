@@ -565,7 +565,11 @@ impl Resolver {
         // the parser bounds AST depth, but deep trees still need a big stack in
         // debug builds
         stacker::maybe_grow(64 * 1024, 1024 * 1024, || match &expr.kind {
-            ExprKind::Nil | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::String(_) => {}
+            ExprKind::Nil
+            | ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::String(_)
+            | ExprKind::Bytes(_) => {}
             ExprKind::Name(n) => self.use_name(n),
             ExprKind::Interp(parts) => {
                 for part in parts {
@@ -705,6 +709,7 @@ fn visit_names(expr: &Expr, f: &mut impl FnMut(&Name)) {
         | ExprKind::Bool(_)
         | ExprKind::Number(_)
         | ExprKind::String(_)
+        | ExprKind::Bytes(_)
         | ExprKind::Vararg
         | ExprKind::Function(_) => {}
     }

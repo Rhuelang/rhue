@@ -500,6 +500,9 @@ impl<'a> Context<'a> {
             Value::Bool(b) => rhue_vm::Value::Bool(b),
             Value::Number(n) => rhue_vm::Value::Number(n),
             Value::String(s) => self.vm_unparked().string(&s),
+            Value::Bytes(b) => {
+                rhue_vm::Value::String(self.vm_unparked().heap_mut().intern_bytes(&b))
+            }
             Value::Function(f) => {
                 self.check_owner(&f.pin);
                 rhue_vm::Value::Function(f.r)
@@ -529,7 +532,13 @@ impl<'a> Context<'a> {
             rhue_vm::Value::Nil => Value::Nil,
             rhue_vm::Value::Bool(b) => Value::Bool(b),
             rhue_vm::Value::Number(n) => Value::Number(n),
-            rhue_vm::Value::String(s) => Value::String(self.vm_ref().heap().get_rc(s)),
+            rhue_vm::Value::String(s) => {
+                let heap = self.vm_ref().heap();
+                match heap.get_rc(s) {
+                    Some(text) => Value::String(text),
+                    None => Value::Bytes(Rc::from(heap.bytes(s))),
+                }
+            }
             rhue_vm::Value::Function(r) => Value::Function(Function { r, pin: pin() }),
             rhue_vm::Value::Table(r) => Value::Table(Table { r, pin: pin() }),
             rhue_vm::Value::UserData(r) => {

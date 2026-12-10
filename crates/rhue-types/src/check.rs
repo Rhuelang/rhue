@@ -1622,6 +1622,7 @@ fn walk_expr(e: &Expr, f: &mut dyn FnMut(&Stmt)) {
         | ExprKind::Bool(_)
         | ExprKind::Number(_)
         | ExprKind::String(_)
+        | ExprKind::Bytes(_)
         | ExprKind::Name(_)
         | ExprKind::Vararg => {}
     }

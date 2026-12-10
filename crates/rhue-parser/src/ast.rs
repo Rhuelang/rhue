@@ -171,6 +171,8 @@ pub enum ExprKind {
     Bool(bool),
     Number(f64),
     String(Rc<str>),
+    /// A string literal whose escapes make bytes that aren't UTF-8 (`"\xff"`).
+    Bytes(Rc<[u8]>),
     /// `` `text {expr} text` `` with at least one hole (no holes is just an
     /// [`ExprKind::String`]).
     Interp(Vec<InterpPart>),
@@ -541,6 +543,7 @@ impl fmt::Display for Expr {
             ExprKind::Bool(b) => write!(f, "{b}"),
             ExprKind::Number(n) => write!(f, "{n}"),
             ExprKind::String(s) => write!(f, "{s:?}"),
+            ExprKind::Bytes(b) => write!(f, "\"{}\"", b.escape_ascii()),
             ExprKind::Name(n) => f.write_str(&n.text),
             ExprKind::Group(e) => write!(f, "(group {e})"),
             ExprKind::Unary { op, operand, .. } => write!(f, "({} {operand})", op.symbol()),

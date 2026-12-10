@@ -154,7 +154,7 @@ fn rawget(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 fn rawlen(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     match args.first()? {
         Value::Table(t) => Some(Fast::One(Value::Number(vm.heap.table(*t).len() as f64))),
-        Value::String(s) => Some(Fast::One(Value::Number(vm.heap.get(*s).len() as f64))),
+        Value::String(s) => Some(Fast::One(Value::Number(vm.heap.bytes(*s).len() as f64))),
         _ => None,
     }
 }
@@ -191,7 +191,7 @@ fn getmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 
 fn string_len(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     match args.first()? {
-        Value::String(s) => Some(Fast::One(Value::Number(vm.heap.get(*s).len() as f64))),
+        Value::String(s) => Some(Fast::One(Value::Number(vm.heap.bytes(*s).len() as f64))),
         _ => None,
     }
 }
@@ -204,7 +204,7 @@ fn string_byte(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
         [Value::String(s), i] => (s, integer(i)?),
         _ => return None,
     };
-    let bytes = vm.heap.get(s).as_bytes();
+    let bytes = vm.heap.bytes(s);
     let (a, b) = crate::stdlib::byte_range(bytes.len(), i, i);
     (b == a + 1).then(|| Fast::One(Value::Number(bytes[a] as f64)))
 }
@@ -218,15 +218,13 @@ fn string_sub(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
         return None;
     };
     let (i, j) = (int_or(args.get(1), 1)?, int_or(args.get(2), -1)?);
-    let text = vm.heap.get(s);
-    let (a, b) = crate::stdlib::byte_range(text.len(), i, j);
-    if a == 0 && b == text.len() {
+    let bytes = vm.heap.bytes(s);
+    let (a, b) = crate::stdlib::byte_range(bytes.len(), i, j);
+    if a == 0 && b == bytes.len() {
         // the whole string, it's already interned
         return Some(Fast::One(Value::String(s)));
     }
-    // a cut through a character becomes U+FFFD, same as the full native
-    let out = String::from_utf8_lossy(&text.as_bytes()[a..b]).into_owned();
-    Some(Fast::One(Value::String(vm.heap.intern(&out))))
+    Some(Fast::One(Value::String(vm.heap.intern_slice(s, a, b))))
 }
 
 /// `next(t, k)`, the step of a `pairs` loop.

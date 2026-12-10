@@ -20,7 +20,7 @@ flowchart LR
 ## The VM
 
 - **Values** are 16 bytes and `Copy`. Numbers are `f64`, vectors are three `f32`s stored inline, and everything else is a handle into the heap.
-- **The heap** is generational slabs per kind (strings, tables, functions, userdata, threads, buffers). Strings are interned UTF-8. The collector is mark and sweep with a worklist, runs only at safe points right after an allocating instruction, and triggers at twice what survived last time.
+- **The heap** is generational slabs per kind (strings, tables, functions, userdata, threads, buffers). Strings are interned bytes, kept as `str` when they are valid UTF-8 (nearly always) and as raw bytes otherwise. The collector is mark and sweep with a worklist, runs only at safe points right after an allocating instruction, and triggers at twice what survived last time.
 - **Calls** don't recurse in Rust. Each one pushes a 72-byte `Frame` on a heap stack, capped at 10,000 deep, and arguments already sit where the callee's parameters go. Natives get a `NativeCtx` with the whole VM, so they can call back into scripts.
 - **Dispatch** works through a fixed 264-slot window over the register stack. It's bounds-checked on every instruction, which costs about 5% on tight loops. That's the price of no `unsafe` anywhere.
 - **Tables** have an array part for `1..n` and an insertion-ordered hash part (a plain vector up to 8 entries, an `IndexMap` after). Constructors with constant keys start from a template with the keys already in place.

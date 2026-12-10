@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use smallvec::smallvec;
 
-use crate::stdlib::{bad_arg, opt_int, text_arg};
+use crate::stdlib::{bad_arg, bytes_arg, opt_int, text_arg};
 use crate::{NativeCtx, NativeError, Rets, Table, Value, Vm};
 
 type R = Result<Rets, NativeError>;
@@ -38,6 +38,17 @@ pub(crate) fn install(vm: &mut Vm) {
             ("codes", Rc::new(utf8_codes)),
         ],
     );
+    // one character's worth of bytes, as a pattern (Luau's)
+    if let Value::Table(t) = utf8 {
+        let key = vm.string("charpattern");
+        let pattern = Value::String(
+            vm.heap_mut()
+                .intern_bytes(b"[\0-\x7F\xC2-\xF4][\x80-\xBF]*"),
+        );
+        vm.heap_mut().with_table(t, |t| {
+            let _ = t.set(key, pattern);
+        });
+    }
     vm.set_global("utf8", utf8);
 }
 
@@ -297,6 +308,18 @@ fn utf8_char(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![ctx.string(&out)])
 }
 
+/// The character starting at byte `k`, if a valid one does.
+fn char_at(b: &[u8], k: usize) -> Option<char> {
+    let n = match *b.get(k)? {
+        0..=0x7F => 1,
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return None,
+    };
+    std::str::from_utf8(b.get(k..k + n)?).ok()?.chars().next()
+}
+
 /// 1-based, negative from the end (Lua's `posrelat`), as a 0-based offset that
 /// might be one past the end or negative.
 fn rel(i: i64, len: usize) -> i64 {
@@ -304,7 +327,7 @@ fn rel(i: i64, len: usize) -> i64 {
 }
 
 fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "codepoint")?;
+    let s = bytes_arg(ctx, args, 0, "codepoint")?;
     let i = opt_int(args, 1, "codepoint", 1)?;
     let i0 = rel(i, s.len());
     let j0 = rel(opt_int(args, 2, "codepoint", i)?, s.len());
@@ -317,7 +340,7 @@ fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut out = Rets::new();
     let mut k = i0 as usize;
     while (k as i64) <= j0 {
-        let Some(c) = s.get(k..).and_then(|r| r.chars().next()) else {
+        let Some(c) = char_at(&s, k) else {
             return Err("invalid UTF-8 code".into());
         };
         out.push(Value::Number(c as u32 as f64));
@@ -329,7 +352,7 @@ fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 /// `utf8.len(s [, i [, j]])`, characters starting in bytes `i..=j`, or `nil,
 /// position` if `i` is inside a character.
 fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "len")?;
+    let s = bytes_arg(ctx, args, 0, "len")?;
     let i0 = rel(opt_int(args, 1, "len", 1)?, s.len());
     let j0 = rel(opt_int(args, 2, "len", -1)?, s.len());
     if i0 < 0 || i0 > s.len() as i64 {
@@ -341,7 +364,7 @@ fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut n = 0;
     let mut k = i0 as usize;
     while (k as i64) <= j0 {
-        match s.get(k..).and_then(|r| r.chars().next()) {
+        match char_at(&s, k) {
             Some(c) => {
                 n += 1;
                 k += c.len_utf8();
@@ -355,8 +378,8 @@ fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 /// `utf8.offset(s, n [, i])`, the byte position where the `n`-th character
 /// (counting from the one at `i`) starts.
 fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = text_arg(ctx, args, 0, "offset")?;
-    let b = s.as_bytes();
+    let s = bytes_arg(ctx, args, 0, "offset")?;
+    let b = &s[..];
     let len = b.len() as i64;
     let mut n = crate::stdlib::int(args, 1, "offset")?;
     let default = if n >= 0 { 1 } else { len + 1 };
@@ -408,21 +431,22 @@ fn utf8_codes(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let iter = ctx.vm().native(
         "codes_iter",
         Rc::new(|ctx: &mut NativeCtx<'_>, args: &[Value]| -> R {
-            let s = text_arg(ctx, args, 0, "codes")?;
+            let s = bytes_arg(ctx, args, 0, "codes")?;
             let pos = crate::stdlib::int(args, 1, "codes")?;
             // skip the character at `pos` (1-based), then report the next
             let mut k = pos.max(0) as usize;
             if pos > 0 {
-                let Some(c) = s.get(k - 1..).and_then(|r| r.chars().next()) else {
+                let Some(c) = char_at(&s, k - 1) else {
                     return Err("invalid UTF-8 code".into());
                 };
                 k = k - 1 + c.len_utf8();
             }
-            match s.get(k..).and_then(|r| r.chars().next()) {
+            match char_at(&s, k) {
                 Some(c) => Ok(smallvec![
                     Value::Number((k + 1) as f64),
                     Value::Number(c as u32 as f64)
                 ]),
+                None if k < s.len() => Err("invalid UTF-8 code".into()),
                 None => Ok(smallvec![Value::Nil]),
             }
         }),

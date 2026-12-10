@@ -1040,7 +1040,10 @@ impl<H: 'static> ClassBuilder<'_, H> {
                 let Some(&rhue_vm::Value::String(k)) = args.get(1) else {
                     return Ok(());
                 };
-                let name = cx.vm_ref().heap().get_rc(k);
+                // a name that isn't UTF-8 can't be a member
+                let Some(name) = cx.vm_ref().heap().get_rc(k) else {
+                    return Ok(());
+                };
                 if let Some(v) = hook(cx, &this, &name)? {
                     let v = cx.lower(v);
                     out.push(v);
