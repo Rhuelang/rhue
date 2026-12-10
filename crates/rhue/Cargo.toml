@@ -32,6 +32,8 @@ serde = ["dep:serde"]
 # hints). Unstable, it changes whenever the editor features need it to, minor
 # releases included.
 tooling = []
+# `rhue-vm`'s unchecked dispatch loop, see the README
+unsafe-dispatch = ["rhue-vm/unsafe-dispatch"]
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

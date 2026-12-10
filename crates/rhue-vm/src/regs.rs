@@ -1,5 +1,8 @@
-//! The dispatch loop's handle on the running frame's registers, and the only
-//! `unsafe` in Rhue.
+//! The dispatch loop's handle on the running frame's registers.
+//!
+//! With the `unsafe-dispatch` feature this is one of the two bits of `unsafe`
+//! in Rhue (the other is the instruction fetch in `dispatch`). Without it
+//! there's no [`Regs`], and [`window`] borrows the stack the checked way.
 //!
 //! Every instruction reads and writes registers, and taking them as
 //! `&mut self.stack[base..base + REG_WINDOW]` each time costs two bounds checks
@@ -18,6 +21,7 @@ use crate::{REG_WINDOW, Value};
 
 /// A pointer to the running frame's register window. See the module docs for
 /// when it has to be taken again.
+#[cfg(feature = "unsafe-dispatch")]
 #[derive(Clone, Copy)]
 pub(crate) struct Regs {
     at: *mut Value,
@@ -25,6 +29,7 @@ pub(crate) struct Regs {
     stack: *const Value,
 }
 
+#[cfg(feature = "unsafe-dispatch")]
 impl Regs {
     /// The window starting at `base`. Panics if the stack is too short for it,
     /// which `frame_setup` makes sure never happens under a live frame.
@@ -73,4 +78,14 @@ impl Regs {
             "the stack moved under a register window (a missed refresh in dispatch)"
         );
     }
+}
+
+// ─ Checked ───────────────────────────────────────────────────────────────────
+/// The registers from `base`, bounds checked.
+#[cfg(not(feature = "unsafe-dispatch"))]
+#[inline(always)]
+pub(crate) fn window(stack: &mut [Value], base: usize) -> &mut [Value; REG_WINDOW] {
+    (&mut stack[base..base + REG_WINDOW])
+        .try_into()
+        .expect("the register window is REG_WINDOW long")
 }

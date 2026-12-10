@@ -17,11 +17,13 @@
 //! - debug info is in range: spans are inside the source text, and each
 //!   local's register and pc range exist
 //!
-//! The VM is memory-safe no matter what it runs (no `unsafe`, every access
-//! is checked), but bad bytecode would make it panic instead of raising a
-//! script error. The compiler's output always verifies, the engine checks
-//! it after every compile, and the test suites check every prototype they
-//! compile.
+//! By default the VM is memory-safe no matter what it runs (no `unsafe`,
+//! every access is checked), but bad bytecode would make it panic instead of
+//! raising a script error. With `rhue-vm`'s `unsafe-dispatch` feature it's
+//! the other way round: the dispatch loop skips checks this proves, so
+//! `Vm::load` runs it on every chunk first. The compiler's output always
+//! verifies, the engine checks it after every compile, and the test suites
+//! check every prototype they compile.
 
 use std::fmt;
 

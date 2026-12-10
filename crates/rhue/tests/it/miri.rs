@@ -1,7 +1,7 @@
 //! Small scripts for running under Miri (`cargo +nightly miri test -p rhue
-//! --test it miri::`), which checks the dispatch loop's register pointer
-//! (`rhue-vm`'s `regs.rs`, the only `unsafe` in Rhue) against Rust's aliasing
-//! rules. Each one goes through the spots that take the pointer again: calls
+//! --features unsafe-dispatch --test it miri::`), which checks the dispatch
+//! loop's unchecked bits (`rhue-vm`'s `regs.rs` and its instruction fetch)
+//! against Rust's aliasing rules. Each one goes through the spots that take the pointer again: calls
 //! and returns, `...` growing the stack, open upvalues, `CLOSE`, closures,
 //! globals, collections, budget refills, metamethods and coroutines. They're
 //! kept short since Miri runs about a thousand times slower. They also run

@@ -266,7 +266,10 @@ pub enum Fast {
     Two(Value, Value),
 }
 
+/// Only this crate makes these, so every one runs code that passed the
+/// verifier (see `Vm::load`).
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct LuaClosure {
     pub proto: Rc<Proto>,
     pub upvalues: Rc<[UpvalRef]>,

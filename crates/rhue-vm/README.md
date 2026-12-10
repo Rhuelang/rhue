@@ -23,7 +23,9 @@ What's in here:
 - the standard library: `table`, `string` with Lua patterns, `math`, `utf8`, a sandbox-safe `os`, `bit32`, `buffer`, `vector`, `debug`, `coroutine`
 - instruction and memory limits, and interrupts from other threads
 
-Its one `unsafe` block is the dispatch loop's pointer to the running frame's registers (`src/regs.rs`), checked once per frame instead of on every instruction. Register operands are bytes and the window is 264 slots, so bad bytecode still can't reach past it or do worse than panic, and the verifier in `rhue-bytecode` stops that too.
+By default there's no `unsafe` in it, so bad bytecode can't do worse than panic, and the verifier in `rhue-bytecode` stops that too.
+
+The `unsafe-dispatch` feature trades that for speed (1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`). The dispatch loop keeps a pointer to the running frame's registers (`src/regs.rs`) instead of bounds-checking them on every instruction, and fetches instructions without checking `pc` or the opcode, since the verifier already proved both. That only holds for verified code, so with the feature on `Vm::load` verifies every chunk itself and panics on one that fails, and only this crate can make a `LuaClosure`.
 
 ```rust
 use std::rc::Rc;

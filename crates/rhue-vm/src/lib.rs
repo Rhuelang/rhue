@@ -24,6 +24,9 @@
 //! live value is in a register, a frame, a global, an upvalue cell or a host
 //! pin) the VM collects once the heap grows past its threshold.
 
+// the only unsafe is the dispatch loop's, and only with `unsafe-dispatch` on
+#![cfg_attr(not(feature = "unsafe-dispatch"), forbid(unsafe_code))]
+
 mod bitlib;
 mod buffer;
 mod callthen;
@@ -1308,7 +1311,13 @@ impl Vm {
             clock: clock::Clock::default(),
             interrupt,
             placeholder: Rc::new(LuaClosure {
-                proto: Rc::new(Proto::default()),
+                // never runs, but it's still a whole function, so the
+                // dispatch loop could take it
+                proto: Rc::new(Proto {
+                    code: vec![Instr::abc(Op::Return, 0, 1, 0)],
+                    spans: vec![Span::default()],
+                    ..Proto::default()
+                }),
                 upvalues: Rc::from(Vec::new()),
                 constants: Rc::from(Vec::new()),
                 tree: Rc::default(),
@@ -2250,6 +2259,12 @@ impl Vm {
     /// A main chunk's prototype as a function value (not rooted, call it or
     /// store it before anything can collect). The prototype has to have passed
     /// the verifier.
+    ///
+    /// # Panics
+    ///
+    /// With the `unsafe-dispatch` feature, if `proto` doesn't pass
+    /// [`verify`](rhue_bytecode::verify). It gets checked on every call, since
+    /// that's what makes skipping the checks in the dispatch loop sound.
     pub fn load(&mut self, proto: &Rc<Proto>) -> Value {
         self.load_with(proto, None)
     }
@@ -2263,6 +2278,13 @@ impl Vm {
     }
 
     fn load_with(&mut self, proto: &Rc<Proto>, env: Option<TableRef>) -> Value {
+        // the unchecked dispatch loop needs verified code, and the cached
+        // `verified` flag can't vouch for it (the code could've changed through
+        // `Rc::get_mut` after it was set), so it gets checked every time
+        #[cfg(feature = "unsafe-dispatch")]
+        if let Err(e) = rhue_bytecode::verify(proto) {
+            panic!("{e}");
+        }
         let tree = self.load_constants(proto);
         Value::Function(self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
             proto: proto.clone(),
@@ -3857,7 +3879,18 @@ impl Vm {
             let mut pc = f.pc();
             // the frame's registers, taken again after anything below that
             // could move or write the stack (see `regs.rs`)
+            #[cfg(feature = "unsafe-dispatch")]
             let mut win = regs::Regs::new(&mut self.stack, base);
+            // takes `win` again, after anything that might have moved or
+            // written the stack. nothing to do without `unsafe-dispatch`
+            macro_rules! refresh {
+                () => {
+                    #[cfg(feature = "unsafe-dispatch")]
+                    {
+                        win = regs::Regs::new(&mut self.stack, base);
+                    }
+                };
+            }
 
             loop {
                 let at = pc;
@@ -3871,7 +3904,7 @@ impl Vm {
                         let n = $n as u64;
                         if self.budget < n {
                             self.refill_budget(f, $pc, n, Some(at))?;
-                            win = regs::Regs::new(&mut self.stack, base);
+                            refresh!();
                             pc = at;
                             continue;
                         }
@@ -3882,22 +3915,42 @@ impl Vm {
                     self.hook_event(f, at, event)?;
                     continue 'frame;
                 }
-                let Some(&ins) = code.get(at) else {
-                    fail!(at.saturating_sub(1), "fell off the end of the bytecode");
+                #[cfg(not(feature = "unsafe-dispatch"))]
+                let (ins, op) = {
+                    let Some(&ins) = code.get(at) else {
+                        fail!(at.saturating_sub(1), "fell off the end of the bytecode");
+                    };
+                    let Some(op) = ins.op() else {
+                        fail!(at, "invalid opcode {:#04x}", ins.0 & 0xff);
+                    };
+                    (ins, op)
+                };
+                #[cfg(feature = "unsafe-dispatch")]
+                let (ins, op) = {
+                    debug_assert!(at < code.len(), "fell off the end of verified bytecode");
+                    #[allow(unsafe_code)]
+                    // SAFETY: every closure's code passed the verifier (`load`
+                    // checks the chunk, nested protos come with it, and only
+                    // this crate can make a `LuaClosure`). it ends with RETURN
+                    // or JMP and every jump and skip lands inside it, so `pc`
+                    // is always in range, and every word decodes to an opcode
+                    unsafe {
+                        let ins = *code.get_unchecked(at);
+                        (ins, ins.op().unwrap_unchecked())
+                    }
                 };
                 pc += 1;
-                let Some(op) = ins.op() else {
-                    fail!(at, "invalid opcode {:#04x}", ins.0 & 0xff);
-                };
                 // operands index a fixed-size window over the frame's
                 // registers. a `u8` (plus a small offset) always fits, so the
                 // compiler drops the bounds checks
                 let (a, b, c) = (ins.a() as usize, ins.b() as usize, ins.c() as usize);
-                #[cfg(debug_assertions)]
+                #[cfg(all(feature = "unsafe-dispatch", debug_assertions))]
                 win.check(&self.stack, base);
                 // the registers, for one use at a time. every spot below that
                 // writes the stack another way, or calls something that might,
-                // takes `win` again before the next use
+                // takes `win` again before the next use (a no-op without
+                // `unsafe-dispatch`, where each use borrows the stack again)
+                #[cfg(feature = "unsafe-dispatch")]
                 macro_rules! regs {
                     () => {
                         ({
@@ -3909,6 +3962,12 @@ impl Vm {
                             let w = unsafe { win.window() };
                             w
                         })
+                    };
+                }
+                #[cfg(not(feature = "unsafe-dispatch"))]
+                macro_rules! regs {
+                    () => {
+                        regs::window(&mut self.stack, base)
                     };
                 }
                 // `l < r` / `l <= r`, numbers inline, strings and errors out of
@@ -3965,7 +4024,7 @@ impl Vm {
                             if self.heap.over_limit() {
                                 return Err(self.out_of_memory(f, at));
                             }
-                            win = regs::Regs::new(&mut self.stack, base);
+                            refresh!();
                         }
                     };
                 }
@@ -4044,7 +4103,7 @@ impl Vm {
                         }
                         let v = regs!()[a];
                         self.write_global(name, v);
-                        win = regs::Regs::new(&mut self.stack, base);
+                        refresh!();
                     }
                     Op::GetImport => {
                         // `pc` is on the DATA word already
@@ -4255,15 +4314,15 @@ impl Vm {
                                 u.set(Upvalue::Closed(v))
                             }
                         }
-                        win = regs::Regs::new(&mut self.stack, base);
+                        refresh!();
                     }
                     Op::Close => {
                         self.close_upvalues(base + a);
-                        win = regs::Regs::new(&mut self.stack, base);
+                        refresh!();
                     }
                     Op::Closure => {
                         let closure = self.new_closure(&f.cl, ins.bx() as usize, base);
-                        win = regs::Regs::new(&mut self.stack, base);
+                        refresh!();
                         regs!()[a] = Value::Function(closure);
                         gc!();
                     }
@@ -4280,7 +4339,7 @@ impl Vm {
                         for i in 0..n {
                             self.stack[a + i] = f.varargs().get(i).copied().unwrap_or(Value::Nil);
                         }
-                        win = regs::Regs::new(&mut self.stack, base);
+                        refresh!();
                         if ins.b() == 0 {
                             *top = a + n;
                         }
