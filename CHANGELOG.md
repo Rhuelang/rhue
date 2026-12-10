@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.6.0] - 2026-12-10
+
+3.6 is a speed bump you have to ask for. The new `unsafe-dispatch` feature lets the dispatch loop skip bounds checks the verifier already covers, for 1 to 17% fewer instructions on the benchmarks. It's off by default, so without it nothing changes and there's still no `unsafe` in Rhue. The only other change is `LuaClosure` being `#[non_exhaustive]`, which only matters if you were building closures by hand through `rhue-vm`.
 
 - Feat: An `unsafe-dispatch` feature (on `rhue` and `rhue-vm`, off by default) for a faster dispatch loop, 1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`. It keeps a pointer to the running frame's registers instead of bounds-checking them, and fetches instructions without checking what the verifier already proved. Miri and a debug-build guard check it. With it on, `Vm::load` verifies every chunk itself and panics on bad bytecode.
 - Changed: `rhue_vm::heap::LuaClosure` is `#[non_exhaustive]`, so only `rhue-vm` can make one. Nothing outside it did.
