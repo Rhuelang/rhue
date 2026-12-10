@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.4.0] - 2026-12-09
+
+The rest of Luau's `math`, plus `_VERSION` and `gcinfo`, and the table functions Luau deprecated for older scripts, off unless the host turns them on. It's a minor, everything that worked on 3.3 works the same, and saved chunks are still format 6.
 
 - Feat: Added the rest of Luau's `math`: `atan2`, `atan`, `asin`, `acos`, `sinh`, `cosh`, `tanh`, `pow`, `log10`, `deg`, `rad`, `modf`, `frexp`, `ldexp` and `map`. `atan2`, `deg` and `rad` (and `sin` and `cos`, which didn't have one) get fast paths, since camera code calls them every frame.
 - Feat: Added `_VERSION` (`"Luau"`, so scripts that check for Luau take that branch) and `gcinfo()`.
