@@ -31,6 +31,8 @@ fn engine() -> Engine {
         .operator(Operator::Mul, |a: Vec2, b: Vec2| v(a.x * b.x, a.y * b.y))
         .operator(Operator::Mul, |a: Vec2, n: f64| v(a.x * n, a.y * n))
         .operator(Operator::Mul, |n: f64, a: Vec2| v(a.x * n, a.y * n))
+        // a class times a vector, the way a transform moves a point
+        .operator(Operator::Mul, |_: Vec2, p: [f32; 3]| p)
         .operator(Operator::Unm, |a: Vec2| v(-a.x, -a.y))
         .operator(Operator::Eq, |a: Vec2, b: Vec2| a == b)
         .operator(Operator::Lt, |a: Vec2, b: Vec2| {
@@ -255,6 +257,19 @@ local x: number = a(1)
 for i, x in Bag.of(1, 2, 3) do end",
     )
     .unwrap();
+    // a vector on the right goes to the class's own `__mul`
+    check(
+        &mut e,
+        "local p: vector = Vec2.new(1, 2) * vector.create(1, 1, 1)",
+    )
+    .unwrap();
+    assert!(
+        check(
+            &mut e,
+            "local p: vector = Vec2.new(1, 2) * vector.one / true"
+        )
+        .is_err()
+    );
     let err = check(&mut e, "local a = Vec2.new(1, 2) return a * true").unwrap_err();
     assert!(
         err.contains("No overload of '__mul' accepts operands of type (Vec2, true)"),

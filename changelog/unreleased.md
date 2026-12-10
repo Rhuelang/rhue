@@ -1,0 +1,2 @@
+- Fix: A host class with its own `*` for vectors (`transform * vector`) type-checks now. The checker used to reject anything but a number next to a vector before it looked at the other side's metamethods.
+- Fix: In `--!nonstrict`, arithmetic on `any` is `any`, like in Luau, so `(a - b).Magnitude` on unannotated locals isn't an error anymore.
