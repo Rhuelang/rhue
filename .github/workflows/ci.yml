@@ -103,7 +103,8 @@ jobs:
       - name: Miri
         env:
           MIRIFLAGS: -Zmiri-disable-isolation ${{ matrix.model == 'tree' && '-Zmiri-tree-borrows' || '' }}
-        run: cargo miri test -p rhue --features unsafe-dispatch --test it --locked miri::
+        # quoted, a bare `miri::` at the end reads as a mapping key
+        run: "cargo miri test -p rhue --features unsafe-dispatch --test it --locked miri::"
 
   # callgrind instruction counts for the base commit and this one, on the same
   # runner since counts change between machines. fails if a benchmark got more
