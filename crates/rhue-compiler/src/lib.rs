@@ -18,6 +18,8 @@
 //! otherwise, and hands back the jumps to patch. `and`/`or`/`not` combine these
 //! lists, so conditions short-circuit without ever making a boolean.
 
+#![forbid(unsafe_code)]
+
 mod fold;
 pub mod resolve;
 

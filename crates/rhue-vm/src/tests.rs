@@ -2,7 +2,7 @@ use super::*;
 use rhue_bytecode::Instr;
 
 fn proto(code: Vec<Instr>, constants: Vec<Constant>, max_stack: u8) -> Rc<Proto> {
-    let spans = vec![Span::new(0, 1); code.len()];
+    let spans = vec![Span::new(0, 0); code.len()];
     Rc::new(Proto {
         code,
         constants,
@@ -29,6 +29,8 @@ fn runs_hand_written_bytecode() {
     assert_eq!(Vm::new().execute(&p).unwrap(), vec![Value::Number(14.0)]);
 }
 
+// the checked loop raises an error for code that didn't pass the verifier
+#[cfg(not(feature = "unsafe-dispatch"))]
 #[test]
 fn rejects_corrupt_bytecode_without_panicking() {
     let p = proto(vec![Instr(0xff)], vec![], 1);
@@ -44,6 +46,22 @@ fn rejects_corrupt_bytecode_without_panicking() {
         Vm::new().execute(&p).unwrap_err().message,
         "fell off the end of the bytecode"
     );
+}
+
+// the unchecked one needs verified code, so `load` won't take it
+#[cfg(feature = "unsafe-dispatch")]
+#[test]
+#[should_panic(expected = "invalid opcode")]
+fn unsafe_dispatch_refuses_corrupt_bytecode() {
+    let code = vec![Instr(0xff), Instr::abc(Op::Return, 0, 1, 0)];
+    let _ = Vm::new().execute(&proto(code, vec![], 1));
+}
+
+#[cfg(feature = "unsafe-dispatch")]
+#[test]
+#[should_panic(expected = "doesn't end with RETURN or JMP")]
+fn unsafe_dispatch_refuses_code_that_runs_off_the_end() {
+    let _ = Vm::new().execute(&proto(vec![Instr::asbx(Op::LoadN, 0, 1)], vec![], 1));
 }
 
 #[test]
@@ -108,6 +126,7 @@ fn calling_a_non_function_is_an_error() {
         vec![
             Instr::abc(Op::LoadNil, 0, 0, 0),
             Instr::abc(Op::Call, 0, 1, 1),
+            Instr::abc(Op::Return, 0, 1, 0),
         ],
         vec![],
         1,

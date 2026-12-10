@@ -18,6 +18,8 @@
 //! assert_eq!(out.errors[0].message, "Type '\"one\"' could not be converted into 'number'");
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod check;
 mod definitions;
 mod env;

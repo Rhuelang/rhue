@@ -10,6 +10,8 @@
 //!
 //! `gen --check` changes nothing and fails if either is out of date, CI runs it.
 
+#![forbid(unsafe_code)]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 

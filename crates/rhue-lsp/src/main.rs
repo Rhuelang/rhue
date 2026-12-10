@@ -12,6 +12,8 @@
 //! workspace, in initialization options or a configuration change), or else
 //! every `*.d.rhue` at the top of the workspace.
 
+#![forbid(unsafe_code)]
+
 use rhue_lsp::uri::UriExt;
 use std::error::Error;
 

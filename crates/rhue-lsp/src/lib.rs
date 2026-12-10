@@ -15,6 +15,8 @@
 //!
 //! Positions are LSP's, lines and UTF-16 columns.
 
+#![forbid(unsafe_code)]
+
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

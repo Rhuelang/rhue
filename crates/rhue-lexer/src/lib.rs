@@ -7,6 +7,8 @@
 //! sliced out of the source by span when the parser wants them, which keeps
 //! [`Token`] `Copy` and lifetime-free.
 
+#![forbid(unsafe_code)]
+
 pub mod interp;
 mod token;
 

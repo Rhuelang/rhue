@@ -1,0 +1,2 @@
+- Feat: An `unsafe-dispatch` feature (on `rhue` and `rhue-vm`, off by default) for a faster dispatch loop, 1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`. It keeps a pointer to the running frame's registers instead of bounds-checking them, and fetches instructions without checking what the verifier already proved. Miri and a debug-build guard check it. With it on, `Vm::load` verifies every chunk itself and panics on bad bytecode.
+- Changed: `rhue_vm::heap::LuaClosure` is `#[non_exhaustive]`, so only `rhue-vm` can make one. Nothing outside it did.

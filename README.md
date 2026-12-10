@@ -173,7 +173,7 @@ Measured on every release build. Luau's had years of tuning and it shows, though
 ## 🛠️ Development
 
 ```bash
-cargo test             # 582 tests, 587 with --all-features
+cargo test             # 588 tests, 594 with --all-features
 cargo clippy --all-targets
 cargo run --release -p rhue --example bench
 cargo run -p rhue-cli  # REPL
@@ -181,7 +181,7 @@ cargo run -p rhue-cli  # REPL
 
 A lot of those tests are property and fuzz tests: random programs, damaged chunks, patterns checked against the `regex` crate, and suites re-run with the GC collecting (or taking a tiny incremental step) at every safe point.
 
-Needs Rust 1.88 or newer (edition 2024), and there's no `unsafe` in Rhue's own crates. CI runs everything on Linux, macOS and Windows, plus clippy, rustfmt, rustdoc, an MSRV build and `cargo package`.
+Needs Rust 1.88 or newer (edition 2024). By default there's no `unsafe` in Rhue's own crates. The `unsafe-dispatch` feature turns on two small bits of it in `rhue-vm`'s dispatch loop for 1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops` (the why is in [`docs/DESIGN.md`](docs/DESIGN.md)). CI runs everything on Linux, macOS and Windows, plus clippy, rustfmt, rustdoc, an MSRV build, `cargo package` and Miri over the scripts that go through that code.
 
 ## 📄 License
 

@@ -22,6 +22,7 @@ mod functions;
 mod half_typed;
 mod hot_reload;
 mod metatables;
+mod miri;
 mod native_budget;
 mod old_chunks;
 mod operators;

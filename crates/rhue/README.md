@@ -40,6 +40,7 @@ What you get:
 - **Hot reload** — swap a module for new code while scripts run, state carries over
 - **Debug hooks** — line, call and return events, locals, upvalues, evaluating in a frame
 - **`serde`** — behind the `serde` feature, convert any `Serialize`/`Deserialize` type to script values and back
+- **`unsafe-dispatch`** — a faster dispatch loop (1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`) that skips bounds checks the verifier already covers. Off by default, since it's `unsafe`. Miri and the fuzzers check it, but if your scripts come from players you're trusting that they caught everything
 - **`tooling`** — what the language server's built on (`Engine::analyze`, outlines, inlay hints). It's not covered by semver, it changes whenever the editor features need it to
 
 ```rust

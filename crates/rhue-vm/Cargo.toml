@@ -14,6 +14,12 @@ categories = ["compilers"]
 [lints]
 workspace = true
 
+[features]
+# skips bounds checks the dispatch loop doesn't need: registers through a
+# pointer (`regs.rs`) and instructions fetched unchecked from verified code.
+# Faster, but it's `unsafe`, see the README
+unsafe-dispatch = []
+
 [dependencies]
 rhue-common.workspace = true
 rhue-bytecode.workspace = true

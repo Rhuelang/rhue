@@ -35,7 +35,9 @@ quote = "1"
 proc-macro2 = "1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# denied everywhere, and forbidden outright in every crate's root. rhue-vm only
+# lifts that with its `unsafe-dispatch` feature, see its regs.rs
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 # an `as` that drops bits is fine when the value can't be that big, say why with
