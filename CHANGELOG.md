@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.4.1] - 2026-12-10
+
+Two type checker fixes: a host class's own `*` with a vector on the other side, and `any` arithmetic in nonstrict, which came out as a number. It's a patch, nothing else changed, and saved chunks are still format 6.
 
 - Fix: A host class with its own `*` for vectors (`transform * vector`) type-checks now. The checker used to reject anything but a number next to a vector before it looked at the other side's metamethods.
 - Fix: In `--!nonstrict`, arithmetic on `any` is `any`, like in Luau, so `(a - b).Magnitude` on unannotated locals isn't an error anymore.
