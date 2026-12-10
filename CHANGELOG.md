@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.5.0] - 2026-12-10
+
+Strings are bytes now, like Luau's, so `"\xff"` and `string.char(200)` are one byte each, and `string.pack`/`unpack` are in for binary data. It's a minor: valid UTF-8 text works the same as on 3.4, and hosts only see the new `Value::Bytes` for strings that aren't. Saved chunks are format 7, and older ones still load. What can change a script's output is below under Changed.
 
 - Feat: Strings are bytes now, like Luau's. `"\xff"` used to be a compile error, now it's a one-byte string, and `string.char`, `sub`, patterns and buffers all give back exactly the bytes. Text that's valid UTF-8 is stored and handled the same as before.
 - Feat: Added `string.pack`, `string.unpack` and `string.packsize`, ported from Lua 5.3 with the same formats and errors.
