@@ -40,8 +40,13 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.register_native("getmetatable", Rc::new(getmetatable));
     vm.register_native("unpack", Rc::new(unpack));
     vm.register_native("collectgarbage", Rc::new(collectgarbage));
+    vm.register_native("gcinfo", Rc::new(gcinfo));
     vm.register_special("pcall", Special::Pcall);
     vm.register_special_native("xpcall", Special::Xpcall, Rc::new(xpcall));
+
+    // what Luau has, so scripts that check for it take the Luau branch
+    let version = vm.string("Luau");
+    vm.set_global("_VERSION", version);
 
     let next_fn = vm.native("next", Rc::new(next));
     vm.keep_alive(next_fn);
@@ -142,6 +147,21 @@ pub(crate) fn install(vm: &mut Vm) {
             ("sin", Rc::new(|_, a| math1(a, "sin", f64::sin))),
             ("cos", Rc::new(|_, a| math1(a, "cos", f64::cos))),
             ("tan", Rc::new(|_, a| math1(a, "tan", f64::tan))),
+            ("asin", Rc::new(|_, a| math1(a, "asin", f64::asin))),
+            ("acos", Rc::new(|_, a| math1(a, "acos", f64::acos))),
+            ("atan", Rc::new(|_, a| math1(a, "atan", f64::atan))),
+            ("atan2", Rc::new(|_, a| math2(a, "atan2", f64::atan2))),
+            ("sinh", Rc::new(|_, a| math1(a, "sinh", f64::sinh))),
+            ("cosh", Rc::new(|_, a| math1(a, "cosh", f64::cosh))),
+            ("tanh", Rc::new(|_, a| math1(a, "tanh", f64::tanh))),
+            ("pow", Rc::new(|_, a| math2(a, "pow", f64::powf))),
+            ("log10", Rc::new(|_, a| math1(a, "log10", f64::log10))),
+            ("deg", Rc::new(|_, a| math1(a, "deg", f64::to_degrees))),
+            ("rad", Rc::new(|_, a| math1(a, "rad", f64::to_radians))),
+            ("modf", Rc::new(math_modf)),
+            ("frexp", Rc::new(math_frexp)),
+            ("ldexp", Rc::new(math_ldexp)),
+            ("map", Rc::new(math_map)),
             ("round", Rc::new(|_, a| math1(a, "round", f64::round))),
             (
                 "sign",
@@ -202,6 +222,130 @@ pub(crate) fn library(vm: &mut Vm, entries: &[(&str, crate::NativeFn)]) -> Value
     let t = vm.heap_mut().alloc_table(table);
     vm.add_library(t);
     Value::Table(t)
+}
+
+// ─ Deprecated ────────────────────────────────────────────────────────────────
+
+/// Luau functions Luau itself deprecated. Nothing in here is there unless the
+/// host turns it on with [`Vm::allow_deprecated`], one at a time, for older
+/// scripts that still use them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Deprecated {
+    /// `table.getn(t)`, the same as `#t`.
+    TableGetn,
+    /// `table.maxn(t)`, the biggest positive number key (0 if there's none).
+    TableMaxn,
+    /// `table.foreach(t, f)`, `f(k, v)` for each pair, stopping at the first
+    /// call that returns something other than nil, and returning that.
+    TableForeach,
+    /// `table.foreachi(t, f)`, the same as `foreach` over `1..#t`.
+    TableForeachi,
+}
+
+impl Deprecated {
+    /// Every one of them.
+    pub const ALL: [Self; 4] = [
+        Self::TableGetn,
+        Self::TableMaxn,
+        Self::TableForeach,
+        Self::TableForeachi,
+    ];
+
+    /// The library it goes in and its name there.
+    pub const fn path(self) -> (&'static str, &'static str) {
+        match self {
+            Self::TableGetn => ("table", "getn"),
+            Self::TableMaxn => ("table", "maxn"),
+            Self::TableForeach => ("table", "foreach"),
+            Self::TableForeachi => ("table", "foreachi"),
+        }
+    }
+
+    /// Its type, in Luau syntax.
+    pub const fn luau_type(self) -> &'static str {
+        match self {
+            Self::TableGetn => "<T>({T}) -> number",
+            Self::TableMaxn => "<K, V>({[K]: V}) -> number",
+            Self::TableForeach => "<K, V>({[K]: V}, (K, V) -> any) -> any",
+            Self::TableForeachi => "<T>({T}, (number, T) -> any) -> any",
+        }
+    }
+
+    pub(crate) fn native(self) -> crate::NativeFn {
+        match self {
+            Self::TableGetn => Rc::new(table_getn),
+            Self::TableMaxn => Rc::new(table_maxn),
+            Self::TableForeach => Rc::new(table_foreach),
+            Self::TableForeachi => Rc::new(table_foreachi),
+        }
+    }
+}
+
+fn table_getn(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let t = table_arg(args, 0, "getn")?;
+    Ok(smallvec![Value::Number(ctx.heap().table(t).len() as f64)])
+}
+
+fn table_maxn(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let t = table_arg(args, 0, "maxn")?;
+    let mut max = 0.0f64;
+    ctx.heap().table(t).for_each_entry(|k, _| {
+        if let Value::Number(n) = k
+            && n > max
+        {
+            max = n;
+        }
+    });
+    Ok(smallvec![Value::Number(max)])
+}
+
+fn table_foreach(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let t = table_arg(args, 0, "foreach")?;
+    let f = function_arg(args, 1, "foreach")?;
+    let mut key = Value::Nil;
+    loop {
+        let (k, v) = match ctx.heap().table(t).next(key) {
+            Ok(Some(kv)) => kv,
+            Ok(None) => return Ok(smallvec![]),
+            Err(InvalidKey) => return Err("invalid key to 'next'".into()),
+        };
+        // f can take them out of the table
+        ctx.root(k);
+        ctx.root(v);
+        let out = ctx.call(f, &[k, v])?;
+        if let Some(&r) = out.first()
+            && r != Value::Nil
+        {
+            return Ok(smallvec![r]);
+        }
+        key = k;
+    }
+}
+
+fn table_foreachi(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let t = table_arg(args, 0, "foreachi")?;
+    let f = function_arg(args, 1, "foreachi")?;
+    // the length is taken once up front, like Lua's
+    let n = ctx.heap().table(t).len();
+    for i in 1..=n {
+        let v = ctx.heap().table(t).get_int(i);
+        ctx.root(v);
+        let out = ctx.call(f, &[Value::Number(i as f64), v])?;
+        if let Some(&r) = out.first()
+            && r != Value::Nil
+        {
+            return Ok(smallvec![r]);
+        }
+    }
+    Ok(smallvec![])
+}
+
+fn function_arg(args: &[Value], i: usize, fname: &str) -> Result<Value, NativeError> {
+    match args.get(i).copied().unwrap_or(Value::Nil) {
+        f @ Value::Function(_) => Ok(f),
+        other => Err(bad_arg(i + 1, fname, "function", other)),
+    }
 }
 
 // ─ Argument Helpers ──────────────────────────────────────────────────────────
@@ -586,6 +730,13 @@ fn collectgarbage(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             format!("invalid argument #1 to 'collectgarbage' (invalid option '{other}')").into(),
         ),
     }
+}
+
+/// Memory in use in KB, rounded down (Luau's, from Lua 5.0).
+fn gcinfo(ctx: &mut NativeCtx<'_>, _: &[Value]) -> R {
+    Ok(smallvec![Value::Number(
+        (ctx.heap().stats().bytes / 1024) as f64
+    )])
 }
 
 // ─ table ─────────────────────────────────────────────────────────────────────
@@ -1228,6 +1379,11 @@ fn math1(args: &[Value], fname: &str, f: impl Fn(f64) -> f64) -> R {
     Ok(smallvec![Value::Number(f(num(args, 0, fname)?))])
 }
 
+fn math2(args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
+    let (a, b) = (num(args, 0, fname)?, num(args, 1, fname)?);
+    Ok(smallvec![Value::Number(f(a, b))])
+}
+
 fn math_fold(args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
     let mut acc = num(args, 0, fname)?;
     for i in 1..args.len() {
@@ -1256,6 +1412,68 @@ fn math_log(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn math_fmod(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let (a, b) = (num(args, 0, "fmod")?, num(args, 1, "fmod")?);
     Ok(smallvec![Value::Number(a % b)])
+}
+
+/// The whole part (rounded toward zero) and what's left.
+fn math_modf(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(args, 0, "modf")?;
+    let whole = x.trunc();
+    let frac = if x.is_infinite() { 0.0 } else { x - whole };
+    Ok(smallvec![Value::Number(whole), Value::Number(frac)])
+}
+
+/// `m, e` with `x == m * 2^e` and `0.5 <= |m| < 1` (0, inf and nan come back
+/// as they are, with `e` 0).
+fn math_frexp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let (m, e) = frexp(num(args, 0, "frexp")?);
+    Ok(smallvec![Value::Number(m), Value::Number(f64::from(e))])
+}
+
+pub(crate) fn frexp(x: f64) -> (f64, i32) {
+    if x == 0.0 || !x.is_finite() {
+        return (x, 0);
+    }
+    // subnormals don't have the leading bit set, so scale them up first
+    let (x, bias) = if x.abs() < f64::MIN_POSITIVE {
+        (x * 2f64.powi(64), -64)
+    } else {
+        (x, 0)
+    };
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7FF) as i32;
+    let m = f64::from_bits((bits & !(0x7FF << 52)) | (1022 << 52));
+    (m, exp - 1022 + bias)
+}
+
+fn math_ldexp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let m = num(args, 0, "ldexp")?;
+    let e = num(args, 1, "ldexp")?;
+    Ok(smallvec![Value::Number(ldexp(m, e))])
+}
+
+/// `m * 2^e`, done in steps so a big `e` with a small `m` (or the other way
+/// round) doesn't overflow halfway.
+pub(crate) fn ldexp(m: f64, e: f64) -> f64 {
+    // past this every finite m is already 0 or inf
+    let mut e = e.trunc().clamp(-2200.0, 2200.0) as i32;
+    let mut x = m;
+    while e > 1000 {
+        x *= 2f64.powi(1000);
+        e -= 1000;
+    }
+    while e < -1000 {
+        x *= 2f64.powi(-1000);
+        e += 1000;
+    }
+    x * 2f64.powi(e)
+}
+
+/// `x` moved from the range `in_min..in_max` to `out_min..out_max`.
+fn math_map(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(args, 0, "map")?;
+    let (a, b) = (num(args, 1, "map")?, num(args, 2, "map")?);
+    let (c, d) = (num(args, 3, "map")?, num(args, 4, "map")?);
+    Ok(smallvec![Value::Number(c + (x - a) * (d - c) / (b - a))])
 }
 
 fn math_clamp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {

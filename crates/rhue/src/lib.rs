@@ -211,7 +211,7 @@ pub use value::{AnyUserData, Buffer, Function, Table, Thread, Value};
 pub use vector::VectorBuilder;
 
 /// Memory statistics; see [`Engine::heap_stats`].
-pub use rhue_vm::{HeapStats, ThreadEnd};
+pub use rhue_vm::{Deprecated, HeapStats, ThreadEnd};
 
 /// Where `require(name)` looks for a module under `dir`, in order: `a.b` is
 /// `dir/a/b.rhue`, then `dir/a/b/init.rhue`. The CLI, the language server and
@@ -784,6 +784,16 @@ impl Engine {
     /// [`bare`](Self::bare) engines.
     pub fn freeze_libraries(&mut self) {
         self.vm.freeze_libraries();
+    }
+
+    /// Puts back a function Luau deprecated, for older scripts that still call
+    /// it: `engine.allow_deprecated(Deprecated::TableGetn)`, or each of
+    /// [`Deprecated::ALL`] for all of them. They're off by default. The type
+    /// checker learns about it too.
+    pub fn allow_deprecated(&mut self, which: Deprecated) {
+        self.vm.allow_deprecated(which);
+        let (lib, name) = which.path();
+        let _ = type_env(&mut self.vm).declare_global_field(lib, name, which.luau_type());
     }
 
     /// How much memory scripts are holding right now, as the collector counts

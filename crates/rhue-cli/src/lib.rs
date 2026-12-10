@@ -26,6 +26,8 @@
 //!                          (files can still opt out with `--!nocheck`)
 //!   --dump                 print the bytecode before running
 //!   --no-fold              disable constant folding
+//!   --deprecated           turn on the functions Luau deprecated
+//!                          (`table.getn`, `maxn`, `foreach`, `foreachi`)
 //! ```
 //!
 //! `require("a.b")` loads `a/b.rhue` (or `a/b/init.rhue`) from the
@@ -45,6 +47,7 @@ struct Args {
     fold: bool,
     check_only: bool,
     strict: bool,
+    deprecated: bool,
     definitions: Vec<String>,
     input: Input,
 }
@@ -56,7 +59,7 @@ enum Input {
 }
 
 fn usage() -> &'static str {
-    "usage: rhue [--check [--definitions FILE]...] [--strict] [--dump] [--no-fold] [FILE | -e SOURCE]\n       rhue compile [--strict] FILE [-o OUT]\n       rhue test [--filter TEXT] [PATH...]\n       rhue fmt [--check] [--indent N] FILE..."
+    "usage: rhue [--check [--definitions FILE]...] [--strict] [--dump] [--no-fold] [--deprecated] [FILE | -e SOURCE]\n       rhue compile [--strict] FILE [-o OUT]\n       rhue test [--filter TEXT] [PATH...]\n       rhue fmt [--check] [--indent N] FILE..."
 }
 
 fn parse_args(raw: &[String]) -> Result<Args, String> {
@@ -65,6 +68,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
         fold: true,
         check_only: false,
         strict: false,
+        deprecated: false,
         definitions: Vec::new(),
         input: Input::Repl,
     };
@@ -75,6 +79,7 @@ fn parse_args(raw: &[String]) -> Result<Args, String> {
             "--check" => args.check_only = true,
             "--strict" => args.strict = true,
             "--no-fold" => args.fold = false,
+            "--deprecated" => args.deprecated = true,
             "--definitions" => args
                 .definitions
                 .push(it.next().ok_or("--definitions needs a file")?),
@@ -249,6 +254,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let mut engine = Engine::with_options(CompileOptions::new().fold_constants(args.fold));
     if args.strict {
         engine.set_default_type_mode(TypeMode::Strict);
+    }
+    if args.deprecated {
+        for d in rhue::Deprecated::ALL {
+            engine.allow_deprecated(d);
+        }
     }
     let base = match &args.input {
         Input::File(path) => std::path::Path::new(path)

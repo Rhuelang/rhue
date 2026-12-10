@@ -63,6 +63,7 @@ pub use heap::{
 };
 pub use reload::SwapStats;
 pub use smallvec::{SmallVec, smallvec};
+pub use stdlib::Deprecated;
 pub use table::{Key, KeyError, Table};
 pub use value::{Value, vector_text};
 
@@ -1438,6 +1439,19 @@ impl Vm {
         if let Some(meta) = self.string_meta {
             self.heap.table_mut(meta).freeze();
         }
+    }
+
+    /// Puts a function Luau deprecated back (see [`Deprecated`]), into its
+    /// library even if that's frozen. Does nothing if the library global isn't
+    /// a table (a [`bare`](Self::bare) VM, say).
+    pub fn allow_deprecated(&mut self, which: Deprecated) {
+        let (lib, name) = which.path();
+        let Value::Table(t) = self.global(lib) else {
+            return;
+        };
+        let key = Value::String(self.heap.intern(name));
+        let f = self.native(name, which.native());
+        let _ = self.heap.with_table(t, |t| t.set_past_freeze(key, f));
     }
 
     /// Whether [`freeze_libraries`](Self::freeze_libraries) has run.

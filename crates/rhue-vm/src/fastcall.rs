@@ -57,6 +57,11 @@ pub(crate) fn install(vm: &mut Vm) {
                 }
             })
         }),
+        ("math", "sin", |_, a| math1(a, f64::sin)),
+        ("math", "cos", |_, a| math1(a, f64::cos)),
+        ("math", "atan2", |_, a| math2(a, f64::atan2)),
+        ("math", "deg", |_, a| math1(a, f64::to_degrees)),
+        ("math", "rad", |_, a| math1(a, f64::to_radians)),
         ("math", "min", |_, a| fold(a, f64::min)),
         ("math", "max", |_, a| fold(a, f64::max)),
         ("math", "clamp", clamp),
@@ -95,6 +100,13 @@ fn integer(v: Value) -> Option<i64> {
 fn math1(args: &[Value], f: fn(f64) -> f64) -> Option<Fast> {
     match args {
         [Value::Number(x), ..] => Some(Fast::One(Value::Number(f(*x)))),
+        _ => None,
+    }
+}
+
+fn math2(args: &[Value], f: fn(f64, f64) -> f64) -> Option<Fast> {
+    match args {
+        [Value::Number(a), Value::Number(b), ..] => Some(Fast::One(Value::Number(f(*a, *b)))),
         _ => None,
     }
 }

@@ -886,14 +886,14 @@ print(geometry.area({ w = 3, h = 4 }))
 
 ## Standard library
 
-Base functions: `print`, `type`, `typeof`, `tostring`, `tonumber`, `pairs`, `ipairs`, `next`, `select`, `error`, `assert`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `setmetatable`, `getmetatable`, `unpack`, `collectgarbage`, `require`.
+Base functions: `print`, `type`, `typeof`, `tostring`, `tonumber`, `pairs`, `ipairs`, `next`, `select`, `error`, `assert`, `pcall`, `xpcall`, `rawequal`, `rawget`, `rawset`, `rawlen`, `setmetatable`, `getmetatable`, `unpack`, `collectgarbage`, `gcinfo`, `require`. Plus `_VERSION` (`"Luau"`).
 
 Libraries, exactly what's in them:
 
 - `coroutine`: close, create, isyieldable, resume, running, status, wrap, yield
 - `table`: clear, clone, concat, create, find, freeze, insert, isfrozen, move, pack, remove, sort, unpack
 - `string`: byte, char, find, format, gmatch, gsub, len, lower, match, rep, reverse, split, sub, upper
-- `math`: abs, ceil, clamp, cos, exp, floor, fmod, huge, lerp, log, max, min, noise, pi, random, randomseed, round, sign, sin, sqrt, tan
+- `math`: abs, acos, asin, atan, atan2, ceil, clamp, cos, cosh, deg, exp, floor, fmod, frexp, huge, ldexp, lerp, log, log10, map, max, min, modf, noise, pi, pow, rad, random, randomseed, round, sign, sin, sinh, sqrt, tan, tanh
 - `utf8`: char, codepoint, codes, len, offset
 - `os`: clock, date, difftime, time (dates are UTC)
 - `bit32`: arshift, band, bnot, bor, btest, bxor, byteswap, countlz, countrz, extract, lrotate, lshift, replace, rrotate, rshift
@@ -902,7 +902,7 @@ Libraries, exactly what's in them:
 - `debug`: info, traceback
 - `task` (only if the host opened it): wait, delay, spawn, defer, cancel
 
-Not there, don't use them: `io`, `load`, `loadstring`, `dofile`, `getfenv`, `setfenv`, `_G`, `_VERSION`, `newproxy`, `gcinfo`, `string.pack`, `string.unpack`, and `math.asin`/`acos`/`atan`/`atan2`/`sinh`/`cosh`/`tanh`/`log10`/`modf`/`frexp`/`ldexp`/`pow` (use `^` for powers). Host functions and globals are whatever the host registered, check its `.d.rhue` file.
+Not there, don't use them: `io`, `load`, `loadstring`, `dofile`, `getfenv`, `setfenv`, `_G`, `newproxy`, `string.pack`, `string.unpack`, `string.packsize`, `utf8.charpattern`. `table.getn`, `maxn`, `foreach` and `foreachi` are off unless the host calls `engine.allow_deprecated(Deprecated::TableGetn)` (and so on, `Deprecated::ALL` for all of them) or runs `rhue --deprecated`. Host functions and globals are whatever the host registered, check its `.d.rhue` file.
 
 ## The task library
 
@@ -942,7 +942,7 @@ Matchers include `toBe`, `toEqual`, `toThrow`, `toBeCloseTo`, and `.never` to ne
 - `os` only has `time`, `clock`, `date`, `difftime`, and dates are UTC (no time zone database).
 - No `io`, no `load`/`loadstring`, no `getfenv`/`setfenv`, no `_G`. `require` never reads files on its own.
 - Strict code with a type error doesn't run, the error comes back from compile like a syntax error.
-- The math library is smaller (see the list above).
+- No `utf8.charpattern`, for the same reason as `string.pack`. Use `utf8.codes` to go over characters.
 - The REPL keeps `local`s between entries.
 - `@` is a token (used in `.d.rhue` files for `@class`), so a script with a stray `@` gets a parse error.
 

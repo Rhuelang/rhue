@@ -224,6 +224,15 @@ impl Table {
         self.frozen = frozen;
     }
 
+    /// Sets a key on a table even if it's frozen, for the VM adding to its own
+    /// library tables.
+    pub(crate) fn set_past_freeze(&mut self, key: Value, value: Value) -> Result<(), KeyError> {
+        let frozen = std::mem::replace(&mut self.frozen, false);
+        let out = self.set(key, value);
+        self.frozen = frozen;
+        out
+    }
+
     /// Like [`Table::for_each_ref`], but gives each entry as a pair, the array
     /// part's keys as numbers.
     #[expect(

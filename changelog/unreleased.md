@@ -1,0 +1,3 @@
+- Feat: Added the rest of Luau's `math`: `atan2`, `atan`, `asin`, `acos`, `sinh`, `cosh`, `tanh`, `pow`, `log10`, `deg`, `rad`, `modf`, `frexp`, `ldexp` and `map`. `atan2`, `deg` and `rad` (and `sin` and `cos`, which didn't have one) get fast paths, since camera code calls them every frame.
+- Feat: Added `_VERSION` (`"Luau"`, so scripts that check for Luau take that branch) and `gcinfo()`.
+- Feat: `Engine::allow_deprecated` puts back what Luau deprecated, one function at a time: `table.getn`, `maxn`, `foreach` and `foreachi`. They're off by default, and `rhue --deprecated` turns them all on.
