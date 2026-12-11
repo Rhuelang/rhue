@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: The checker lets a class with an index hook take a key it only knows at run time, like `t[name]` with `name` a `string`. It used to say "Cannot index a value of type ... with 'string'" unless the key was a literal.
+
 ## [3.6.0] - 2026-12-10
 
 3.6 is a speed bump you have to ask for. The new `unsafe-dispatch` feature lets the dispatch loop skip bounds checks the verifier already covers, for 1 to 17% fewer instructions on the benchmarks. It's off by default, so without it nothing changes and there's still no `unsafe` in Rhue. The only other change is `LuaClosure` being `#[non_exhaustive]`, which only matters if you were building closures by hand through `rhue-vm`.

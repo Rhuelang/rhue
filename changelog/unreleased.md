@@ -1,0 +1,1 @@
+- Fix: The checker lets a class with an index hook take a key it only knows at run time, like `t[name]` with `name` a `string`. It used to say "Cannot index a value of type ... with 'string'" unless the key was a literal.
