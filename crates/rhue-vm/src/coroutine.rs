@@ -870,13 +870,10 @@ fn status(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![ctx.string(name)])
 }
 
+/// Just the thread, like Luau's (Lua 5.2's also says whether it's the main
+/// one)
 fn running(ctx: &mut NativeCtx<'_>, _args: &[Value]) -> R {
-    let vm = ctx.vm();
-    let t = vm.current;
-    Ok(smallvec![
-        Value::Thread(t),
-        Value::Bool(t == vm.main_thread)
-    ])
+    Ok(smallvec![Value::Thread(ctx.vm().current)])
 }
 
 fn isyieldable(ctx: &mut NativeCtx<'_>, _args: &[Value]) -> R {

@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - Fix: An intersection type fits itself now. A table with an overloaded function in it, like `task` with generic overloads next to a thread one, couldn't be passed to `table.freeze` (or anything else generic), it was "could not be converted" into its own type, even in nonstrict.
+- Fix: `coroutine.running()` returns just the thread, like Luau's. It used to return whether it was the main thread too (Lua 5.2 does), so `task.cancel(coroutine.running())` was an argument count error.
 
 ## [3.6.1] - 2026-12-11
 
