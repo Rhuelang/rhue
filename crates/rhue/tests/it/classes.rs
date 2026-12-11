@@ -643,3 +643,24 @@ fn the_checker_knows_what_an_index_hook_returns() {
         rhue::ErrorKind::Syntax
     );
 }
+
+#[test]
+fn the_checker_lets_an_index_hook_take_a_computed_key() {
+    let mut e = Engine::new();
+    let _ = tree_with_children(&mut e);
+    e.declare("b", "Box").unwrap();
+    e.declare_index("Node", "Node").unwrap();
+    // nonstrict, where `n` is `any`, then strict, where it's a `string`
+    e.check("any.rhue", "local n = 'childA'\nlocal c = b[n]")
+        .unwrap();
+    e.check(
+        "string.rhue",
+        "--!strict\nlocal n: string = 'childA'\nlocal c: Node = b[n]\nlocal s: string = b[n][n].Name",
+    )
+    .unwrap();
+    // the hook takes names, so a number key is still wrong
+    let err = e
+        .check("number.rhue", "--!strict\nlocal c = b[1]")
+        .unwrap_err();
+    assert!(err.to_string().contains("'number'"), "{err}");
+}

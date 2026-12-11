@@ -790,6 +790,12 @@ impl Checker<'_> {
                     Type::Error
                 }
             },
+            // a key that's only known at run time still goes through the
+            // class's index hook, if it has one
+            Type::Class(c) if self.env.class_index(&c).is_some() => {
+                self.expect(key_span, kt, &Type::String);
+                self.env.class_index(&c).cloned().unwrap_or(Type::Error)
+            }
             u @ Type::Union(_) => {
                 self.index_union(&u, span, |c, m| c.index_key(m, kt, key_span, span))
             }
