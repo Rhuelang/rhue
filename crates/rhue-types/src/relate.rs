@@ -577,8 +577,11 @@ impl Checker<'_> {
                 }
                 ys.clone().iter().any(|y| self.sub_in(a, y, assumed))
             }
-            (Intersection(xs), _) => xs.clone().iter().any(|x| self.sub_in(x, b, assumed)),
+            // split the right side first, so `A & B` fits `A & B` (it fits
+            // `A` and it fits `B`). the other way round picks `A` and then
+            // wants `A` to fit `B`
             (_, Intersection(ys)) => ys.clone().iter().all(|y| self.sub_in(a, y, assumed)),
+            (Intersection(xs), _) => xs.clone().iter().any(|x| self.sub_in(x, b, assumed)),
             (Unknown, _) => false,
             (Nil, Nil) | (Boolean, Boolean) | (Number, Number) | (String, String) => true,
             (BoolLit(_), Boolean) | (StrLit(_), String) => true,

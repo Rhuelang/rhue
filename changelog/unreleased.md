@@ -1,0 +1,1 @@
+- Fix: An intersection type fits itself now. A table with an overloaded function in it, like `task` with generic overloads next to a thread one, couldn't be passed to `table.freeze` (or anything else generic), it was "could not be converted" into its own type, even in nonstrict.

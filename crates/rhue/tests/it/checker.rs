@@ -409,3 +409,31 @@ fn a_typed_program() {
     assert_eq!(sum, 6.0);
     assert_eq!(drinks, "coffee,tea");
 }
+
+#[test]
+fn an_intersection_fits_itself() {
+    let mut e = Engine::new();
+    e.eval_as::<()>("task = { cancel = function() end }")
+        .unwrap();
+    // generic overloads next to a thread one, the shape of Luau's `task`
+    e.declare(
+        "task",
+        "{
+            spawn: (<A...>((A...) -> ...any, A...) -> thread) & ((thread, ...any) -> thread),
+            delay: (<A...>(number, (A...) -> ...any, A...) -> thread) & ((number, thread, ...any) -> thread),
+            cancel: (thread) -> (),
+        }",
+    )
+    .unwrap();
+    e.declare("pick", "((number) -> number) & ((string) -> string)")
+        .unwrap();
+    let frozen: bool = e
+        .eval_as("return table.isfrozen(table.freeze(task))")
+        .unwrap();
+    assert!(frozen);
+    e.check(
+        "strict.rhue",
+        "--!strict\nlocal t = table.freeze(task)\nlocal f: typeof(pick) = pick",
+    )
+    .unwrap();
+}
