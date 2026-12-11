@@ -152,8 +152,12 @@ jobs:
           workspaces: |
             .
             bench/compare
+      # the runner's packages.microsoft.com source 403s on 26.04 and breaks
+      # apt-get update, valgrind's from ubuntu's own archive so just drop it
       - name: Install valgrind
-        run: sudo apt-get update && sudo apt-get install -y valgrind
+        run: |
+          grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
+          sudo apt-get update && sudo apt-get install -y valgrind
       - name: Counts for the base
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
