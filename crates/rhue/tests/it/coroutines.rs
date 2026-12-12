@@ -134,13 +134,13 @@ fn errors_kill_the_coroutine_and_come_back_from_resume() {
 fn status_running_and_nesting() {
     each(|e| {
         let src = "
-            local main, ismain = coroutine.running()
+            local main, extra = coroutine.running()
             local outer
             local seen = {}
             outer = coroutine.create(function()
-                local me, mine = coroutine.running()
+                local me, extra = coroutine.running()
                 seen[#seen + 1] = coroutine.status(outer)
-                seen[#seen + 1] = tostring(me == outer) .. tostring(mine)
+                seen[#seen + 1] = tostring(me == outer) .. tostring(extra)
                 local inner = coroutine.create(function()
                     seen[#seen + 1] = coroutine.status(outer)
                     -- the resumer can't be resumed, nor can the running one
@@ -151,11 +151,11 @@ fn status_running_and_nesting() {
                 coroutine.yield(v)
             end)
             local _, v = coroutine.resume(outer)
-            return type(main), ismain, coroutine.isyieldable(), v, table.concat(seen, '|'),
+            return type(main), extra, coroutine.isyieldable(), v, table.concat(seen, '|'),
                 select(2, coroutine.resume(coroutine.running()))";
         assert_eq!(
             run(e, src),
-            "thread true false from inner running|truefalse|normal|cannot resume non-suspended coroutine \
+            "thread nil false from inner running|truenil|normal|cannot resume non-suspended coroutine \
              cannot resume non-suspended coroutine"
         );
     });
@@ -725,4 +725,17 @@ fn yielding_outside_a_coroutine_says_what_to_do() {
         "{err}"
     );
     assert!(err.contains("coroutine.wrap"), "{err}");
+}
+
+#[test]
+fn running_gives_just_the_thread() {
+    let mut e = Engine::new();
+    e.declare("cancel", "(thread) -> ()").unwrap();
+    // one value, so it fits a function that takes a thread
+    e.check("one.rhue", "--!strict\ncancel(coroutine.running())")
+        .unwrap();
+    let n: f64 = e
+        .eval_as("return select('#', coroutine.running())")
+        .unwrap();
+    assert_eq!(n, 1.0);
 }

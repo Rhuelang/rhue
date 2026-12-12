@@ -59,7 +59,7 @@ heap after churn: 82 KB
 
 ## ✨ Status
 
-3.6.1 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop). What's in it:
+3.6.2 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop). What's in it:
 
 - **Language** — Luau syntax, string interpolation, metatables and `setmetatable` classes, tail calls, coroutines, generic `for` with `__iter`, vectors
 - **Types** — gradual typing with `--!strict` and `--!nonstrict`, generics and type packs, narrowing and flow typing, read-only and write-only properties
@@ -173,7 +173,7 @@ Measured on every release build. Luau's had years of tuning and it shows, though
 ## 🛠️ Development
 
 ```bash
-cargo test             # 589 tests, 595 with --all-features
+cargo test             # 591 tests, 597 with --all-features
 cargo clippy --all-targets
 cargo run --release -p rhue --example bench
 cargo run -p rhue-cli  # REPL

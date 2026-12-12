@@ -299,7 +299,7 @@ const BUILTINS: &[(&str, &str)] = &[
             yield: (...any) -> ...any,
             status: (thread) -> string,
             wrap: ((...any) -> ...any) -> (...any) -> ...any,
-            running: () -> (thread, boolean),
+            running: () -> thread,
             isyieldable: () -> boolean,
             close: (thread) -> boolean,
         }",
