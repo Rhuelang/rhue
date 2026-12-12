@@ -502,11 +502,9 @@ impl Engine {
     /// Tells the type checker a global's type (in Luau syntax), for globals the
     /// host sets without [`register`](Self::register) or
     /// [`set_global`](Self::set_global): `engine.declare("config", "{ debug:
-    /// boolean }")`.
+    /// boolean }")`. Natives have [`Context::declare`].
     pub fn declare(&mut self, name: &str, ty: &str) -> Result<(), Error> {
-        type_env(&mut self.vm)
-            .declare_global(name, ty)
-            .map_err(|d| Error::new(ErrorKind::Syntax, d, &SourceFile::new("<declaration>", ty)))
+        self.context().declare(name, ty)
     }
 
     /// Tells the checker what reading a name that isn't a member of class

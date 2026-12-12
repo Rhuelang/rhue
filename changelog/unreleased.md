@@ -1,0 +1,1 @@
+- Feat: `Context::declare` tells the checker a global's type from inside a native, like `Engine::declare`. A host's own `require` needs it for `--!strict` modules, where `script` is a different type in each one.
