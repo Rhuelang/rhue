@@ -85,7 +85,7 @@ match engine.eval_expr("1 + true") {
 }
 ```
 
-For an output panel that links to each line, `e.traceback()` has the same stack as data: a `StackFrame` per frame (`function`, `source`, `line`), innermost first. It's every frame, where `render` collapses deep recursion into one line, and it's empty for errors that never got to run.
+For an output panel that links to each line, `e.traceback()` has the same stack as data: a `StackFrame` per frame (`function`, `source`, `line`), innermost first. It's every frame, where `render` collapses deep recursion into one line, and it's empty for errors that never got to run. A `ScriptError` out of `cx.call` or `cx.resume` has `traceback()` too, its message doesn't say where it happened.
 
 Globals stick around between `eval`s on the same engine, locals don't. Anything handed back to Rust is pinned, so the GC leaves it alone while you're holding it.
 

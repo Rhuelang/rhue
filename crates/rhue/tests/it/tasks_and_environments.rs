@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rhue::{Context, Engine, ScriptError, TaskState, Value};
+use rhue::{Context, Engine, Function, ScriptError, TaskState, Value, Variadic};
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
@@ -864,4 +864,69 @@ fn a_native_can_declare_a_type_for_what_it_compiles() {
     assert_eq!(e.global_type("script").unwrap(), "{ Name: string }?");
     let err = e.context().declare("script", "{ Name: ").unwrap_err();
     assert_eq!(err.kind, rhue::ErrorKind::Syntax);
+}
+
+#[test]
+fn script_errors_have_a_traceback() {
+    let frames = |e: &ScriptError| -> Vec<(String, String, u32)> {
+        e.traceback()
+            .into_iter()
+            .map(|f| (f.function, f.source, f.line))
+            .collect()
+    };
+    let at = |f: &str, line: u32| (f.to_string(), "a.rhue".to_string(), line);
+    let mut e = Engine::new();
+    // the same frames a task's `Error` has
+    let src = "local function boom()\n  local t = nil\n  return t.x\nend\nlocal function outer() boom() end\nouter()";
+    let want = [at("boom", 3), at("outer", 5), at("<anonymous>", 6)];
+    let spawned: Vec<_> = (e.spawn("a.rhue", src).err().unwrap().traceback().iter())
+        .map(|f| (f.function.clone(), f.source.clone(), f.line))
+        .collect();
+    assert_eq!(spawned, want);
+    let mut failing = |src: &str, error: Option<&str>| -> ScriptError {
+        let env = e.create_environment();
+        let chunk = e.compile_in(&env, "a.rhue", src).unwrap();
+        let mut cx = e.context();
+        let body = cx.load_in(&env, &chunk).unwrap();
+        let t = cx.create_thread(&body);
+        match cx.resume::<Variadic<Value>>(&t, ()) {
+            Err(e) => e,
+            Ok(_) => match error {
+                Some(m) => cx.resume_error::<Variadic<Value>>(&t, m),
+                None => cx.resume::<Variadic<Value>>(&t, ()),
+            }
+            .unwrap_err(),
+        }
+    };
+    assert_eq!(frames(&failing(src, None)), want);
+    // after a pause too
+    let later = src.replace("local t = nil", "local t = coroutine.yield()");
+    assert_eq!(frames(&failing(&later, None)), want);
+    // raised at the call it's waiting in
+    let waiting = "local function wait()\n  coroutine.yield()\nend\nwait()";
+    let err = failing(waiting, Some("no"));
+    assert_eq!(err.message(), "no");
+    assert_eq!(frames(&err), [at("wait", 2), at("<anonymous>", 4)]);
+    // `error('no')` keeps its message, the place is in the traceback
+    let err = failing("error('no')", None);
+    assert_eq!(
+        (err.message().as_str(), frames(&err)),
+        ("no", vec![at("<anonymous>", 1)])
+    );
+    // an error value that isn't a string
+    assert_eq!(frames(&failing("error({})", None)), [at("<anonymous>", 1)]);
+
+    // `call` has it, and passing it on through a native keeps it
+    e.register("invoke", |cx: &mut Context<'_>, f: Function| {
+        let err = cx.call::<Variadic<Value>>(&f, ()).unwrap_err();
+        assert_eq!(err.traceback()[0].line, 2);
+        Err::<(), _>(err)
+    });
+    let err = e
+        .eval_named("a.rhue", "invoke(function()\n  error('no')\nend)")
+        .unwrap_err();
+    assert_eq!(err.traceback()[0].line, 2);
+    // nobody's thrown these
+    assert!(ScriptError::new("x").traceback().is_empty());
+    assert!(ScriptError::raise(Value::Nil).traceback().is_empty());
 }

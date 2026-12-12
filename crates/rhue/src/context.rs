@@ -694,6 +694,32 @@ impl ScriptError {
         }
     }
 
+    /// Where the error happened, innermost first, the same frames
+    /// [`Error::traceback`](crate::Error::traceback) has. It's there for
+    /// anything that came out of running a script ([`Context::call`],
+    /// [`Context::resume`], [`Context::resume_error`]), and empty for an error
+    /// nothing's thrown yet, like a [`new`](Self::new) one.
+    ///
+    /// ```
+    /// # use rhue::{Engine, Value, Variadic};
+    /// let mut engine = Engine::new();
+    /// let chunk = engine.compile("door.rhue", "coroutine.yield()\nerror('stuck')").unwrap();
+    /// let env = engine.create_environment();
+    /// let mut cx = engine.context();
+    /// let body = cx.load_in(&env, &chunk).unwrap();
+    /// let thread = cx.create_thread(&body);
+    /// cx.resume::<Variadic<Value>>(&thread, ()).unwrap();
+    /// let e = cx.resume::<Variadic<Value>>(&thread, ()).unwrap_err();
+    /// let at = &e.traceback()[0];
+    /// assert_eq!((at.source.as_str(), at.line), ("door.rhue", 2));
+    /// ```
+    pub fn traceback(&self) -> Vec<crate::StackFrame> {
+        match &self.0 {
+            Repr::Thrown(r) => crate::debug::stack_frames(r.error()),
+            _ => Vec::new(),
+        }
+    }
+
     /// `false` for errors scripts can't catch (the instruction limit).
     pub fn is_catchable(&self) -> bool {
         match &self.0 {

@@ -1,0 +1,1 @@
+- Feat: `ScriptError::traceback` gives the same frames as `Error::traceback`, so a host that resumes threads itself can say where one failed.

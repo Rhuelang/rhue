@@ -40,6 +40,18 @@ pub struct StackFrame {
     pub line: u32,
 }
 
+/// A runtime error's traceback as data.
+pub(crate) fn stack_frames(e: &rhue_vm::RuntimeError) -> Vec<StackFrame> {
+    e.traceback
+        .iter()
+        .map(|t| StackFrame {
+            function: t.name.clone(),
+            source: t.source.name.to_string(),
+            line: t.source.line(t.span.start),
+        })
+        .collect()
+}
+
 /// What a debug hook can look at, the stack of the paused script.
 pub struct Debugger<'a, 'b> {
     pub(crate) ctx: &'a mut rhue_vm::DebugCtx<'b>,

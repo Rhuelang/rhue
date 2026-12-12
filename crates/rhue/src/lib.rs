@@ -312,15 +312,7 @@ impl Error {
 
     fn from_runtime(e: &rhue_vm::RuntimeError) -> Self {
         let mut error = Error::new(ErrorKind::Runtime, vec![e.to_diagnostic()], &e.source);
-        error.traceback = e
-            .traceback
-            .iter()
-            .map(|t| StackFrame {
-                function: t.name.clone(),
-                source: t.source.name.to_string(),
-                line: t.source.line(t.span.start),
-            })
-            .collect();
+        error.traceback = debug::stack_frames(e);
         error
     }
 

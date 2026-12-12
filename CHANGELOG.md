@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: `ScriptError::traceback` gives the same frames as `Error::traceback`, so a host that resumes threads itself can say where one failed.
+
 ## [3.8.0] - 2026-12-11
 
 One new method, `Context::declare`. It's the piece 3.7's `require` support was missing, strict modules couldn't use their own `script`. It's a minor since it's new API, nothing else changed, and saved chunks are still format 7.
