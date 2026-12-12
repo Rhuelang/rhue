@@ -319,6 +319,72 @@ fn a_loaded_file_writes_back_with_its_aliases() {
     assert_eq!(again.definitions(), out);
 }
 
+#[test]
+fn what_the_host_added_to_vector_is_in_there() {
+    // a plain engine has nothing to say about it, and neither do arguments
+    // and results that are vectors
+    assert_eq!(Engine::new().definitions(), "");
+    let mut e = Engine::new();
+    e.register("up", |v: [f32; 3]| v);
+    assert!(!e.definitions().contains("class"), "{}", e.definitions());
+
+    let mut e = Engine::new();
+    e.vector()
+        .property("Magnitude", |v: [f32; 3]| v[0])
+        .property("Unit", |v: [f32; 3]| v)
+        .method("Dot", |a: [f32; 3], b: [f32; 3]| a[0] * b[0])
+        .constructor("Vector3");
+    let out = e.definitions();
+    assert_eq!(
+        out,
+        "declare class vector
+    read Magnitude: number
+    read Unit: vector
+    function Dot(self, arg1: vector): number
+end
+
+declare Vector3: { new: (number, number, number?) -> vector, zero: vector, one: vector }
+"
+    );
+    assert!(e.check_definitions("v.d.rhue", &out).unwrap().is_empty());
+
+    // the tools check scripts the way the host does, `x` and the rest included
+    let mut tool = Engine::new();
+    tool.load_definitions("v.d.rhue", &out).unwrap();
+    assert_eq!(tool.definitions(), out);
+    for e in [&mut e, &mut tool] {
+        e.check(
+            "ok",
+            "--!strict
+            local v = Vector3.new(1, 2, 3)
+            local n: number = v.Magnitude + v.Unit:Dot(Vector3.one) + v.x + v.Y",
+        )
+        .unwrap();
+        let err = e
+            .check("bad", "--!strict\nlocal s: string = Vector3.one.Magnitude")
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Type);
+    }
+
+    // a file with members nobody added
+    let stale = "declare class vector
+        read x: number
+        read Magnitude: number
+        read Nope: number
+        function Cross(self, other: vector): vector
+    end";
+    assert_eq!(
+        e.check_definitions("stale.d.rhue", stale).unwrap(),
+        ["vector.Nope", "vector:Cross"]
+    );
+    assert_eq!(
+        Engine::new()
+            .check_definitions("stale.d.rhue", stale)
+            .unwrap(),
+        ["vector.Magnitude", "vector.Nope", "vector:Cross"]
+    );
+}
+
 // ─ Class Names As Strings ────────────────────────────────────────────────────
 
 const TREE: &str = "declare class Node
