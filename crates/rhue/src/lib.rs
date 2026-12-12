@@ -557,7 +557,8 @@ impl Engine {
     /// `rhue-lsp`. Classes, their members, globals, and aliases from loaded
     /// definitions files, each sorted by name so it diffs cleanly. Parameter
     /// names aren't kept, so they come out as `arg1`, `arg2` and so on. The
-    /// standard library is left out. Nothing needs to have run first.
+    /// standard library is left out, `vector` only comes with what
+    /// [`vector`](Self::vector) added to it. Nothing needs to have run first.
     pub fn definitions(&mut self) -> String {
         type_env(&mut self.vm).definitions()
     }

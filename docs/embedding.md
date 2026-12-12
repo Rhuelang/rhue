@@ -212,7 +212,7 @@ end
 declare world: Node
 ```
 
-Types don't keep parameter names, so they come out as `arg1`, `arg2` and so on. Hand-written files can name them. Aliases only come along if they came from a loaded file, a host declaring things from Rust doesn't have any. `engine.load_definitions(name, source)` reads one in (types only, nothing exists at run time), and scripts can name its aliases.
+Types don't keep parameter names, so they come out as `arg1`, `arg2` and so on. Hand-written files can name them. Aliases only come along if they came from a loaded file, a host declaring things from Rust doesn't have any. Members you gave `vector` come out as a `declare class vector` with only yours in it. `engine.load_definitions(name, source)` reads one in (types only, nothing exists at run time), and scripts can name its aliases.
 
 To keep a checked-in file from going stale, check it in a test:
 

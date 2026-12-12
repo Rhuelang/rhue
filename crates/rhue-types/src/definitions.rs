@@ -10,7 +10,7 @@ use rhue_common::Diagnostic;
 use rhue_parser::ast::{Access, ClassItem, Declaration, Definitions, TypeExpr};
 
 use crate::check::Checker;
-use crate::env::Env;
+use crate::env::{ClassType, Env};
 use crate::portable::{pack_with_names, variadic_with_names, with_names};
 use crate::types::{AliasDef, ClosedScope, FnType, GenericVar, NamedType, Pack, Type};
 use crate::{HashMap, intersection};
@@ -275,7 +275,8 @@ impl Env {
     /// Everything declared, as a definitions file: aliases from definitions
     /// files, then classes (parents before children), then globals, each
     /// sorted by name so it diffs cleanly. What every engine has (the
-    /// standard library) is left out.
+    /// standard library) is left out, so a built-in class like `vector` only
+    /// shows up with what the host added to it.
     pub fn definitions(&self) -> String {
         let base = Env::new();
         let mut out = String::new();
@@ -286,11 +287,7 @@ impl Env {
         if !self.alias_text.is_empty() {
             out.push('\n');
         }
-        let mut names: Vec<&Rc<str>> = self
-            .classes
-            .keys()
-            .filter(|n| base.class(n).is_none())
-            .collect();
+        let mut names: Vec<&Rc<str>> = self.classes.keys().collect();
         names.sort();
         let mut written: Vec<Rc<str>> = Vec::new();
         for name in names {
@@ -356,6 +353,25 @@ impl Env {
         out
     }
 
+    /// Class `name` without what `base` already has of it, or `None` if
+    /// there's nothing else to it.
+    fn beyond(&self, base: &Env, name: &str) -> Option<ClassType> {
+        let mut c = self.class(name)?.clone();
+        let Some(b) = base.class(name) else {
+            return Some(c);
+        };
+        c.props
+            .retain(|(n, ..)| b.props.iter().all(|(m, ..)| m != n));
+        c.methods
+            .retain(|(n, _)| b.methods.iter().all(|(m, _)| m != n));
+        c.operators
+            .retain(|(n, _)| b.operators.iter().all(|(m, _)| m != n));
+        let added = c.parent.is_some()
+            || c.index.is_some()
+            || !(c.props.is_empty() && c.methods.is_empty() && c.operators.is_empty());
+        added.then_some(c)
+    }
+
     fn write_class(
         &self,
         out: &mut String,
@@ -367,12 +383,10 @@ impl Env {
             return;
         }
         written.push(name.clone());
-        let Some(c) = self.class(name) else {
+        let Some(c) = self.beyond(base, name) else {
             return;
         };
-        if let Some(p) = &c.parent
-            && base.class(p).is_none()
-        {
+        if let Some(p) = &c.parent {
             self.write_class(out, p, base, written);
         }
         out.push_str("declare class ");
@@ -443,8 +457,8 @@ impl Env {
         let mut missing = Vec::new();
         let mut classes: Vec<_> = file
             .classes
-            .iter()
-            .filter(|(n, _)| base.class(n).is_none())
+            .keys()
+            .filter_map(|n| Some((n, file.beyond(&base, n)?)))
             .collect();
         classes.sort_by(|a, b| a.0.cmp(b.0));
         for (name, fc) in classes {
