@@ -86,6 +86,8 @@ end
 
 Without the `IsA` that line's a type error in a strict script, `Key 'Transparency' not found in class 'Node'`, which is the point.
 
+`--!nonstrict` doesn't ask for it. If other classes extend `Node`, a member it doesn't have is `any` and a `Node` goes where a `Shape` is wanted, so `world.Lamp.Transparency = 0.5` compiles and it's a runtime error if the lamp isn't a `Shape`. And if you know what's in the tree while checking, `set_path_type_resolver` tells the checker, see [embedding.md](embedding.md#whats-at-a-path).
+
 ## Events
 
 The simplest version: a method takes a `Function`, the host keeps it, and fires it later. A `Function` held in Rust is pinned, the collector leaves it alone.

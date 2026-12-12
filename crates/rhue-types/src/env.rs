@@ -36,6 +36,8 @@ pub struct ClassType {
     /// intersection of overloads. The object isn't always the first operand,
     /// `2 * v` calls `v`'s `__mul` with `(number, Vec)`.
     pub operators: Vec<(Rc<str>, Type)>,
+    /// How many classes have it as their parent.
+    pub(crate) children: u32,
 }
 
 /// The metamethods a host class can have.
@@ -85,6 +87,31 @@ impl ClassType {
     }
 }
 
+/// Gives the type of what's at a path of names, if the host knows.
+type AskPath = Box<dyn Fn(&[&str]) -> Option<String>>;
+
+/// What the host says paths of names are, for one chunk (see
+/// [`Env::set_path_types`]). Each path gets asked about once.
+pub struct PathTypes {
+    ask: AskPath,
+    known: std::cell::RefCell<HashMap<Vec<Rc<str>>, Option<Type>>>,
+}
+
+impl PathTypes {
+    pub fn new(ask: impl Fn(&[&str]) -> Option<String> + 'static) -> Self {
+        PathTypes {
+            ask: Box::new(ask),
+            known: Default::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for PathTypes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathTypes").finish_non_exhaustive()
+    }
+}
+
 /// Global names and host types, shared by every chunk an engine checks.
 #[derive(Clone, Debug, Default)]
 pub struct Env {
@@ -98,6 +125,8 @@ pub struct Env {
     /// Which module `require(a.b.c)` loads, by the path of names, for the
     /// chunk being checked (see [`Env::set_module_path`]).
     pub(crate) module_paths: HashMap<Vec<Rc<str>>, Rc<str>>,
+    /// What the host says paths are in the chunk being checked.
+    pub(crate) path_types: Option<Rc<PathTypes>>,
     /// The aliases of imported types (see [`Env::import`]), kept alive here
     /// since the aliases only point at their scope weakly.
     pub(crate) imported: Vec<Rc<ClosedScope>>,
@@ -537,6 +566,25 @@ impl Env {
         self.globals.get(name)
     }
 
+    /// Sets what paths of names are in the chunk checked next, see
+    /// [`PathTypes`].
+    pub fn set_path_types(&mut self, types: Option<Rc<PathTypes>>) {
+        self.path_types = types;
+    }
+
+    /// The type the host says `path` has. `None` if it doesn't say, or if what
+    /// it says isn't a type here.
+    pub fn path_type(&self, path: &[Rc<str>]) -> Option<Type> {
+        let types = self.path_types.as_ref()?;
+        if let Some(t) = types.known.borrow().get(path) {
+            return t.clone();
+        }
+        let names: Vec<&str> = path.iter().map(|n| &**n).collect();
+        let t = (types.ask)(&names).and_then(|t| self.parse_type(&t));
+        types.known.borrow_mut().insert(path.to_vec(), t.clone());
+        t
+    }
+
     /// Declares a host type (fine to call twice). Its name can then be used in
     /// types: `(Player) -> number`. With a parent it's a subtype of it and has
     /// its members. A later call with a parent sets it, one without leaves it
@@ -550,8 +598,20 @@ impl Env {
         if let Some(p) = parent
             && !loops
         {
-            c.parent = Some(Rc::from(p));
+            let old = c.parent.replace(Rc::from(p));
+            if let Some(o) = old.and_then(|o| self.classes.get_mut(&o)) {
+                o.children -= 1;
+            }
+            if let Some(c) = self.classes.get_mut(p) {
+                c.children += 1;
+            }
         }
+    }
+
+    /// Whether other classes extend `class`, so one of its objects can have
+    /// members it doesn't.
+    pub fn has_subclasses(&self, class: &str) -> bool {
+        self.classes.get(class).is_some_and(|c| c.children > 0)
     }
 
     /// Class `name` and its ancestors, nearest first.

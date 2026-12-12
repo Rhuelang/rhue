@@ -390,6 +390,18 @@ engine.set_module_value_resolver(|v| match v {
 
 Setting it also lets the checker take any value as `require`'s argument. If you want a cache per object instead of per name, register your own `require` over the built-in one.
 
+## What's at a path
+
+`script.Parent` is a `Node?` to the checker, since that's what `Parent` is declared as. If you've got the tree right there and know it's a `Part`, say so:
+
+```rust
+engine.set_path_type_resolver(|chunk, path| type_at(chunk, path)); // ["script", "Parent"] -> Some("Part")
+```
+
+Same paths as the require one, plus the global itself (`["script"]`). What you return replaces the declared type, so `script.Parent.Anchored = true` works in `--!strict` without an `IsA`, and a typo in it is an error. `None` keeps the declared type. You only get asked where an object could be, once per path.
+
+It's only as good as your tree is while checking. Once the script assigns `script.Parent` the declared type's back, and if it asks `IsA("Model")` it gets a `Model`, but it can't see something else moving the object. Editors want `analyze_named` instead of `analyze`, so you know whose `script` it is.
+
 ## Your own require
 
 The built-in `require` runs every module on the engine's globals, and a module can't pause. If yours need their own globals (a `script` each, say) or have to wait on something, a native can do the whole job. `cx.compile_in` compiles into an environment, `cx.load_in` gives you the chunk as a function without running it, and `call_then` calls it as if the script had, so it can pause.

@@ -48,7 +48,10 @@ impl Checker<'_> {
                 Some(id) => self.local_type(id),
                 None => match self.path_of(e).and_then(|p| self.narrowed(&p)) {
                     Some(t) => t,
-                    None => self.global_type(n),
+                    None => {
+                        let t = self.global_type(n);
+                        self.host_path_type(e, &t).unwrap_or(t)
+                    }
                 },
             },
             ExprKind::Group(inner) => self.expr_hinted(inner, hint),
@@ -160,6 +163,10 @@ impl Checker<'_> {
                         let t = self.index_name(&ot, name, e.span);
                         self.suggest_member(from, &ot, name, key.span);
                         self.suggest_assert(from, e.span, object.span);
+                        if let Some(t) = self.host_path_type(e, &t) {
+                            self.errors.truncate(from);
+                            return t;
+                        }
                         t
                     }
                     _ => {
@@ -267,6 +274,12 @@ impl Checker<'_> {
                     && let Some(first) = p.types.first_mut()
                 {
                     *first = self.as_class(first, &c);
+                }
+                // `script:FindFirstChild("Gun")`, if the host knows what's there
+                if let Some(first) = p.types.first_mut()
+                    && let Some(t) = self.host_path_type(e, first)
+                {
+                    *first = t;
                 }
                 p
             }
@@ -433,15 +446,21 @@ impl Checker<'_> {
             Type::Function(f) => self.call_fn(&f, self_ty, args, span, name),
             Type::Intersection(members) => {
                 let tys = self.arg_types(self_ty, args, span);
-                for m in members.iter() {
-                    if let Type::Function(f) = self.expand(m) {
-                        let before = self.errors.len();
-                        let rets =
-                            self.check_args(&f, &mut Subst::new(&f.generics), &tys, span, name);
-                        if self.errors.len() == before {
-                            return rets;
+                // one that fits as it is goes before one that only might
+                let tries: &[bool] = if self.strict { &[true] } else { &[true, false] };
+                for &exact in tries {
+                    for m in members.iter() {
+                        if let Type::Function(f) = self.expand(m) {
+                            let before = self.errors.len();
+                            let outer = std::mem::replace(&mut self.exact, exact);
+                            let rets =
+                                self.check_args(&f, &mut Subst::new(&f.generics), &tys, span, name);
+                            self.exact = outer;
+                            if self.errors.len() == before {
+                                return rets;
+                            }
+                            self.errors.truncate(before);
                         }
-                        self.errors.truncate(before);
                     }
                 }
                 let shown: Vec<String> = tys.0.iter().map(|(t, _)| t.to_string()).collect();
@@ -680,6 +699,13 @@ impl Checker<'_> {
         subst.apply_pack(&f.rets)
     }
 
+    /// Whether an object of `class` gets to have members `class` doesn't.
+    /// Nonstrict code can use a subclass's through the base class, what's
+    /// really there decides when it runs.
+    fn may_have_more(&self, class: &str) -> bool {
+        !self.strict && self.env.has_subclasses(class)
+    }
+
     /// The function `obj:name(...)` calls.
     pub fn method_type(&mut self, ot: &Type, name: &str, span: Span) -> Type {
         match self.expand(ot) {
@@ -693,6 +719,7 @@ impl Checker<'_> {
             Type::Class(c) => match self.env.class(&c) {
                 Some(_) => match self.env.class_member(&c, name, true) {
                     Some(ClassMember::Method(t) | ClassMember::Prop(t, _)) => t.clone(),
+                    None if self.may_have_more(&c) => Type::Any,
                     None => match self.env.class_index(&c) {
                         Some(t) => t.clone(),
                         None => {
@@ -742,6 +769,7 @@ impl Checker<'_> {
             Type::Class(c) => {
                 let found = match self.env.class_member(&c, name, false) {
                     Some(ClassMember::Method(t) | ClassMember::Prop(t, _)) => Some(t.clone()),
+                    None if self.may_have_more(&c) => Some(Type::Any),
                     // a name the host's index hook looks up
                     None => self.env.class_index(&c).cloned(),
                 };
@@ -797,6 +825,9 @@ impl Checker<'_> {
             // class's index hook, if it has one
             Type::Class(c) if self.env.class_index(&c).is_some() => {
                 self.expect(key_span, kt, &Type::String);
+                if self.may_have_more(&c) {
+                    return Type::Any;
+                }
                 self.env.class_index(&c).cloned().unwrap_or(Type::Error)
             }
             u @ Type::Union(_) => {
@@ -933,6 +964,7 @@ impl Checker<'_> {
                         span,
                         format!("Cannot assign to '{name}': it is a method of '{c}'"),
                     ),
+                    None if self.may_have_more(&c) => {}
                     None => self.error(span, format!("Key '{name}' not found in class '{c}'")),
                 }
             }
@@ -1292,8 +1324,17 @@ impl Checker<'_> {
                 let Some(c) = self.class_literal(&ot, method, args, false) else {
                     return (t, Refine::default());
                 };
+                let mut is = self.filter_class(&ot, &c, true);
+                // the host might've said it's something else, but what's there
+                // when it runs can be different, and the script's asking
+                if matches!(is, Type::Never)
+                    && self.env.path_types.is_some()
+                    && self.name_path(object).is_some()
+                {
+                    is = Type::Class(c.clone());
+                }
                 let r = Refine {
-                    truthy: vec![(key.clone(), self.filter_class(&ot, &c, true))],
+                    truthy: vec![(key.clone(), is)],
                     falsy: vec![(key, self.filter_class(&ot, &c, false))],
                 };
                 (t, r)
@@ -1753,6 +1794,43 @@ impl Checker<'_> {
                 }
                 None
             }
+        }
+    }
+
+    /// What the host says is at path `e`, which is a `declared` going by its
+    /// declared type. Only objects get asked about (and what could be one), a
+    /// `string` member stays a string.
+    fn host_path_type(&mut self, e: &Expr, declared: &Type) -> Option<Type> {
+        self.env.path_types.as_ref()?;
+        let declared = self.expand(declared);
+        let object = declared.is_any()
+            || declared
+                .members()
+                .iter()
+                .any(|m| matches!(self.expand(m), Type::Class(_)));
+        if !object || self.through_any_local(e) {
+            return None;
+        }
+        let path = self.name_path(e)?;
+        if self.moved_paths.iter().any(|m| path.starts_with(m)) {
+            return None;
+        }
+        self.env.path_type(&path)
+    }
+
+    /// Whether path `e` starts at a local that's `any`. Somebody who wrote
+    /// `local p: any = script.Parent` wants it left alone, and so does nonstrict
+    /// code that didn't annotate it.
+    fn through_any_local(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Name(n) => self
+                .local_id(n)
+                .is_some_and(|id| self.local_type(id).is_any()),
+            ExprKind::Index { object, .. } | ExprKind::MethodCall { object, .. } => {
+                self.through_any_local(object)
+            }
+            ExprKind::Call { args, .. } => args.first().is_some_and(|a| self.through_any_local(a)),
+            _ => false,
         }
     }
 

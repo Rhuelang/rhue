@@ -1,0 +1,3 @@
+- Feat: `set_path_type_resolver`, for hosts that know what's at `script.Parent`. Return `"Part"` and it's a `Part` to the checker, so `script.Parent.Anchored = true` works in `--!strict` without an `IsA`, and completion sees it too.
+- Feat: `analyze_named` is `analyze` with a chunk name, so the path resolvers know which script they're being asked about.
+- Fix: `--!nonstrict` lets you use a subclass's members through the base class. `script.Parent.Anchored = true` and `hit.Anchored = true` used to not compile, now what's really there decides when it runs. Passing a base class where a subclass is wanted works too.

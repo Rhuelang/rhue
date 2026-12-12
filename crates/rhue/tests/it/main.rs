@@ -21,6 +21,7 @@ mod functions;
 #[cfg(feature = "tooling")]
 mod half_typed;
 mod hot_reload;
+mod instance_paths;
 mod metatables;
 mod miri;
 mod native_budget;
