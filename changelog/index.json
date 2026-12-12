@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.7.0.md",
+      "tag": "3.7.0",
+      "title": "Your own require",
+      "version": "3.7.0",
+      "date": "2026-12-11"
+    },
+    {
       "file": "v3.6.2.md",
       "tag": "3.6.2",
       "title": "Intersections and coroutine.running",

@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.7.0] - 2026-12-11
+
+Natives can compile and load scripts now, so a host can write its own `require`, with modules that get their own globals and can pause while they load. It's a minor, all of it is new API and nothing changes for scripts. Saved chunks are still format 7. How to write one is in `docs/embedding.md`, under "Your own require".
 
 - Feat: Natives can compile. `Context` has `create_environment`, `compile_in` and the new `load_in`, which gives you a chunk as a function without running it. That's what a host needs to write its own `require`, where each module gets its own globals and can pause.
 - Feat: `Error::location` is public. It's the `name:line` of the first problem, for when an error has to become a string.
