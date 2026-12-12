@@ -284,6 +284,20 @@ impl<'a> Context<'a> {
         self.vm().set_global(name, v);
     }
 
+    /// [`Engine::declare`](crate::Engine::declare), from inside a native. It's
+    /// for the whole engine, not one environment, and only matters to what
+    /// gets compiled after it. So a global that's a different type in every
+    /// environment (a module's `script`) gets declared right before
+    /// [`compile_in`](Self::compile_in), and put back after.
+    pub fn declare(&mut self, name: &str, ty: &str) -> Result<(), crate::Error> {
+        crate::type_env(self.vm())
+            .declare_global(name, ty)
+            .map_err(|d| {
+                let source = rhue_common::SourceFile::new("<declaration>", ty);
+                crate::Error::new(crate::ErrorKind::Syntax, d, &source)
+            })
+    }
+
     /// Wraps a Rust function as a script function value (without making it a
     /// global), like for handing a callback back to a script.
     pub fn create_function<M>(&mut self, name: &str, f: impl crate::IntoNative<M>) -> Function {

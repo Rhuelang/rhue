@@ -413,6 +413,8 @@ engine.register("require", |cx: &mut Context<'_>, name: String| -> Result<Value,
 
 The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, `cx.charge` for it if scripts can ask for a lot of it.
 
+If `script` is a different type in every module, `cx.declare("script", "ModuleScript")` before `compile_in` tells the checker, so `--!strict` modules can use it. That's for the whole engine, so put the old type back once it's compiled (also when it didn't compile).
+
 ## Environments
 
 `create_environment` gives scripts their own globals, so plugins or mods can share one engine without seeing each other's stuff. Reads fall back to the engine's globals (the stdlib and whatever you registered), writes stay in the environment, and the checker knows about it.

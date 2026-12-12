@@ -833,3 +833,35 @@ fn compile_in_from_a_native_checks_against_the_environment() {
     let err = cx.compile_in(&b, "use.rhue", bad).unwrap_err();
     assert!(err.to_string().contains("twice"), "{err}");
 }
+
+#[test]
+fn a_native_can_declare_a_type_for_what_it_compiles() {
+    let mut e = Engine::new();
+    e.declare("script", "{ Name: string }?").unwrap();
+    e.register(
+        "load",
+        |cx: &mut Context<'_>, declare: bool| -> Result<Value, ScriptError> {
+            let fail = |e: rhue::Error| ScriptError::new(format!("{}: {e}", e.location()));
+            let env = cx.create_environment();
+            let script = cx.new_table();
+            cx.set(&script, "Name", "gun")?;
+            cx.set(env.globals(), "script", script)?;
+            if declare {
+                cx.declare("script", "{ Name: string }").map_err(fail)?;
+            }
+            let src = "--!strict\nlocal name: string = script.Name\nreturn name";
+            let chunk = cx.compile_in(&env, "gun", src);
+            cx.declare("script", "{ Name: string }?").map_err(fail)?;
+            let module = cx.load_in(&env, &chunk.map_err(fail)?)?;
+            cx.call(&module, ())
+        },
+    );
+    let err = e.eval("return load(false)").unwrap_err();
+    assert!(err.to_string().contains("gun:2: "), "{err}");
+    assert!(err.to_string().contains("could be nil"), "{err}");
+    assert_eq!(e.eval("return load(true)").unwrap(), [s("gun")]);
+    // put back, so everything else still sees the old type
+    assert_eq!(e.global_type("script").unwrap(), "{ Name: string }?");
+    let err = e.context().declare("script", "{ Name: ").unwrap_err();
+    assert_eq!(err.kind, rhue::ErrorKind::Syntax);
+}
