@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.6.2] - 2026-12-11
+
+Two fixes: the checker lets an intersection type fit itself, and `coroutine.running()` returns one value like Luau's. If a script used the second one to ask whether it's on the main thread, that's `nil` now. Saved chunks are still format 7.
 
 - Fix: An intersection type fits itself now. A table with an overloaded function in it, like `task` with generic overloads next to a thread one, couldn't be passed to `table.freeze` (or anything else generic), it was "could not be converted" into its own type, even in nonstrict.
 - Fix: `coroutine.running()` returns just the thread, like Luau's. It used to return whether it was the main thread too (Lua 5.2 does), so `task.cancel(coroutine.running())` was an argument count error.
