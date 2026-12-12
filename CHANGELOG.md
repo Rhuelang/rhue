@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.9.1] - 2026-12-12
+
+One fix for definitions files. If your host adds to `vector`, write its file again.
 
 - Fix: `definitions` writes the members a host gave `vector`, and `check_definitions` looks at them. Strict scripts using `v.Magnitude` checked in the host and failed in `rhue --check` and `rhue-lsp`.
 

@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.9.1.md",
+      "tag": "3.9.1",
+      "title": "Vector members in definitions",
+      "version": "3.9.1",
+      "date": "2026-12-12"
+    },
+    {
       "file": "v3.9.0.md",
       "tag": "3.9.0",
       "title": "Errors that know where they are",
