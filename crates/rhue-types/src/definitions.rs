@@ -276,7 +276,8 @@ impl Env {
     /// files, then classes (parents before children), then globals, each
     /// sorted by name so it diffs cleanly. What every engine has (the
     /// standard library) is left out, so a built-in class like `vector` only
-    /// shows up with what the host added to it.
+    /// shows up with what the host added to it, and a built-in global only if
+    /// the host gave it another type.
     pub fn definitions(&self) -> String {
         let base = Env::new();
         let mut out = String::new();
@@ -296,7 +297,7 @@ impl Env {
         let mut globals: Vec<(&Rc<str>, &Type)> = self
             .globals
             .iter()
-            .filter(|(n, _)| self.host.contains(*n) && base.global(n).is_none())
+            .filter(|(n, _)| self.host.contains(*n) && self.changes_global(&base, n))
             .collect();
         globals.sort_by(|a, b| a.0.cmp(b.0));
         for (name, t) in globals {
@@ -351,6 +352,14 @@ impl Env {
             out.pop();
         }
         out
+    }
+
+    /// Whether global `name` isn't in `base`, or has another type there.
+    fn changes_global(&self, base: &Env, name: &str) -> bool {
+        match (self.global(name), base.global(name)) {
+            (Some(mine), Some(theirs)) => with_names(mine) != with_names(theirs),
+            (mine, _) => mine.is_some(),
+        }
     }
 
     /// Class `name` without what `base` already has of it, or `None` if
@@ -505,7 +514,7 @@ impl Env {
         let mut globals: Vec<_> = file
             .globals
             .keys()
-            .filter(|n| base.global(n).is_none() && self.global(n).is_none())
+            .filter(|n| file.changes_global(&base, n) && self.global(n).is_none())
             .map(|n| n.to_string())
             .collect();
         globals.sort();

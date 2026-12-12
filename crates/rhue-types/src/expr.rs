@@ -46,7 +46,10 @@ impl Checker<'_> {
             }
             ExprKind::Name(n) => match self.local_id(n) {
                 Some(id) => self.local_type(id),
-                None => self.global_type(n),
+                None => match self.path_of(e).and_then(|p| self.narrowed(&p)) {
+                    Some(t) => t,
+                    None => self.global_type(n),
+                },
             },
             ExprKind::Group(inner) => self.expr_hinted(inner, hint),
             // the parts still get types (hover works on them)

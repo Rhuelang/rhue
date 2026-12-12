@@ -138,3 +138,67 @@ fn long_functions_check_in_linear_time() {
     // release: ~40 ms (it was ~1.5 s), debug builds are ~10x slower
     assert!(took.as_secs_f64() < 5.0, "took {took:?}");
 }
+
+#[test]
+fn big_tables_of_methods_check_quickly() {
+    // what a module returns used to have every method's `self` written out,
+    // with every earlier method's `self` in that. 24 methods took 8 minutes
+    let plain = |body: &str| {
+        let methods: String = (0..60)
+            .map(|i| format!("function t:M{i}() {body} end\n"))
+            .collect();
+        format!("--!strict\nlocal t = {{ n = 1 }}\n{methods}return t")
+    };
+    let class: String = (0..60)
+        .map(|i| format!("function C:M{i}() self.x = {i} return self end\n"))
+        .collect();
+    let start = std::time::Instant::now();
+    for src in [
+        plain(""),
+        plain("return self"),
+        plain("return { owner = self }"),
+        // returns the whole table so far, no `self` in it
+        plain("return t"),
+        format!(
+            "--!strict\nlocal C = {{}}\nC.__index = C\nfunction C.new() return setmetatable({{ x = 0 }}, C) end\n{class}return C"
+        ),
+    ] {
+        Engine::new().compile("big.rhue", &src).unwrap();
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs_f64() < 20.0, "took {took:?}");
+}
+
+#[test]
+fn methods_still_know_their_table() {
+    let t = "local t = { n = 1 }
+function t:get() return self.n end
+function t:chain() return self end
+function t:both(): number return self:get() + self:chain().n end
+";
+    check(&format!(
+        "{t}local n: number = t:both() + t:chain().n\nt.get(t)"
+    ))
+    .unwrap();
+    // `self` is still a table
+    let err = check(&format!("{t}t.get(5)")).unwrap_err();
+    assert!(err.contains("'number' could not be converted"), "{err}");
+    let err = check(&format!("{t}local s: string = t:get()")).unwrap_err();
+    assert!(err.contains("into 'string'"), "{err}");
+
+    // and through `require`
+    let mut e = Engine::new();
+    e.add_module("m", &format!("--!strict\n{t}return t"));
+    e.check(
+        "ok.rhue",
+        "--!strict\nlocal m = require('m')\nlocal n: number = m:both() + m:chain().n + m.get(m)",
+    )
+    .unwrap();
+    for bad in ["m.get(5)", "local s: string = m:get()"] {
+        e.check(
+            "bad.rhue",
+            &format!("--!strict\nlocal m = require('m')\n{bad}"),
+        )
+        .unwrap_err();
+    }
+}

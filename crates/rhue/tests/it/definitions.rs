@@ -385,6 +385,25 @@ declare Vector3: { new: (number, number, number?) -> vector, zero: vector, one: 
     );
 }
 
+#[test]
+fn a_built_in_with_another_type_is_in_there() {
+    let mut e = Engine::new();
+    e.declare("require", "(any) -> any").unwrap();
+    // same as it was, nothing to say
+    e.declare("tostring", "(any) -> string").unwrap();
+    let out = e.definitions();
+    assert_eq!(out, "declare function require(arg1: any): any\n");
+    assert!(e.check_definitions("r.d.rhue", &out).unwrap().is_empty());
+
+    let script = "--!strict\nlocal m = require({})";
+    e.check("s", script).unwrap();
+    let mut tool = Engine::new();
+    tool.check("s", script).unwrap_err();
+    tool.load_definitions("r.d.rhue", &out).unwrap();
+    tool.check("s", script).unwrap();
+    assert_eq!(tool.definitions(), out);
+}
+
 // ─ Class Names As Strings ────────────────────────────────────────────────────
 
 const TREE: &str = "declare class Node

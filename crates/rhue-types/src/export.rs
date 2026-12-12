@@ -40,7 +40,13 @@ pub(crate) struct Exporter<'c, 'a> {
     used: HashSet<String>,
     jobs: Vec<Job>,
     defs: Vec<String>,
+    /// How many more types it'll write, see [`MAX_TYPES`].
+    left: u32,
 }
+
+/// Types written past this are `any`. They share a lot in memory and nothing
+/// in text, so something that keeps nesting itself can come out enormous.
+const MAX_TYPES: u32 = 100_000;
 
 /// Nesting (of types written inline) past which a type just gets written as
 /// `any`.
@@ -55,6 +61,7 @@ impl<'c, 'a> Exporter<'c, 'a> {
             used: HashSet::default(),
             jobs: Vec::new(),
             defs: Vec::new(),
+            left: MAX_TYPES,
         }
     }
 
@@ -190,10 +197,11 @@ impl<'c, 'a> Exporter<'c, 'a> {
     }
 
     fn ty(&mut self, out: &mut String, t: &Type, depth: u32) {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || self.left == 0 {
             out.push_str("any");
             return;
         }
+        self.left -= 1;
         match t {
             Type::Named(n) => {
                 let name = self.alias_name(&n.alias);
