@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.9.2.md",
+      "tag": "3.9.2",
+      "title": "Strict mode fixes",
+      "version": "3.9.2",
+      "date": "2026-12-12"
+    },
+    {
       "file": "v3.9.1.md",
       "tag": "3.9.1",
       "title": "Vector members in definitions",

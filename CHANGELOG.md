@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.9.2] - 2026-12-12
+
+Checker fixes, all from porting real scripts to `--!strict`. If one of yours ever hung the engine while compiling, it's the first one.
 
 - Fix: Big tables of methods don't hang strict mode anymore. Every method on a table a module returns doubled the time to compile it (24 took 8 minutes), and `setmetatable` classes weren't far behind. Both take a few milliseconds now.
 - Fix: A closure keeps what's known about a local from outside it, if nothing ever assigns that local. `local player = players.LocalPlayer assert(player)` holds inside event handlers.
