@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 4.4 | 2.1 | 26.2 | 2.1× faster | 6.0× slower |
-| `callbacks` | 7.9 | 3.5 | 59.2 | 2.3× faster | 7.5× slower |
-| `classes` | 185 | 93.3 | 1201 | 2.0× faster | 6.5× slower |
-| `closures` | 33.0 | 15.4 | 290 | 2.1× faster | 8.8× slower |
-| `coroutines` | 45.6 | 24.6 | 196 | 1.9× faster | 4.3× slower |
-| `fib` | 21.4 | 8.5 | 193 | 2.5× faster | 9.0× slower |
-| `instances` | 30.7 | 39.4 | 122 | 1.3× slower | 4.0× slower |
-| `loops` | 56.6 | 56.9 | 963 | 1.0× slower | 17× slower |
-| `methods` | 108 | 46.6 | 424 | 2.3× faster | 3.9× slower |
-| `patterns` | 89.7 | 63.8 | 2079 | 1.4× faster | 23× slower |
-| `strings` | 29.2 | 27.2 | 275 | 1.1× faster | 9.4× slower |
-| `tables` | 39.3 | 20.9 | 250 | 1.9× faster | 6.4× slower |
+| `arrays` | 7.5 | 3.7 | 55.1 | 2.0× faster | 7.3× slower |
+| `callbacks` | 14.5 | 5.8 | 118 | 2.5× faster | 8.1× slower |
+| `classes` | 373 | 170 | 2214 | 2.2× faster | 5.9× slower |
+| `closures` | 65.2 | 27.3 | 579 | 2.4× faster | 8.9× slower |
+| `coroutines` | 91.0 | 44.0 | 397 | 2.1× faster | 4.4× slower |
+| `fib` | 40.7 | 15.8 | 359 | 2.6× faster | 8.8× slower |
+| `instances` | 60.7 | 76.5 | 246 | 1.3× slower | 4.1× slower |
+| `loops` | 115 | 81.2 | 1775 | 1.4× faster | 15× slower |
+| `methods` | 233 | 80.2 | 852 | 2.9× faster | 3.7× slower |
+| `patterns` | 167 | 121 | 4050 | 1.4× faster | 24× slower |
+| `strings` | 50.3 | 44.0 | 536 | 1.1× faster | 11× slower |
+| `tables` | 69.4 | 36.5 | 486 | 1.9× faster | 7.0× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.
