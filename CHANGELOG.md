@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.9.0] - 2026-12-12
+
+Mostly for hosts that run their own threads and their own `require`: errors say where they came from, and modules stop holding on to old types. It's a minor since there's new API, and saved chunks are still format 7.
 
 - Feat: `ScriptError::traceback` gives the same frames as `Error::traceback`, so a host that resumes threads itself can say where one failed.
 - Feat: `Environment::set_name` says what errors, tracebacks and `debug.info` call the code running in an environment, so copies of a script can share one compiled chunk and still get blamed by their own name.
