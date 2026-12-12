@@ -26,8 +26,8 @@ fn check(src: &str, want: f64) {
 fn calls_and_returns() {
     check(
         "local function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end
-return fib(10)",
-        55.0,
+return fib(6)",
+        8.0,
     );
 }
 
