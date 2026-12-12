@@ -237,7 +237,7 @@ impl Engine {
     /// [loaded](Self::load)), so one script can start many tasks without
     /// compiling it each time. Each gets its own thread.
     pub fn spawn_chunk(&mut self, chunk: &crate::Chunk) -> Result<Task, Error> {
-        self.verify(&chunk.0)?;
+        crate::verify(&chunk.0)?;
         let f = self.vm.load(&chunk.0);
         let Value::Function(f) = self.context().lift(f) else {
             unreachable!("loading a chunk gives a function")

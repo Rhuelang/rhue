@@ -15,7 +15,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use crate::modules;
-use crate::{Context, Engine, Error, Table, Task, Value};
+use crate::{Context, Engine, Error, Function, ScriptError, Table, Task, Value};
 
 /// What an environment's clones share.
 #[derive(Default)]
@@ -83,38 +83,41 @@ pub(crate) fn find(cx: &mut Context<'_>, table: rhue_vm::TableRef) -> Option<Env
     Some(Environment { table, shared })
 }
 
-impl Engine {
-    /// A new, empty environment.
+impl Context<'_> {
+    /// [`Engine::create_environment`], from inside a native.
     pub fn create_environment(&mut self) -> Environment {
         let env = Environment {
-            table: self.context().new_table(),
+            table: self.new_table(),
             shared: Rc::default(),
         };
-        let table = self.context().table_ref_of(&env.table);
-        let list = &mut modules::host(&mut self.vm).environments;
+        let table = self.table_ref_of(&env.table);
+        let list = &mut modules::host(self.vm()).environments;
         // forget the ones nobody holds any more
         list.retain(|(_, s)| s.strong_count() > 0);
         list.push((table, Rc::downgrade(&env.shared)));
         env
     }
 
-    /// Compiles a chunk to run in `env`, type-checked against the engine's
-    /// globals and `env`'s own (see [`run_in`](Self::run_in)).
+    /// [`Engine::compile_in`], from inside a native. Nothing runs, so it works
+    /// while a script is waiting on the native. Compiling doesn't count
+    /// towards the instruction limit, a native that lets scripts ask for it
+    /// should [`charge`](Self::charge) for it.
     pub fn compile_in(
         &mut self,
         env: &Environment,
         name: &str,
         source: &str,
     ) -> Result<crate::Chunk, Error> {
+        let vm = self.vm();
         // the checker sees the engine's script globals with this environment's
         // on top (reads fall back to the engine's), and whatever the chunk
         // defines gets recorded as this environment's only
         let own = env.shared.types.borrow().clone();
-        let shared = crate::type_env(&mut self.vm).swap_script_globals(Vec::new());
+        let shared = crate::type_env(vm).swap_script_globals(Vec::new());
         let layered = shared.iter().cloned().chain(own).collect();
-        crate::type_env(&mut self.vm).swap_script_globals(layered);
-        let result = modules::compile_typed(&mut self.vm, name, source);
-        crate::type_env(&mut self.vm).swap_script_globals(shared);
+        crate::type_env(vm).swap_script_globals(layered);
+        let result = modules::compile_typed(vm, name, source);
+        crate::type_env(vm).swap_script_globals(shared);
         let compiled = result?;
         let mut types = env.shared.types.borrow_mut();
         for (n, t) in compiled.globals {
@@ -126,10 +129,70 @@ impl Engine {
         Ok(crate::Chunk(compiled.proto))
     }
 
+    /// A compiled chunk as a function that uses `env`'s globals, without
+    /// running it. Calling it runs the chunk, with the arguments as its `...`.
+    /// Every `load_in` gives a new function, and a chunk isn't tied to the
+    /// environment it was compiled in.
+    ///
+    /// With [`compile_in`](Self::compile_in) that's enough for a host's own
+    /// `require`. Return the function through
+    /// [`ScriptError::call_then`](crate::ScriptError::call_then) and the
+    /// module can pause too.
+    ///
+    /// ```
+    /// # use rhue::{Context, Engine, ScriptError, Value};
+    /// let mut engine = Engine::new();
+    /// engine.register("require", |cx: &mut Context<'_>, name: String| -> Result<Value, ScriptError> {
+    ///     let env = cx.create_environment();
+    ///     cx.set(env.globals(), "script", name.as_str())?;
+    ///     let chunk = cx
+    ///         .compile_in(&env, &name, "return 'hi from ' .. script")
+    ///         .map_err(|e| ScriptError::new(format!("{}: {e}", e.location())))?;
+    ///     let module = cx.load_in(&env, &chunk)?;
+    ///     Err(ScriptError::call_then(&module, vec![], |_cx, results| {
+    ///         results.into_iter().next().unwrap_or(Value::Nil)
+    ///     }))
+    /// });
+    /// let hi: String = engine.eval_as("return require('gun')").unwrap();
+    /// assert_eq!(hi, "hi from gun");
+    /// ```
+    pub fn load_in(
+        &mut self,
+        env: &Environment,
+        chunk: &crate::Chunk,
+    ) -> Result<Function, ScriptError> {
+        crate::verify(&chunk.0).map_err(|e| ScriptError::new(e.to_string()))?;
+        let table = self.table_ref_of(&env.table);
+        let f = self.vm().load_in(&chunk.0, table);
+        let Value::Function(f) = self.lift(f) else {
+            unreachable!("loading a chunk gives a function")
+        };
+        Ok(f)
+    }
+}
+
+impl Engine {
+    /// A new, empty environment.
+    pub fn create_environment(&mut self) -> Environment {
+        self.context().create_environment()
+    }
+
+    /// Compiles a chunk to run in `env`, type-checked against the engine's
+    /// globals and `env`'s own (see [`run_in`](Self::run_in)). Natives have
+    /// [`Context::compile_in`].
+    pub fn compile_in(
+        &mut self,
+        env: &Environment,
+        name: &str,
+        source: &str,
+    ) -> Result<crate::Chunk, Error> {
+        self.context().compile_in(env, name, source)
+    }
+
     /// Runs a compiled chunk in `env`.
     pub fn run_in(&mut self, env: &Environment, chunk: &crate::Chunk) -> Result<Vec<Value>, Error> {
         let proto = &chunk.0;
-        self.verify(proto)?;
+        crate::verify(proto)?;
         let table = self.context().table_ref_of(&env.table);
         let values = self
             .vm
@@ -162,12 +225,11 @@ impl Engine {
         env: &Environment,
         chunk: &crate::Chunk,
     ) -> Result<Task, Error> {
-        self.verify(&chunk.0)?;
-        let table = self.context().table_ref_of(&env.table);
-        let f = self.vm.load_in(&chunk.0, table);
-        let crate::Value::Function(f) = self.context().lift(f) else {
-            unreachable!("loading a chunk gives a function")
-        };
+        crate::verify(&chunk.0)?;
+        let f = self
+            .context()
+            .load_in(env, chunk)
+            .map_err(Error::from_script)?;
         self.spawn_function(&f, Vec::new())
     }
 }
