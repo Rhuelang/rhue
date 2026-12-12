@@ -16,6 +16,7 @@
 
 use smallvec::SmallVec;
 
+use crate::coroutine::Pending;
 use crate::heap::{StrRef, TableRef};
 use crate::{Frame, MAX_NATIVE_DEPTH, Rets, Thrown, Value, Vm, arith_values, compare};
 
@@ -174,7 +175,7 @@ impl Vm {
         let placeholder = self.placeholder_frame(f.closure);
         self.frames.push(std::mem::replace(f, placeholder));
         self.native_depth += 1;
-        let result = self.call_top_thrown(func, args, false);
+        let result = self.call_top_thrown(func, args);
         self.native_depth -= 1;
         *f = self.frames.pop().expect("the metamethod's caller");
         result
@@ -223,7 +224,16 @@ impl Vm {
         let frames = self.frames.len();
         let want = if dest == MetaDest::Discard { 0 } else { 1 };
         let mut top = 0;
-        self.call(f, pc, slot, n, Some(want), &mut top, false)?;
+        if let Err(t) = self.call(f, pc, slot, n, Some(want), &mut top, false) {
+            // a `wrap` function whose coroutine paused, it delivers later
+            if t.yielding
+                && let Some(Pending::Inside(_)) = self.yield_dest
+                && let Some(inside) = &mut self.heap.thread_mut(self.current).inside
+            {
+                inside.meta = Some(dest);
+            }
+            return Err(t);
+        }
         if self.frames.len() > frames {
             // a native's `call_then` frame, the continuation delivers
             if f.after == crate::After::Then {
@@ -572,7 +582,7 @@ impl Vm {
             return Ok(None);
         }
         let results: SmallVec<[Value; 3]> = self
-            .call_top_thrown(handler, &[v], false)
+            .call_top_thrown(handler, &[v])
             .map_err(|t| crate::NativeError::Rethrow(Box::new(crate::Rethrown(t))))?;
         match results.first() {
             Some(s @ Value::String(_)) => Ok(Some(*s)),

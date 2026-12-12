@@ -1,0 +1,4 @@
+- Feat: `park()` works in a coroutine the script resumed, so a breakpoint in a `coroutine.wrap` body stops. Everything waiting on it pauses too, and resuming the task carries on from inside the coroutine. `set_pause_on_budget` gets the same.
+- Fix: A chunk's own code is `<main>` in tracebacks and `Debugger::frame` however it's run. Spawned ones said `<anonymous>`.
+- Fix: Parking on a call or line event doesn't lose the line or return event that comes after it at the same spot.
+- Fix: A script trying to resume its own thread, or one that's already running, doesn't stop async functions and pausing from working in it.

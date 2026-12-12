@@ -172,6 +172,35 @@ fn hooks_see_coroutines_and_metamethods() {
 }
 
 #[test]
+fn a_chunks_own_code_is_main_however_it_runs() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let mut e = Engine::new();
+    e.set_debug_hook(LINES, move |dbg, _| {
+        log.borrow_mut().push(dbg.frame(0).unwrap().function);
+        Ok(())
+    });
+    let src = "local a = 1";
+    e.eval(src).unwrap();
+    e.spawn("t.rhue", src).unwrap();
+    let env = e.create_environment();
+    let chunk = e.compile_in(&env, "t.rhue", src).unwrap();
+    let mut cx = e.context();
+    let f = cx.load_in(&env, &chunk).unwrap();
+    cx.call::<()>(&f, ()).unwrap();
+    let co = cx.create_thread(&f);
+    cx.resume::<()>(&co, ()).unwrap();
+    assert_eq!(*seen.borrow(), ["<main>"; 4]);
+    e.clear_debug_hook();
+
+    let err = e.spawn("t.rhue", "local function f() error('x') end\nf()");
+    let names: Vec<_> = (err.unwrap_err().traceback().iter())
+        .map(|f| f.function.clone())
+        .collect();
+    assert_eq!(names, ["f", "<main>"]);
+}
+
+#[test]
 fn a_hook_can_stop_the_script() {
     let mut e = Engine::new();
     e.set_debug_hook(LINES, |dbg, ev| {

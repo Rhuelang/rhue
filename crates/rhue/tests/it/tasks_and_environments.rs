@@ -878,7 +878,7 @@ fn script_errors_have_a_traceback() {
     let mut e = Engine::new();
     // the same frames a task's `Error` has
     let src = "local function boom()\n  local t = nil\n  return t.x\nend\nlocal function outer() boom() end\nouter()";
-    let want = [at("boom", 3), at("outer", 5), at("<anonymous>", 6)];
+    let want = [at("boom", 3), at("outer", 5), at("<main>", 6)];
     let spawned: Vec<_> = (e.spawn("a.rhue", src).err().unwrap().traceback().iter())
         .map(|f| (f.function.clone(), f.source.clone(), f.line))
         .collect();
@@ -906,15 +906,15 @@ fn script_errors_have_a_traceback() {
     let waiting = "local function wait()\n  coroutine.yield()\nend\nwait()";
     let err = failing(waiting, Some("no"));
     assert_eq!(err.message(), "no");
-    assert_eq!(frames(&err), [at("wait", 2), at("<anonymous>", 4)]);
+    assert_eq!(frames(&err), [at("wait", 2), at("<main>", 4)]);
     // `error('no')` keeps its message, the place is in the traceback
     let err = failing("error('no')", None);
     assert_eq!(
         (err.message().as_str(), frames(&err)),
-        ("no", vec![at("<anonymous>", 1)])
+        ("no", vec![at("<main>", 1)])
     );
     // an error value that isn't a string
-    assert_eq!(frames(&failing("error({})", None)), [at("<anonymous>", 1)]);
+    assert_eq!(frames(&failing("error({})", None)), [at("<main>", 1)]);
 
     // `call` has it, and passing it on through a native keeps it
     e.register("invoke", |cx: &mut Context<'_>, f: Function| {

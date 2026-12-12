@@ -301,6 +301,7 @@ impl Vm {
             constants: cl.constants.clone(),
             tree: cl.tree.clone(),
             env: cl.env,
+            main: cl.main,
         })
     }
 
