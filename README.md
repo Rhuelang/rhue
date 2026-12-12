@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 7.5 | 3.7 | 55.1 | 2.0× faster | 7.3× slower |
-| `callbacks` | 14.5 | 5.8 | 118 | 2.5× faster | 8.1× slower |
-| `classes` | 373 | 170 | 2214 | 2.2× faster | 5.9× slower |
-| `closures` | 65.2 | 27.3 | 579 | 2.4× faster | 8.9× slower |
-| `coroutines` | 91.0 | 44.0 | 397 | 2.1× faster | 4.4× slower |
-| `fib` | 40.7 | 15.8 | 359 | 2.6× faster | 8.8× slower |
-| `instances` | 60.7 | 76.5 | 246 | 1.3× slower | 4.1× slower |
-| `loops` | 115 | 81.2 | 1775 | 1.4× faster | 15× slower |
-| `methods` | 233 | 80.2 | 852 | 2.9× faster | 3.7× slower |
-| `patterns` | 167 | 121 | 4050 | 1.4× faster | 24× slower |
-| `strings` | 50.3 | 44.0 | 536 | 1.1× faster | 11× slower |
-| `tables` | 69.4 | 36.5 | 486 | 1.9× faster | 7.0× slower |
+| `arrays` | 5.9 | 3.3 | 39.4 | 1.8× faster | 6.7× slower |
+| `callbacks` | 11.3 | 5.0 | 92.4 | 2.3× faster | 8.2× slower |
+| `classes` | 267 | 143 | 1787 | 1.9× faster | 6.7× slower |
+| `closures` | 51.8 | 23.3 | 455 | 2.2× faster | 8.8× slower |
+| `coroutines` | 68.4 | 37.3 | 299 | 1.8× faster | 4.4× slower |
+| `fib` | 26.0 | 14.1 | 294 | 1.8× faster | 11× slower |
+| `instances` | 46.9 | 55.8 | 181 | 1.2× slower | 3.9× slower |
+| `loops` | 89.0 | 85.6 | 1416 | 1.0× faster | 16× slower |
+| `methods` | 154 | 73.0 | 659 | 2.1× faster | 4.3× slower |
+| `patterns` | 138 | 109 | 3248 | 1.3× faster | 24× slower |
+| `strings` | 50.3 | 43.7 | 444 | 1.2× faster | 8.8× slower |
+| `tables` | 59.1 | 34.0 | 385 | 1.7× faster | 6.5× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.
