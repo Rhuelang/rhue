@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rhue::{Context, Engine, ScriptError, TaskState, Value};
+use rhue::{Context, Engine, Function, ScriptError, TaskState, Value, Variadic};
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
@@ -864,4 +864,177 @@ fn a_native_can_declare_a_type_for_what_it_compiles() {
     assert_eq!(e.global_type("script").unwrap(), "{ Name: string }?");
     let err = e.context().declare("script", "{ Name: ").unwrap_err();
     assert_eq!(err.kind, rhue::ErrorKind::Syntax);
+}
+
+#[test]
+fn script_errors_have_a_traceback() {
+    let frames = |e: &ScriptError| -> Vec<(String, String, u32)> {
+        e.traceback()
+            .into_iter()
+            .map(|f| (f.function, f.source, f.line))
+            .collect()
+    };
+    let at = |f: &str, line: u32| (f.to_string(), "a.rhue".to_string(), line);
+    let mut e = Engine::new();
+    // the same frames a task's `Error` has
+    let src = "local function boom()\n  local t = nil\n  return t.x\nend\nlocal function outer() boom() end\nouter()";
+    let want = [at("boom", 3), at("outer", 5), at("<anonymous>", 6)];
+    let spawned: Vec<_> = (e.spawn("a.rhue", src).err().unwrap().traceback().iter())
+        .map(|f| (f.function.clone(), f.source.clone(), f.line))
+        .collect();
+    assert_eq!(spawned, want);
+    let mut failing = |src: &str, error: Option<&str>| -> ScriptError {
+        let env = e.create_environment();
+        let chunk = e.compile_in(&env, "a.rhue", src).unwrap();
+        let mut cx = e.context();
+        let body = cx.load_in(&env, &chunk).unwrap();
+        let t = cx.create_thread(&body);
+        match cx.resume::<Variadic<Value>>(&t, ()) {
+            Err(e) => e,
+            Ok(_) => match error {
+                Some(m) => cx.resume_error::<Variadic<Value>>(&t, m),
+                None => cx.resume::<Variadic<Value>>(&t, ()),
+            }
+            .unwrap_err(),
+        }
+    };
+    assert_eq!(frames(&failing(src, None)), want);
+    // after a pause too
+    let later = src.replace("local t = nil", "local t = coroutine.yield()");
+    assert_eq!(frames(&failing(&later, None)), want);
+    // raised at the call it's waiting in
+    let waiting = "local function wait()\n  coroutine.yield()\nend\nwait()";
+    let err = failing(waiting, Some("no"));
+    assert_eq!(err.message(), "no");
+    assert_eq!(frames(&err), [at("wait", 2), at("<anonymous>", 4)]);
+    // `error('no')` keeps its message, the place is in the traceback
+    let err = failing("error('no')", None);
+    assert_eq!(
+        (err.message().as_str(), frames(&err)),
+        ("no", vec![at("<anonymous>", 1)])
+    );
+    // an error value that isn't a string
+    assert_eq!(frames(&failing("error({})", None)), [at("<anonymous>", 1)]);
+
+    // `call` has it, and passing it on through a native keeps it
+    e.register("invoke", |cx: &mut Context<'_>, f: Function| {
+        let err = cx.call::<Variadic<Value>>(&f, ()).unwrap_err();
+        assert_eq!(err.traceback()[0].line, 2);
+        Err::<(), _>(err)
+    });
+    let err = e
+        .eval_named("a.rhue", "invoke(function()\n  error('no')\nend)")
+        .unwrap_err();
+    assert_eq!(err.traceback()[0].line, 2);
+    // nobody's thrown these
+    assert!(ScriptError::new("x").traceback().is_empty());
+    assert!(ScriptError::raise(Value::Nil).traceback().is_empty());
+}
+
+#[test]
+fn an_environment_names_what_runs_in_it() {
+    let (mut e, out) = engine();
+    let src = "local function boom() error('no') end
+function handler() boom() end
+function tail() return boom() end
+print(debug.info(1, 's'), debug.info(boom, 's'), select(2, pcall(boom)))
+print((string.match(debug.traceback(), '%((.-):')))
+coroutine.yield()
+boom()";
+    let chunk = e.compile("Door", src).unwrap();
+    let mut doors = Vec::new();
+    for name in ["Door1", "Door2"] {
+        let env = e.create_environment();
+        assert_eq!(env.name(), None);
+        env.set_name(name);
+        assert_eq!(env.name().as_deref(), Some(name));
+        let task = e.spawn_chunk_in(&env, &chunk).unwrap();
+        doors.push((name, env, task));
+    }
+    assert_eq!(
+        *out.borrow(),
+        [
+            "Door1\tDoor1\tDoor1:1: no",
+            "Door1",
+            "Door2\tDoor2\tDoor2:1: no",
+            "Door2"
+        ]
+    );
+    let sources = |frames: &[rhue::StackFrame]| -> Vec<(String, u32)> {
+        frames.iter().map(|f| (f.source.clone(), f.line)).collect()
+    };
+    for (name, env, mut task) in doors {
+        let at = |line: u32| (name.to_string(), line);
+        // after a pause
+        let err = e.resume(&mut task, vec![]).unwrap_err();
+        assert_eq!(sources(err.traceback()), [at(1), at(7)]);
+        assert_eq!(
+            (err.source_name(), err.location()),
+            (name, format!("{name}:1"))
+        );
+        // a function it made, called by the host, with a tail call in between
+        for (f, line) in [("handler", 2), ("tail", 3)] {
+            let mut cx = e.context();
+            let f: Function = cx.get(env.globals(), f).unwrap();
+            let err = cx.call::<Variadic<Value>>(&f, ()).unwrap_err();
+            assert_eq!(sources(&err.traceback()), [at(1), at(line)]);
+        }
+        // called from code outside it, each frame has its own
+        let mut cx = e.context();
+        let f: Function = cx.get(env.globals(), "handler").unwrap();
+        cx.set_global("handler", f);
+        let err = e.eval_named("main", "handler()").unwrap_err();
+        assert_eq!(
+            sources(err.traceback()),
+            [at(1), at(2), ("main".to_string(), 1)]
+        );
+    }
+    // without a name it's the chunk's
+    let env = e.create_environment();
+    let mut task = e.spawn_chunk_in(&env, &chunk).unwrap();
+    let err = e.resume(&mut task, vec![]).unwrap_err();
+    assert_eq!(err.traceback()[0].source, "Door");
+}
+
+#[test]
+fn an_environments_name_outlives_the_handle_and_can_change() {
+    let mut e = Engine::new();
+    let chunk = e
+        .compile("Door", "shared.f = function() error('no') end")
+        .unwrap();
+    e.eval("shared = {}").unwrap();
+    let env = e.create_environment();
+    env.set_name("Old");
+    e.run_in(&env, &chunk).unwrap();
+    let blamed = |e: &mut Engine| {
+        let err = e.eval_named("main", "shared.f()").unwrap_err();
+        err.traceback()[0].source.clone()
+    };
+    assert_eq!(blamed(&mut e), "Old");
+    env.set_name("New");
+    assert_eq!(blamed(&mut e), "New");
+    // a debug hook sees the same name
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = seen.clone();
+    e.set_debug_hook(rhue::HookMask::new().call(true), move |d, _| {
+        log.borrow_mut().push(d.frame(0).unwrap().source);
+        Ok(())
+    });
+    blamed(&mut e);
+    e.clear_debug_hook();
+    assert_eq!(seen.borrow().last().unwrap(), "New");
+    // only the script's function holds it now
+    drop(env);
+    for _ in 0..3 {
+        e.gc();
+    }
+    assert_eq!(blamed(&mut e), "New");
+    // and a table that gets its slot once it's gone doesn't get the name
+    e.eval("shared.f = nil").unwrap();
+    e.gc();
+    for _ in 0..8 {
+        let env = e.create_environment();
+        e.run_in(&env, &chunk).unwrap();
+        assert_eq!(blamed(&mut e), "Door");
+    }
 }

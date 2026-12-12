@@ -1755,7 +1755,8 @@ impl Checker<'_> {
 
     /// `a.b.c`, `a["b"]`, `a:WaitForChild("b")` and `a:FindFirstChild("b")` as
     /// the names along them, starting from a global or a local that was only
-    /// ever set to one of these. `None` for anything else.
+    /// ever set to one of these. `assert(path)` is the path. `None` for
+    /// anything else.
     pub(crate) fn name_path(&self, e: &Expr) -> Option<Vec<Rc<str>>> {
         match &e.kind {
             ExprKind::Name(n) => match self.res?.binding(n) {
@@ -1789,6 +1790,10 @@ impl Checker<'_> {
                 let mut path = self.name_path(object)?;
                 path.push(k.clone());
                 Some(path)
+            }
+            // gives back what it got
+            ExprKind::Call { callee, args } if self.is_builtin(callee, "assert") => {
+                self.name_path(args.first()?)
             }
             _ => None,
         }

@@ -273,7 +273,7 @@ impl DebugCtx<'_> {
             } else {
                 f.cl.proto.display_name().to_string()
             },
-            source: f.cl.proto.source.clone(),
+            source: self.vm.source_of(&f.cl),
             line: f.cl.proto.source.line(span.start),
         })
     }

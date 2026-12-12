@@ -463,6 +463,11 @@ impl Env {
         self.modules.insert(Rc::from(name), ty);
     }
 
+    /// Forgets a module's type, so the next chunk that requires it asks again.
+    pub fn forget_module(&mut self, name: &str) {
+        self.modules.remove(name);
+    }
+
     /// Says `require` with this path of names (`script.Parent.Foo` is
     /// `["script", "Parent", "Foo"]`) loads module `name`, so it gets that
     /// module's type. Paths depend on which chunk does the requiring, so these

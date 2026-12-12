@@ -312,15 +312,7 @@ impl Error {
 
     fn from_runtime(e: &rhue_vm::RuntimeError) -> Self {
         let mut error = Error::new(ErrorKind::Runtime, vec![e.to_diagnostic()], &e.source);
-        error.traceback = e
-            .traceback
-            .iter()
-            .map(|t| StackFrame {
-                function: t.name.clone(),
-                source: t.source.name.to_string(),
-                line: t.source.line(t.span.start),
-            })
-            .collect();
+        error.traceback = debug::stack_frames(e);
         error
     }
 
@@ -611,11 +603,45 @@ impl Engine {
 
     /// Makes a module available to `require(name)`, from source. Modules added
     /// here get found before the [loader](Self::set_module_loader) is asked.
+    /// Adding one again replaces it for checked code compiled from then on, but
+    /// not for scripts that already `require`d it, that's
+    /// [`reload_module`](Self::reload_module).
     pub fn add_module(&mut self, name: &str, source: &str) {
         let state = modules::host(&mut self.vm);
         state.sources.insert(name.to_string(), source.to_string());
-        state.compiled.remove(name);
         state.binary.remove(name);
+        modules::forget(&mut self.vm, name);
+    }
+
+    /// Forgets the type module `name` got when it was last checked, so the
+    /// next checked chunk that requires it asks the
+    /// [loader](Self::set_module_loader) again. For a loader whose source
+    /// changed, when the host does its own `require` and
+    /// [`reload_module`](Self::reload_module) would run the module for nothing.
+    ///
+    /// It's only about checking. What the built-in `require` already loaded
+    /// stays loaded, and modules that required this one keep their own types
+    /// until they get forgotten too. A module from
+    /// [`add_module_bytes`](Self::add_module_bytes) keeps its type, there's no
+    /// source to get it from again. Natives have [`Context::forget_module`].
+    ///
+    /// ```
+    /// use std::{cell::RefCell, rc::Rc};
+    ///
+    /// let source = Rc::new(RefCell::new("return { old = 1 }"));
+    /// let mut engine = rhue::Engine::new();
+    /// engine.set_default_type_mode(rhue::TypeMode::NonStrict);
+    /// let current = source.clone();
+    /// engine.set_module_loader(move |_| Some(current.borrow().to_string()));
+    /// engine.compile("a", "--!strict\nprint(require('m').old)").unwrap();
+    ///
+    /// *source.borrow_mut() = "return { new = 1 }";
+    /// assert!(engine.compile("a", "--!strict\nprint(require('m').new)").is_err());
+    /// engine.forget_module("m");
+    /// engine.compile("a", "--!strict\nprint(require('m').new)").unwrap();
+    /// ```
+    pub fn forget_module(&mut self, name: &str) {
+        modules::forget(&mut self.vm, name);
     }
 
     /// Swaps module `name` over to new source while scripts keep running (hot
@@ -695,6 +721,7 @@ impl Engine {
     /// tell (the result's `any` then, not an error). Paths start at a global,
     /// or at a local that's only ever set to a path (`local util =
     /// script:FindFirstChild("Util")`), which gets swapped for that path.
+    /// `assert(path)` counts as the path.
     ///
     /// The module name is the same one [`add_module`](Self::add_module) and
     /// the [loader](Self::set_module_loader) use, so that's what its type and
@@ -1228,7 +1255,9 @@ impl Engine {
             .map(|t| modules::declare_chunk_types(&mut self.vm, t));
         let state = modules::host(&mut self.vm);
         state.sources.remove(name);
-        state.compiled.remove(name);
+        state.binary.remove(name);
+        modules::forget(&mut self.vm, name);
+        let state = modules::host(&mut self.vm);
         state.binary.insert(name.to_string(), proto);
         if let Some(ty) = ty {
             state.env.define_module(name, ty);

@@ -24,6 +24,8 @@ pub(crate) struct Shared {
     types: RefCell<Vec<(Rc<str>, rhue_types::Type)>>,
     /// Whatever the host hung on it ([`Environment::set_data`]).
     data: RefCell<Option<Rc<dyn Any>>>,
+    /// What errors call the code in it ([`Environment::set_name`]).
+    name: Rc<rhue_vm::EnvName>,
 }
 
 /// A separate set of globals (see the module docs). Cheap to clone, and clones
@@ -54,6 +56,35 @@ impl Environment {
     /// nobody else sees.
     pub fn globals(&self) -> &Table {
         &self.table
+    }
+
+    /// What errors call code running here, instead of the name its chunk was
+    /// compiled under. So copies of a script can share one chunk and still
+    /// each get blamed for their own errors.
+    ///
+    /// It's for everything running in the environment, functions it made
+    /// included, and everywhere a chunk's name shows up at runtime: an error's
+    /// position, tracebacks, `debug.info`, debug hooks. Setting it again
+    /// renames what's already running too. Syntax and type errors have the name
+    /// [`compile_in`](crate::Engine::compile_in) got.
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// let chunk = engine.compile("Door", "error('stuck')").unwrap();
+    /// for name in ["Door", "Door2"] {
+    ///     let env = engine.create_environment();
+    ///     env.set_name(name);
+    ///     let e = engine.spawn_chunk_in(&env, &chunk).err().unwrap();
+    ///     assert_eq!(e.traceback()[0].source, name);
+    /// }
+    /// ```
+    pub fn set_name(&self, name: impl Into<Rc<str>>) {
+        self.shared.name.set(Some(name.into()));
+    }
+
+    /// What [`set_name`](Self::set_name) called it.
+    pub fn name(&self) -> Option<Rc<str>> {
+        self.shared.name.get()
     }
 
     /// Hangs `data` on the environment (which script or plugin it belongs
@@ -91,6 +122,7 @@ impl Context<'_> {
             shared: Rc::default(),
         };
         let table = self.table_ref_of(&env.table);
+        self.vm().name_env(table, env.shared.name.clone());
         let list = &mut modules::host(self.vm()).environments;
         // forget the ones nobody holds any more
         list.retain(|(_, s)| s.strong_count() > 0);

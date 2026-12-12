@@ -34,6 +34,7 @@ mod clock;
 mod coroutine;
 mod debug;
 mod debuglib;
+mod envname;
 mod fastcall;
 pub mod hash;
 mod hashpart;
@@ -61,6 +62,7 @@ use std::task::Waker;
 
 pub use coroutine::Pause;
 pub use debug::{DebugCtx, DebugEvent, DebugHook, FrameInfo, HookMask};
+pub use envname::EnvName;
 pub use heap::{
     BufRef, CoStatus, Constants, Fast, FastFn, FnRef, Function, GcRoot, Heap, HeapStats,
     LuaClosure, Native, NativeFn, Rets, Special, StrRef, TableRef, Thread, ThreadEnd, ThreadRef,
@@ -2775,7 +2777,7 @@ impl Vm {
                     function,
                     name,
                     span: c.proto.spans.get(pc).copied().unwrap_or_default(),
-                    source: c.proto.source.clone(),
+                    source: self.source_of(c),
                 })
             })
             .collect()
@@ -2787,14 +2789,14 @@ impl Vm {
             function: Self::name_of(frame),
             name: Self::plain_name_of(frame),
             span: Self::span_of(frame, pc),
-            source: frame.proto().source.clone(),
+            source: self.source_of(&frame.cl),
         }];
         traceback.extend(self.trail_trace(frame));
         traceback.extend(self.caller_trace());
         RuntimeError {
             message,
             span: Self::span_of(frame, pc),
-            source: frame.proto().source.clone(),
+            source: self.source_of(&frame.cl),
             traceback,
         }
     }
@@ -2807,7 +2809,7 @@ impl Vm {
                 function: Self::name_of(caller),
                 name: Self::plain_name_of(caller),
                 span: Self::span_of(caller, caller.pc().saturating_sub(1)),
-                source: caller.proto().source.clone(),
+                source: self.source_of(&caller.cl),
             }];
             entries.extend(self.trail_trace(caller));
             entries

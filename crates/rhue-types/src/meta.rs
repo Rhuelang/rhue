@@ -239,7 +239,7 @@ impl Checker<'_> {
 
     /// Whether `callee` is the built-in global `name` (not a local, and not
     /// redefined by the script).
-    pub fn is_builtin(&mut self, callee: &Expr, name: &str) -> bool {
+    pub fn is_builtin(&self, callee: &Expr, name: &str) -> bool {
         match &callee.kind {
             ExprKind::Name(n) => {
                 &*n.text == name

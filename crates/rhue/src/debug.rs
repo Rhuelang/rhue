@@ -34,10 +34,23 @@ pub struct StackFrame {
     /// The function's name, `<main>` for a chunk, `<anonymous>` if it doesn't
     /// have one.
     pub function: String,
-    /// The chunk name its source was compiled under.
+    /// The chunk name its source was compiled under, or its environment's name
+    /// if that has one ([`Environment::set_name`](crate::Environment::set_name)).
     pub source: String,
     /// The line it's on (for a caller, the line of its call), 1-based.
     pub line: u32,
+}
+
+/// A runtime error's traceback as data.
+pub(crate) fn stack_frames(e: &rhue_vm::RuntimeError) -> Vec<StackFrame> {
+    e.traceback
+        .iter()
+        .map(|t| StackFrame {
+            function: t.name.clone(),
+            source: t.source.name.to_string(),
+            line: t.source.line(t.span.start),
+        })
+        .collect()
 }
 
 /// What a debug hook can look at, the stack of the paused script.

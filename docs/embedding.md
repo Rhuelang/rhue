@@ -85,7 +85,7 @@ match engine.eval_expr("1 + true") {
 }
 ```
 
-For an output panel that links to each line, `e.traceback()` has the same stack as data: a `StackFrame` per frame (`function`, `source`, `line`), innermost first. It's every frame, where `render` collapses deep recursion into one line, and it's empty for errors that never got to run.
+For an output panel that links to each line, `e.traceback()` has the same stack as data: a `StackFrame` per frame (`function`, `source`, `line`), innermost first. It's every frame, where `render` collapses deep recursion into one line, and it's empty for errors that never got to run. A `ScriptError` out of `cx.call` or `cx.resume` has `traceback()` too, its message doesn't say where it happened.
 
 Globals stick around between `eval`s on the same engine, locals don't. Anything handed back to Rust is pinned, so the GC leaves it alone while you're holding it.
 
@@ -364,6 +364,8 @@ for name in engine.loaded_modules() {
 
 A call that's already running finishes on the old code, and closures the old code built at runtime keep theirs until something builds them again. `rhue-dap` does this for you, save a module mid-session and it reloads. `cargo run -p rhue --example hot_reload` has the whole loop.
 
+The built-in `require` runs the module again for that. If yours isn't the built-in one, `forget_module(name)` only drops the type the checker had for it, and the next chunk that requires it asks the loader again. `add_module` with a new source does that on its own.
+
 ## Require paths
 
 Some hosts don't require by name, scripts pass the module itself, `require(script.Parent.Gun)`. The checker has no idea what that is, so it asks you. `set_module_path_resolver` gets the requiring chunk's name and the names along the path, and hands back a module name (the same names `add_module` and the loader use), or `None` and it's `any`.
@@ -375,7 +377,7 @@ engine.set_module_path_resolver(|from, path| match path {
 });
 ```
 
-`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`.
+`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`, and `assert(script.Parent)` is the same path as `script.Parent`. A local that gets reassigned is just `any`.
 
 That's the type side. For running it, `set_module_value_resolver` gets whatever value got passed to `require` (strings still mean names) and hands back the module name, or `None` and the script gets an error. The name goes through `add_module`, the loader and the cache same as `require("Gun")`, so a module runs once per engine however it's reached.
 
@@ -411,7 +413,7 @@ engine.register("require", |cx: &mut Context<'_>, name: String| -> Result<Value,
 });
 ```
 
-The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, `cx.charge` for it if scripts can ask for a lot of it.
+The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, do `cx.charge(source.len() as u64)?` first if scripts can ask for a lot of it, or requiring a pile of big modules holds everything up.
 
 If `script` is a different type in every module, `cx.declare("script", "ModuleScript")` before `compile_in` tells the checker, so `--!strict` modules can use it. That's for the whole engine, so put the old type back once it's compiled (also when it didn't compile).
 
@@ -425,6 +427,17 @@ let plugin_b = engine.create_environment();
 engine.eval_in(&plugin_a, "name = 'A'; function greet() print('hi from ' .. name) end")?;
 engine.eval_in(&plugin_b, "name = 'B'")?;     // its own `name`; `greet` is nil here
 engine.eval_in(&plugin_a, "greet()")?;         // hi from A
+```
+
+A chunk isn't tied to the environment it was compiled in, so copies of a script can share one: compile it once, then `spawn_chunk_in` (or `load_in`) per copy. Errors would all blame the name it was compiled under, so `env.set_name("Door2")` says what to call the code in this one. It covers everything that runs there, functions that get called later too, and it can change while they're running.
+
+```rust
+let chunk = engine.compile("Door", &source)?;
+for door in doors {
+    let env = engine.create_environment();
+    env.set_name(door.full_name());
+    engine.spawn_chunk_in(&env, &chunk)?;
+}
 ```
 
 A native can tell who's calling it. `env.set_data(...)` hangs anything on an environment and `cx.caller_environment()` finds the one the calling function runs in (the one it was defined in, wherever it's called from). Threads get the same with `cx.set_thread_data` and `cx.thread_data`, and a `Thread` works as a map key if you'd rather keep your own table.
