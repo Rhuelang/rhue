@@ -85,8 +85,8 @@ jobs:
         run: cargo check --workspace --all-features --locked
 
   # unsafe-dispatch is the only unsafe (regs.rs and the unchecked fetch), these
-  # run a few scripts through it under both borrow models. slow (~7 minutes
-  # each), so just the miri tests
+  # run a few scripts through it under both borrow models. slow, so just the
+  # miri tests
   miri:
     name: Miri (${{ matrix.model }})
     strategy:
@@ -100,11 +100,16 @@ jobs:
         with:
           components: miri
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-nextest
+      # Miri only uses one core, nextest gives each test its own process so they
+      # run side by side
       - name: Miri
         env:
           MIRIFLAGS: -Zmiri-disable-isolation ${{ matrix.model == 'tree' && '-Zmiri-tree-borrows' || '' }}
         # quoted, a bare `miri::` at the end reads as a mapping key
-        run: "cargo miri test -p rhue --features unsafe-dispatch --test it --locked miri::"
+        run: "cargo miri nextest run -p rhue --features unsafe-dispatch --test it --locked miri::"
 
   # callgrind instruction counts for the base commit and this one, on the same
   # runner since counts change between machines. fails if a benchmark got more
