@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rhue_parser::ast::TypeExpr;
 
+use crate::budget::{grow, scan, step};
+
 /// A type. Cheap to clone, compound types are behind `Rc`.
 #[derive(Clone, Debug)]
 pub enum Type {
@@ -111,7 +113,25 @@ pub struct NamedType {
     /// One per pack parameter.
     pub packs: Vec<Pack>,
     pub expanded: OnceCell<Type>,
+    /// See `MAX_DEPTH`.
+    depth: u32,
 }
+
+impl Drop for NamedType {
+    /// Expanding an alias hangs the result off it, and `x = x.next` over and
+    /// over makes that as long a chain as there are lines.
+    fn drop(&mut self) {
+        if let Some(t) = self.expanded.take() {
+            grow(|| drop(t));
+        }
+    }
+}
+
+/// How deep types nest. One that'd go deeper is `any` instead, so walking (or
+/// dropping) one never runs out of stack. Nothing a person writes gets close,
+/// but `x = wrap(x)` or a few hundred functions returning each other's results
+/// in a table do.
+pub const MAX_DEPTH: u32 = 200;
 
 #[derive(Clone, Debug, Default)]
 pub struct Pack {
@@ -153,6 +173,11 @@ impl Pack {
         }
     }
 
+    fn depth(&self) -> u32 {
+        let types = self.types.iter().chain(&self.variadic);
+        types.map(Type::depth).max().unwrap_or(0)
+    }
+
     /// The first value, the way a single expression uses it.
     pub fn first(&self) -> Type {
         self.get(0)
@@ -165,6 +190,8 @@ pub struct FnType {
     pub params: Vec<Type>,
     pub variadic: Option<Type>,
     pub rets: Pack,
+    /// See `MAX_DEPTH`, [`Type::function`] fills it in.
+    pub depth: u32,
 }
 
 impl FnType {
@@ -175,6 +202,7 @@ impl FnType {
             params: Vec::new(),
             variadic: Some(Type::Any),
             rets: Pack::any(),
+            depth: 0,
         }
     }
 }
@@ -199,6 +227,8 @@ pub struct TableType {
     /// Properties that are only readable or only writable (`read x: T`, `write
     /// y: T`), every other property is both.
     pub access: Vec<(Rc<str>, Access)>,
+    /// See `MAX_DEPTH`, [`Type::table`] fills it in.
+    pub depth: u32,
 }
 
 /// A table's metatable, as the checker knows it.
@@ -209,15 +239,6 @@ pub enum Meta {
     Local { id: u32, name: Rc<str> },
     /// Any other metatable, by its type at the `setmetatable` call.
     Type(Type),
-}
-
-impl fmt::Display for Meta {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Meta::Local { name, .. } => f.write_str(name),
-            Meta::Type(t) => write!(f, "{t}"),
-        }
-    }
 }
 
 impl TableType {
@@ -243,12 +264,62 @@ impl TableType {
 }
 
 impl Type {
-    pub fn function(f: FnType) -> Type {
+    /// A function type, or `any` if it'd nest past `MAX_DEPTH`.
+    pub fn function(mut f: FnType) -> Type {
+        let inside = f.params.iter().chain(&f.variadic).map(Type::depth);
+        f.depth = inside.fold(f.rets.depth(), u32::max) + 1;
+        if f.depth > MAX_DEPTH {
+            return Type::Any;
+        }
         Type::Function(Rc::new(f))
     }
 
-    pub fn table(t: TableType) -> Type {
+    /// A table type, or `any` if it'd nest past `MAX_DEPTH`.
+    pub fn table(mut t: TableType) -> Type {
+        scan(t.props.len());
+        let props = t.props.iter().map(|(_, p)| p.depth());
+        let indexer = t.indexer.iter().map(|(k, v)| k.depth().max(v.depth()));
+        let meta = match &t.meta {
+            Some(Meta::Type(m)) => m.depth(),
+            _ => 0,
+        };
+        t.depth = props.chain(indexer).fold(meta, u32::max) + 1;
+        if t.depth > MAX_DEPTH {
+            return Type::Any;
+        }
         Type::Table(Rc::new(t))
+    }
+
+    /// A use of `alias`, or `any` if its arguments nest past `MAX_DEPTH`.
+    pub fn named(alias: Rc<AliasDef>, args: Vec<Type>, packs: Vec<Pack>) -> Type {
+        let args_depth = args.iter().map(Type::depth);
+        let depth = packs.iter().map(Pack::depth).chain(args_depth).max();
+        let depth = depth.unwrap_or(0) + 1;
+        if depth > MAX_DEPTH {
+            return Type::Any;
+        }
+        Type::Named(Rc::new(NamedType {
+            alias,
+            args,
+            packs,
+            expanded: OnceCell::new(),
+            depth,
+        }))
+    }
+
+    /// How deep it nests. What an alias expands to doesn't count, that's only
+    /// there once something looks.
+    pub fn depth(&self) -> u32 {
+        match self {
+            Type::Function(f) => f.depth,
+            Type::Table(t) => t.depth,
+            Type::Named(n) => n.depth,
+            // flat, so this doesn't go further than one level
+            Type::Union(ts) | Type::Intersection(ts) => {
+                ts.iter().map(Type::depth).max().unwrap_or(0) + 1
+            }
+            _ => 0,
+        }
     }
 
     /// `{T}`
@@ -290,9 +361,11 @@ impl Type {
             (Class(a), Class(b)) => a == b,
             (Generic(a), Generic(b)) => a.id == b.id,
             (Named(a), Named(b)) => {
-                Rc::ptr_eq(&a.alias, &b.alias)
-                    && a.args.len() == b.args.len()
-                    && a.args.iter().zip(&b.args).all(|(x, y)| x.same(y))
+                Rc::ptr_eq(a, b)
+                    || !step()
+                    || Rc::ptr_eq(&a.alias, &b.alias)
+                        && a.args.len() == b.args.len()
+                        && a.args.iter().zip(&b.args).all(|(x, y)| x.same(y))
             }
             (Union(a), Union(b)) | (Intersection(a), Intersection(b)) => {
                 a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| x.same(y)))
@@ -364,6 +437,7 @@ impl Type {
 pub fn union(types: impl IntoIterator<Item = Type>) -> Type {
     let mut out: Vec<Type> = Vec::new();
     let add = |t: Type, out: &mut Vec<Type>| {
+        scan(out.len());
         if !out.iter().any(|o| o.same(&t)) {
             out.push(t);
         }
@@ -421,144 +495,248 @@ pub fn intersection(types: impl IntoIterator<Item = Type>) -> Type {
 
 // ─ Display, in Luau's Notation ───────────────────────────────────────────────
 
+/// How many types get written before the rest is `...`. Plenty for a message
+/// or a hover, and a type that holds another one twice, and that one another
+/// twice, is enormous written out.
+const MAX_SHOWN: u32 = 1000;
+
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Type::Any => f.write_str("any"),
-            Type::Unknown => f.write_str("unknown"),
-            Type::Never => f.write_str("never"),
-            Type::Error => f.write_str("*error-type*"),
-            Type::Nil => f.write_str("nil"),
-            Type::Boolean => f.write_str("boolean"),
-            Type::Number => f.write_str("number"),
-            Type::String => f.write_str("string"),
-            Type::BoolLit(b) => write!(f, "{b}"),
-            Type::StrLit(s) => write!(f, "\"{s}\""),
-            Type::Function(func) => write!(f, "{func}"),
-            Type::Table(t) => write!(f, "{t}"),
-            Type::Class(name) => f.write_str(name),
-            Type::Generic(g) => f.write_str(&g.display()),
-            Type::Named(n) => {
-                f.write_str(&n.alias.name)?;
-                if !n.args.is_empty() || !n.packs.is_empty() {
-                    let mut args: Vec<String> = n.args.iter().map(|a| a.to_string()).collect();
-                    args.extend(n.packs.iter().map(|p| match (&p.types[..], &p.variadic) {
-                        ([], Some(v)) if v.pack_var().is_some() => v.to_string(),
-                        _ => {
-                            let mut parts: Vec<String> =
-                                p.types.iter().map(|t| t.to_string()).collect();
-                            if let Some(v) = &p.variadic {
-                                parts.push(variadic_text(v));
-                            }
-                            format!("({})", parts.join(", "))
-                        }
-                    }));
-                    write!(f, "<{}>", args.join(", "))?;
-                }
-                Ok(())
-            }
-            Type::Union(ts) => {
-                let non_nil: Vec<&Type> = ts.iter().filter(|t| !matches!(t, Type::Nil)).collect();
-                if non_nil.len() == 1 && ts.len() == 2 {
-                    return write!(f, "{}?", Paren(non_nil[0]));
-                }
-                let parts: Vec<String> = ts.iter().map(|t| Paren(t).to_string()).collect();
-                f.write_str(&parts.join(" | "))
-            }
-            Type::Intersection(ts) => {
-                let parts: Vec<String> = ts.iter().map(|t| Paren(t).to_string()).collect();
-                f.write_str(&parts.join(" & "))
-            }
-        }
-    }
-}
-
-/// Parenthesises function types (and nested unions) inside `|`, `&`, `?`.
-struct Paren<'a>(&'a Type);
-
-impl fmt::Display for Paren<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Type::Function(_) | Type::Union(_) | Type::Intersection(_) => write!(f, "({})", self.0),
-            t => write!(f, "{t}"),
-        }
+        Printer::show(f, |p| p.ty(self))
     }
 }
 
 impl fmt::Display for FnType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.generics.is_empty() {
-            let g: Vec<String> = self.generics.iter().map(|g| g.display()).collect();
-            write!(f, "<{}>", g.join(", "))?;
-        }
-        let mut ps: Vec<String> = self.params.iter().map(|p| p.to_string()).collect();
-        if let Some(v) = &self.variadic {
-            ps.push(variadic_text(v));
-        }
-        write!(f, "({}) -> ", ps.join(", "))?;
-        match (&self.rets.types[..], &self.rets.variadic) {
-            ([one], None) => write!(f, "{}", Paren(one)),
-            ([], Some(v)) => f.write_str(&variadic_text(v)),
-            _ => write!(f, "{}", self.rets),
-        }
+        Printer::show(f, |p| p.function(self))
     }
 }
 
 impl fmt::Display for Pack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let ([one], None) = (&self.types[..], &self.variadic) {
-            return write!(f, "{one}");
-        }
-        let mut parts: Vec<String> = self.types.iter().map(|t| t.to_string()).collect();
-        if let Some(v) = &self.variadic {
-            parts.push(variadic_text(v));
-        }
-        write!(f, "({})", parts.join(", "))
-    }
-}
-
-/// A variadic slot as written: `...T`, or a generic pack `T...` as-is.
-fn variadic_text(v: &Type) -> String {
-    match v.pack_var() {
-        Some(g) => g.display(),
-        None => format!("...{v}"),
+        Printer::show(f, |p| match (&self.types[..], &self.variadic) {
+            ([one], None) => p.ty(one),
+            _ => p.pack(self),
+        })
     }
 }
 
 impl fmt::Display for TableType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_fields(f)?;
-        if let Some(m) = &self.meta {
-            write!(f, " with metatable {m}")?;
-        }
-        Ok(())
+        Printer::show(f, |p| p.table(self))
     }
 }
 
-impl TableType {
-    fn fmt_fields(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.props.is_empty() && !self.index_self && !self.open {
-            match &self.indexer {
-                None => return f.write_str("{}"),
-                Some((Type::Number, v)) => return write!(f, "{{{v}}}"),
+struct Printer {
+    out: String,
+    left: u32,
+}
+
+impl Printer {
+    fn show(f: &mut fmt::Formatter<'_>, write: impl FnOnce(&mut Printer)) -> fmt::Result {
+        let mut p = Printer {
+            out: String::new(),
+            left: MAX_SHOWN,
+        };
+        write(&mut p);
+        f.write_str(&p.out)
+    }
+
+    /// Writes `items` with `sep` in between, and `...` for what doesn't fit.
+    fn list<T>(
+        &mut self,
+        sep: &str,
+        items: impl IntoIterator<Item = T>,
+        mut write: impl FnMut(&mut Self, T),
+    ) {
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                self.out.push_str(sep);
+            }
+            if self.left == 0 {
+                self.out.push_str("...");
+                return;
+            }
+            write(self, item);
+        }
+    }
+
+    fn ty(&mut self, t: &Type) {
+        if self.left == 0 {
+            self.out.push_str("...");
+            return;
+        }
+        self.left -= 1;
+        grow(|| self.ty_inner(t));
+    }
+
+    fn ty_inner(&mut self, t: &Type) {
+        let word = match t {
+            Type::Any => "any",
+            Type::Unknown => "unknown",
+            Type::Never => "never",
+            Type::Error => "*error-type*",
+            Type::Nil => "nil",
+            Type::Boolean => "boolean",
+            Type::Number => "number",
+            Type::String => "string",
+            Type::BoolLit(true) => "true",
+            Type::BoolLit(false) => "false",
+            Type::Class(name) => name,
+            Type::StrLit(s) => {
+                self.out.push('"');
+                self.out.push_str(s);
+                "\""
+            }
+            Type::Generic(g) => return self.out.push_str(&g.display()),
+            Type::Function(f) => return self.function(f),
+            Type::Table(t) => return self.table(t),
+            Type::Named(n) => return self.named(n),
+            Type::Union(ts) => {
+                let mut non_nil = ts.iter().filter(|t| !matches!(t, Type::Nil));
+                if let (2, Some(one), None) = (ts.len(), non_nil.next(), non_nil.next()) {
+                    self.paren(one);
+                    "?"
+                } else {
+                    return self.list(" | ", ts.iter(), Self::paren);
+                }
+            }
+            Type::Intersection(ts) => return self.list(" & ", ts.iter(), Self::paren),
+        };
+        self.out.push_str(word);
+    }
+
+    /// Parenthesises function types (and nested unions) inside `|`, `&`, `?`.
+    fn paren(&mut self, t: &Type) {
+        if matches!(
+            t,
+            Type::Function(_) | Type::Union(_) | Type::Intersection(_)
+        ) {
+            self.out.push('(');
+            self.ty(t);
+            self.out.push(')');
+        } else {
+            self.ty(t);
+        }
+    }
+
+    fn named(&mut self, n: &NamedType) {
+        self.out.push_str(&n.alias.name);
+        if n.args.is_empty() && n.packs.is_empty() {
+            return;
+        }
+        self.out.push('<');
+        self.list(", ", &n.args, Self::ty);
+        if !n.args.is_empty() && !n.packs.is_empty() {
+            self.out.push_str(", ");
+        }
+        self.list(", ", &n.packs, |p, pack| {
+            match (&pack.types[..], &pack.variadic) {
+                ([], Some(v)) if v.pack_var().is_some() => p.ty(v),
+                _ => p.pack(pack),
+            }
+        });
+        self.out.push('>');
+    }
+
+    /// A pack in parentheses.
+    fn pack(&mut self, p: &Pack) {
+        self.values(&p.types, p.variadic.as_ref());
+    }
+
+    fn values(&mut self, types: &[Type], variadic: Option<&Type>) {
+        self.out.push('(');
+        self.list(", ", types, Self::ty);
+        if let Some(v) = variadic {
+            if !types.is_empty() {
+                self.out.push_str(", ");
+            }
+            self.variadic(v);
+        }
+        self.out.push(')');
+    }
+
+    /// A variadic slot as written: `...T`, or a generic pack `T...` as-is.
+    fn variadic(&mut self, v: &Type) {
+        match v.pack_var() {
+            Some(g) => self.out.push_str(&g.display()),
+            None => {
+                self.out.push_str("...");
+                self.ty(v);
+            }
+        }
+    }
+
+    fn function(&mut self, f: &FnType) {
+        if !f.generics.is_empty() {
+            let g: Vec<String> = f.generics.iter().map(|g| g.display()).collect();
+            self.out.push_str(&format!("<{}>", g.join(", ")));
+        }
+        self.values(&f.params, f.variadic.as_ref());
+        self.out.push_str(" -> ");
+        match (&f.rets.types[..], &f.rets.variadic) {
+            ([one], None) => self.paren(one),
+            ([], Some(v)) => self.variadic(v),
+            _ => self.pack(&f.rets),
+        }
+    }
+
+    fn table(&mut self, t: &TableType) {
+        self.fields(t);
+        match &t.meta {
+            Some(Meta::Local { name, .. }) => {
+                self.out.push_str(" with metatable ");
+                self.out.push_str(name);
+            }
+            Some(Meta::Type(m)) => {
+                self.out.push_str(" with metatable ");
+                self.ty(m);
+            }
+            None => {}
+        }
+    }
+
+    fn fields(&mut self, t: &TableType) {
+        if t.props.is_empty() && !t.index_self && !t.open {
+            match &t.indexer {
+                None => return self.out.push_str("{}"),
+                Some((Type::Number, v)) => {
+                    self.out.push('{');
+                    self.ty(v);
+                    return self.out.push('}');
+                }
                 _ => {}
             }
         }
-        let mut parts: Vec<String> = Vec::new();
-        if self.index_self {
-            parts.push("__index: <self>".to_string());
+        self.out.push_str("{ ");
+        let start = self.out.len();
+        if t.index_self {
+            self.out.push_str("__index: <self>");
+            if !t.props.is_empty() {
+                self.out.push_str(", ");
+            }
         }
-        parts.extend(
-            self.props
-                .iter()
-                .map(|(n, t)| format!("{}{n}: {t}", self.access(n).prefix())),
-        );
-        if let Some((k, v)) = &self.indexer {
-            parts.push(format!("[{k}]: {v}"));
+        self.list(", ", &t.props, |p, (n, ty)| {
+            p.out.push_str(t.access(n).prefix());
+            p.out.push_str(n);
+            p.out.push_str(": ");
+            p.ty(ty);
+        });
+        if let Some((k, v)) = &t.indexer {
+            if self.out.len() > start {
+                self.out.push_str(", ");
+            }
+            self.out.push('[');
+            self.ty(k);
+            self.out.push_str("]: ");
+            self.ty(v);
         }
-        if self.open {
-            parts.push("...".to_string());
+        if t.open {
+            if self.out.len() > start {
+                self.out.push_str(", ");
+            }
+            self.out.push_str("...");
         }
-        write!(f, "{{ {} }}", parts.join(", "))
+        self.out.push_str(" }");
     }
 }

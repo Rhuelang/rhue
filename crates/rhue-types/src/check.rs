@@ -24,7 +24,9 @@ use rhue_common::{Diagnostic, Span};
 use rhue_compiler::resolve::{Binding, LocalId, Resolution};
 use rhue_parser::ast::*;
 
+use crate::budget::{Budget, grow, spent, step};
 use crate::env::Env;
+use crate::relate::Relations;
 use crate::types::*;
 
 /// Stop collecting after this many errors.
@@ -56,6 +58,11 @@ pub(crate) fn root(id: LocalId) -> RefKey {
 /// Types [`Checker::detach`] is done with, by where they are and how deep it
 /// was. The original's kept so nothing else can end up at its address.
 pub(crate) type Detached = HashMap<(usize, u32), (Type, Type)>;
+
+/// What [`without_self`] made of tables and functions, by where they are, with
+/// the original for the same reason. Every method goes through all the ones
+/// before it, so it's kept for the whole chunk.
+type Selfless = HashMap<usize, (Type, Option<Type>)>;
 
 /// Narrowed types, good for the region of code that pushed them.
 #[derive(Clone)]
@@ -136,6 +143,11 @@ pub(crate) struct Checker<'a> {
     /// Checking a loop body quietly, to find out what it assigns to flow locals
     /// (see `check_loop`).
     prepass: bool,
+    /// What [`Checker::sub`] knows already.
+    pub relations: Relations,
+    selfless: Selfless,
+    /// The statement being checked when the budget ran out.
+    gave_up: Option<Span>,
 }
 
 /// Whether a `break` in `body` (not in a loop nested in it) gets out of it.
@@ -279,6 +291,7 @@ fn check_inner(
         };
     }
     c.strict = mode == TypeMode::Strict;
+    let budget = Budget::for_source(chunk.span.end.saturating_sub(chunk.span.start));
     c.assigned_globals = assigned;
     c.prototype_global_functions(&chunk.body);
     c.funcs.push(FuncCtx {
@@ -295,6 +308,8 @@ fn check_inner(
         map: HashMap::default(),
     });
     c.block_body(&chunk.body);
+    // what's left goes through each type once and has limits of its own
+    drop(budget);
     let mut raw_globals: Vec<(Rc<str>, Type)> = Vec::new();
     for name in c.assigned_globals.clone() {
         if env.is_host_global(&name) {
@@ -356,6 +371,13 @@ fn check_inner(
     };
     // exporting only reads what checking found
     c.errors.truncate(errors);
+    if let Some(span) = c.gave_up {
+        c.errors.push(
+            Diagnostic::error("This code is too complex to type-check", span)
+                .with_label("gave up here")
+                .with_help("split it up, or annotate the types it builds on"),
+        );
+    }
     c.layers.pop();
     c.generic_scopes.pop();
     c.alias_scopes.pop();
@@ -416,6 +438,9 @@ impl<'a> Checker<'a> {
             loop_any: Vec::new(),
             touched: Vec::new(),
             prepass: false,
+            relations: Relations::default(),
+            selfless: Selfless::default(),
+            gave_up: None,
         }
     }
 
@@ -445,7 +470,8 @@ impl<'a> Checker<'a> {
         message: impl Into<String>,
         label: impl Into<String>,
     ) {
-        if self.errors.len() < MAX_TYPE_ERRORS {
+        // (with no budget left the types are all made up)
+        if self.errors.len() < MAX_TYPE_ERRORS && !spent() {
             self.errors
                 .push(Diagnostic::error(message, span).with_label(label));
         }
@@ -968,10 +994,23 @@ impl<'a> Checker<'a> {
             }
         }
         for stmt in &block.stmts {
-            stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.stmt(stmt));
+            if spent() {
+                return;
+            }
+            grow(|| self.stmt(stmt));
+            self.note_spent(stmt.span);
         }
         if let Some(ret) = &block.ret {
             self.return_stmt(ret);
+            self.note_spent(ret.span);
+        }
+    }
+
+    /// Remembers where the budget ran out. The innermost statement gets here
+    /// first.
+    fn note_spent(&mut self, span: Span) {
+        if spent() && self.gave_up.is_none() {
+            self.gave_up = Some(span);
         }
     }
 
@@ -1322,7 +1361,7 @@ impl<'a> Checker<'a> {
                     None => match self.expand(&ot) {
                         Type::Table(t) => {
                             snapshot = true;
-                            self_of(&t)
+                            self_of(&t, &mut self.selfless)
                         }
                         _ => ot.clone(),
                     },
@@ -1492,12 +1531,7 @@ impl<'a> Checker<'a> {
         }
         // and each default once, like a use of the alias would
         self.check_alias_defaults(&def);
-        let named = Type::Named(Rc::new(NamedType {
-            alias: def,
-            args,
-            packs,
-            expanded: Default::default(),
-        }));
+        let named = Type::named(def, args, packs);
         self.expand(&named);
     }
 
@@ -1532,7 +1566,7 @@ impl<'a> Checker<'a> {
         if let Some((_, out)) = done.get(&(at, depth)) {
             return out.clone();
         }
-        let out = self.detach_one(t, depth, done);
+        let out = grow(|| self.detach_one(t, depth, done));
         done.insert((at, depth), (t.clone(), out.clone()));
         out
     }
@@ -1565,6 +1599,7 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .map(|v| self.detach(v, depth, done)),
                 },
+                depth: 0,
             }),
             Type::Table(tt) => {
                 // a metatable held by a local becomes a snapshot of that
@@ -1594,6 +1629,7 @@ impl<'a> Checker<'a> {
                     index_self: tt.index_self,
                     open: tt.open,
                     access: tt.access.clone(),
+                    depth: 0,
                 })
             }
             Type::Union(ts) => union(
@@ -1614,10 +1650,9 @@ impl<'a> Checker<'a> {
 /// `self` in plain table `t`'s methods: its type, open. Earlier methods that
 /// return their own `self` return just some table in this one, or it'd double
 /// in size with every method.
-fn self_of(t: &TableType) -> Type {
-    let mut done = HashMap::default();
+fn self_of(t: &TableType, done: &mut Selfless) -> Type {
     let props = t.props.iter().map(|(n, p)| {
-        let p = without_self(p, &mut done).unwrap_or_else(|| p.clone());
+        let p = without_self(p, done).unwrap_or_else(|| p.clone());
         (n.clone(), p)
     });
     Type::table(TableType {
@@ -1637,7 +1672,10 @@ fn some_self() -> Type {
 
 /// `t` with every [`self_of`] in it swapped for [`some_self`], `None` if there
 /// aren't any. `done` has the tables and functions it's been through.
-fn without_self(t: &Type, done: &mut HashMap<usize, Option<Type>>) -> Option<Type> {
+fn without_self(t: &Type, done: &mut Selfless) -> Option<Type> {
+    if !step() {
+        return None;
+    }
     let at = match t {
         // (a class instance is open too, that one's held by name)
         Type::Table(tt) if tt.open && !matches!(tt.meta, Some(Meta::Local { .. })) => {
@@ -1654,10 +1692,10 @@ fn without_self(t: &Type, done: &mut HashMap<usize, Option<Type>>) -> Option<Typ
         }
         _ => return None,
     };
-    if let Some(known) = done.get(&at) {
+    if let Some((_, known)) = done.get(&at) {
         return known.clone();
     }
-    let new = match t {
+    let new = grow(|| match t {
         Type::Table(tt) => {
             let types: Vec<Type> = tt.props.iter().map(|(_, p)| p.clone()).collect();
             all_without_self(&types, done).map(|new| {
@@ -1678,12 +1716,12 @@ fn without_self(t: &Type, done: &mut HashMap<usize, Option<Type>>) -> Option<Typ
             })
         }),
         _ => None,
-    };
-    done.insert(at, new.clone());
+    });
+    done.insert(at, (t.clone(), new.clone()));
     new
 }
 
-fn all_without_self(ts: &[Type], done: &mut HashMap<usize, Option<Type>>) -> Option<Vec<Type>> {
+fn all_without_self(ts: &[Type], done: &mut Selfless) -> Option<Vec<Type>> {
     let new: Vec<Option<Type>> = ts.iter().map(|t| without_self(t, done)).collect();
     new.iter().any(Option::is_some).then(|| {
         new.into_iter()

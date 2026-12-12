@@ -292,6 +292,7 @@ impl Checker<'_> {
                 index_self: false,
                 open: true,
                 access: known.access.clone(),
+                depth: 0,
             }),
             None => Type::Any,
         }

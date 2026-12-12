@@ -12,7 +12,7 @@ use rhue_parser::ast::{Access, ClassItem, Declaration, Definitions, TypeExpr};
 use crate::check::Checker;
 use crate::env::{ClassType, Env};
 use crate::portable::{pack_with_names, variadic_with_names, with_names};
-use crate::types::{AliasDef, ClosedScope, FnType, GenericVar, NamedType, Pack, Type};
+use crate::types::{AliasDef, ClosedScope, FnType, GenericVar, Pack, Type};
 use crate::{HashMap, intersection};
 
 /// A declared method's overloads, and which argument names a class.
@@ -580,12 +580,7 @@ fn check_aliases(c: &mut Checker, aliases: &HashMap<Rc<str>, Rc<AliasDef>>) {
                 args.push(var);
             }
         }
-        c.expand(&Type::Named(Rc::new(NamedType {
-            alias: alias.clone(),
-            args,
-            packs,
-            expanded: Default::default(),
-        })));
+        c.expand(&Type::named(alias.clone(), args, packs));
     }
 }
 

@@ -11,7 +11,7 @@ use crate::Exported;
 /// A saved chunk's types read back, what it returns and its globals.
 pub type Imported = (Type, Vec<(Rc<str>, Type)>);
 use crate::check::Checker;
-use crate::types::{AliasDef, ClosedScope, FnType, GenericVar, NamedType, Pack, Type};
+use crate::types::{AliasDef, ClosedScope, FnType, GenericVar, Pack, Type};
 use rhue_parser::ast::StmtKind;
 
 /// A host type's members. Inherited ones live on the parent, see
@@ -400,12 +400,7 @@ impl Env {
                         args.push(var);
                     }
                 }
-                c.expand(&Type::Named(Rc::new(NamedType {
-                    alias: alias.clone(),
-                    args,
-                    packs,
-                    expanded: Default::default(),
-                })));
+                c.expand(&Type::named(alias.clone(), args, packs));
             }
             let returns = c.resolve_with_aliases(aliases.clone(), &parse(&ex.returns)?);
             let mut globals = Vec::new();

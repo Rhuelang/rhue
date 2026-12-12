@@ -336,6 +336,8 @@ Any runtime works, but the futures aren't `Send`, so on tokio use a current-thre
 
 The heavy parts of the standard library count against the instruction limit too (the pattern functions, `table.move`, `table.concat` and `string.rep`), so a pattern that backtracks forever or a huge `table.move` gets stopped the same way a loop does. Your own natives can do the same with `cx.charge(n)` when they do a lot of work in one call.
 
+Compiling doesn't count against it, there's no script running yet. Type checking has its own limit that grows with the size of the source, and code that goes over it fails to compile with "This code is too complex to type-check". So if scripts come from players, cap how long they can be.
+
 ## WebAssembly
 
 Rhue builds for `wasm32-unknown-unknown`, there's just no clock there. `os.time`, `os.clock` and the `task` timers error until you give the engine one:
