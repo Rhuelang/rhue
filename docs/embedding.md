@@ -429,6 +429,17 @@ engine.eval_in(&plugin_b, "name = 'B'")?;     // its own `name`; `greet` is nil 
 engine.eval_in(&plugin_a, "greet()")?;         // hi from A
 ```
 
+A chunk isn't tied to the environment it was compiled in, so copies of a script can share one: compile it once, then `spawn_chunk_in` (or `load_in`) per copy. Errors would all blame the name it was compiled under, so `env.set_name("Door2")` says what to call the code in this one. It covers everything that runs there, functions that get called later too, and it can change while they're running.
+
+```rust
+let chunk = engine.compile("Door", &source)?;
+for door in doors {
+    let env = engine.create_environment();
+    env.set_name(door.full_name());
+    engine.spawn_chunk_in(&env, &chunk)?;
+}
+```
+
 A native can tell who's calling it. `env.set_data(...)` hangs anything on an environment and `cx.caller_environment()` finds the one the calling function runs in (the one it was defined in, wherever it's called from). Threads get the same with `cx.set_thread_data` and `cx.thread_data`, and a `Thread` works as a map key if you'd rather keep your own table.
 
 ```rust

@@ -23,8 +23,8 @@ use std::rc::Rc;
 
 use rhue_bytecode::Proto;
 
-use crate::FxHashMap;
 use crate::table::{Table, WEAK_KEYS, WEAK_VALUES};
+use crate::{EnvName, FxHashMap};
 use crate::{NativeCtx, NativeError, Value};
 
 macro_rules! handle {
@@ -591,6 +591,9 @@ pub struct Heap {
     /// Interned host objects: the live userdata for a (root class, host id).
     /// Holds nothing alive, the userdata sweep takes an object's entry out.
     objects: FxHashMap<(u32, u64), UdRef>,
+    /// What environments are called, by their globals table. Holds nothing
+    /// alive, a dead table's entry goes once marking's done.
+    pub(crate) env_names: FxHashMap<TableRef, Rc<EnvName>>,
     /// The interned `"__mode"`, for weak tables.
     mode_key: Option<StrRef>,
     /// Approximate live bytes (updated on allocation and table growth).
@@ -642,6 +645,7 @@ impl Default for Heap {
             marks: Marks::default(),
             ud_type_names: Vec::new(),
             objects: FxHashMap::default(),
+            env_names: FxHashMap::default(),
             mode_key: None,
             bytes: 0,
             threshold: MIN_THRESHOLD,
@@ -1401,6 +1405,9 @@ impl Heap {
             }
         }
         self.marks.weak = weak;
+        let marks = &self.marks;
+        self.env_names
+            .retain(|&env, _| marks.reached(Value::Table(env)));
         self.marking = false;
         self.sweeping = true;
         self.phase = Phase::Sweep { kind: 0, pos: 0 };
@@ -1660,6 +1667,23 @@ mod tests {
         // the freed string can be re-interned (new handle, same text)
         let again = h.intern("gone");
         assert_eq!(h.get(again), "gone");
+    }
+
+    #[test]
+    fn environment_names_go_with_their_table() {
+        let mut h = Heap::new();
+        let kept = h.alloc_table(Table::default());
+        let gone = h.alloc_table(Table::default());
+        h.env_names.insert(kept, Rc::default());
+        h.env_names.insert(gone, Rc::default());
+        h.collect([GcRoot::Value(Value::Table(kept))]);
+        assert_eq!(h.env_names.keys().collect::<Vec<_>>(), [&kept]);
+        // one that shows up while marking
+        h.start([GcRoot::Value(Value::Table(kept))]);
+        let new = h.alloc_table(Table::default());
+        h.env_names.insert(new, Rc::default());
+        h.finish_mark([GcRoot::Value(Value::Table(new))]);
+        assert_eq!(h.env_names.len(), 2);
     }
 
     #[test]

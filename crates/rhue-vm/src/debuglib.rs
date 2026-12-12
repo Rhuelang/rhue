@@ -67,7 +67,7 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             function: Vm::name_of(f),
             name: Vm::plain_name_of(f),
             span: Vm::span_of(f, f.pc().saturating_sub(1)),
-            source: f.proto().source.clone(),
+            source: vm.source_of(&f.cl),
         });
         entries.extend(vm.trail_trace(f));
     }
@@ -108,7 +108,7 @@ fn facts_of_function(vm: &Vm, func: Value) -> Facts {
     };
     match vm.heap.function(r) {
         Function::Lua(c) => Facts {
-            source: c.proto.source.name.to_string(),
+            source: vm.source_of(c).name.to_string(),
             line: f64::from(c.proto.source.line(c.proto.span.start)),
             name: c.proto.name.as_ref().map(|n| n.to_string()),
             params: c.proto.num_params,
@@ -178,7 +178,7 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 let span = Vm::span_of(f, f.pc().saturating_sub(1));
                 let proto = f.proto();
                 Facts {
-                    source: proto.source.name.to_string(),
+                    source: vm.source_of(&f.cl).name.to_string(),
                     line: f64::from(proto.source.line(span.start)),
                     name: (!f.is_main)
                         .then(|| proto.name.as_ref().map(|n| n.to_string()))

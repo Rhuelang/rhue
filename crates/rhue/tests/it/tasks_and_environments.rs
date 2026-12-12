@@ -930,3 +930,111 @@ fn script_errors_have_a_traceback() {
     assert!(ScriptError::new("x").traceback().is_empty());
     assert!(ScriptError::raise(Value::Nil).traceback().is_empty());
 }
+
+#[test]
+fn an_environment_names_what_runs_in_it() {
+    let (mut e, out) = engine();
+    let src = "local function boom() error('no') end
+function handler() boom() end
+function tail() return boom() end
+print(debug.info(1, 's'), debug.info(boom, 's'), select(2, pcall(boom)))
+print((string.match(debug.traceback(), '%((.-):')))
+coroutine.yield()
+boom()";
+    let chunk = e.compile("Door", src).unwrap();
+    let mut doors = Vec::new();
+    for name in ["Door1", "Door2"] {
+        let env = e.create_environment();
+        assert_eq!(env.name(), None);
+        env.set_name(name);
+        assert_eq!(env.name().as_deref(), Some(name));
+        let task = e.spawn_chunk_in(&env, &chunk).unwrap();
+        doors.push((name, env, task));
+    }
+    assert_eq!(
+        *out.borrow(),
+        [
+            "Door1\tDoor1\tDoor1:1: no",
+            "Door1",
+            "Door2\tDoor2\tDoor2:1: no",
+            "Door2"
+        ]
+    );
+    let sources = |frames: &[rhue::StackFrame]| -> Vec<(String, u32)> {
+        frames.iter().map(|f| (f.source.clone(), f.line)).collect()
+    };
+    for (name, env, mut task) in doors {
+        let at = |line: u32| (name.to_string(), line);
+        // after a pause
+        let err = e.resume(&mut task, vec![]).unwrap_err();
+        assert_eq!(sources(err.traceback()), [at(1), at(7)]);
+        assert_eq!(
+            (err.source_name(), err.location()),
+            (name, format!("{name}:1"))
+        );
+        // a function it made, called by the host, with a tail call in between
+        for (f, line) in [("handler", 2), ("tail", 3)] {
+            let mut cx = e.context();
+            let f: Function = cx.get(env.globals(), f).unwrap();
+            let err = cx.call::<Variadic<Value>>(&f, ()).unwrap_err();
+            assert_eq!(sources(&err.traceback()), [at(1), at(line)]);
+        }
+        // called from code outside it, each frame has its own
+        let mut cx = e.context();
+        let f: Function = cx.get(env.globals(), "handler").unwrap();
+        cx.set_global("handler", f);
+        let err = e.eval_named("main", "handler()").unwrap_err();
+        assert_eq!(
+            sources(err.traceback()),
+            [at(1), at(2), ("main".to_string(), 1)]
+        );
+    }
+    // without a name it's the chunk's
+    let env = e.create_environment();
+    let mut task = e.spawn_chunk_in(&env, &chunk).unwrap();
+    let err = e.resume(&mut task, vec![]).unwrap_err();
+    assert_eq!(err.traceback()[0].source, "Door");
+}
+
+#[test]
+fn an_environments_name_outlives_the_handle_and_can_change() {
+    let mut e = Engine::new();
+    let chunk = e
+        .compile("Door", "shared.f = function() error('no') end")
+        .unwrap();
+    e.eval("shared = {}").unwrap();
+    let env = e.create_environment();
+    env.set_name("Old");
+    e.run_in(&env, &chunk).unwrap();
+    let blamed = |e: &mut Engine| {
+        let err = e.eval_named("main", "shared.f()").unwrap_err();
+        err.traceback()[0].source.clone()
+    };
+    assert_eq!(blamed(&mut e), "Old");
+    env.set_name("New");
+    assert_eq!(blamed(&mut e), "New");
+    // a debug hook sees the same name
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = seen.clone();
+    e.set_debug_hook(rhue::HookMask::new().call(true), move |d, _| {
+        log.borrow_mut().push(d.frame(0).unwrap().source);
+        Ok(())
+    });
+    blamed(&mut e);
+    e.clear_debug_hook();
+    assert_eq!(seen.borrow().last().unwrap(), "New");
+    // only the script's function holds it now
+    drop(env);
+    for _ in 0..3 {
+        e.gc();
+    }
+    assert_eq!(blamed(&mut e), "New");
+    // and a table that gets its slot once it's gone doesn't get the name
+    e.eval("shared.f = nil").unwrap();
+    e.gc();
+    for _ in 0..8 {
+        let env = e.create_environment();
+        e.run_in(&env, &chunk).unwrap();
+        assert_eq!(blamed(&mut e), "Door");
+    }
+}
