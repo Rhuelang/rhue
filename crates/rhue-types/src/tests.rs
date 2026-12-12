@@ -387,9 +387,110 @@ fn narrowing_is_forgotten_where_it_could_be_stale() {
     );
     // a closure could run after `x` changes
     err(
-        "local function f(x: number?) if not x then return end return function() return x + 1 end end",
+        "local function f(x: number?) if not x then return end local g = function() return x + 1 end x = nil return g end",
         &["Type 'number?' could not be converted into 'number'"],
     );
+    // or after a field does, even on a local that doesn't
+    err(
+        "local function f(t: {x: number?}) if not t.x then return end return function() return t.x + 1 end end",
+        &["Type 'number?' could not be converted into 'number'"],
+    );
+}
+
+#[test]
+fn closures_keep_narrowings_of_locals_nothing_assigns() {
+    ok(
+        "local function f(x: number?) if not x then return end return function() return x + 1 end end",
+    );
+    ok(
+        "local function f(x: number?) assert(x) return function() return function() return x + 1 end end end",
+    );
+    ok("local s = nil :: string? if s then local g = function(): string return s end end");
+    // only where it's narrowed
+    err(
+        "local function f(x: number?) if x then print(x) end return function() return x + 1 end end",
+        &["Type 'number?' could not be converted into 'number'"],
+    );
+    err(
+        "local function f(x: number?) local g = function() return x + 1 end assert(x) return g end",
+        &["Type 'number?' could not be converted into 'number'"],
+    );
+    // a closure checking it says nothing about the code around it
+    err(
+        "local function f(x: number?) local g = function() assert(x) end return x + 1 end",
+        &["Type 'number?' could not be converted into 'number'"],
+    );
+}
+
+#[test]
+fn loops_that_never_end_are_exits() {
+    for body in [
+        "while true do local s = get() if s then return s end end",
+        "while (true) do local s = get() if s then return s end end",
+        "repeat local s = get() if s then return s end until false",
+        // that `break` is the inner loop's
+        "while true do for i = 1, 3 do break end local s = get() if s then return s end end",
+        "while true do local s = get() if not s then continue end return s end",
+    ] {
+        ok(&format!(
+            "local function f(get: () -> string?): string {body} end"
+        ));
+        // and an inferred result isn't optional
+        ok(&format!(
+            "local function f(get: () -> string?) {body} end local s: string = f(function() return nil end)"
+        ));
+    }
+    for body in [
+        "while true do local s = get() if s then return s end break end",
+        "while get() do local s = get() if s then return s end end",
+        "repeat local s = get() if s then return s end until true",
+    ] {
+        err(
+            &format!("local function f(get: () -> string?): string {body} end"),
+            &["Not all codepaths in this function return 'string'"],
+        );
+    }
+    ok("local function f(x: number?) if not x then while true do end end return x + 1 end");
+}
+
+#[test]
+fn paths_from_globals_narrow() {
+    let mut env = Env::new();
+    env.declare_global("script", "{ Parent: { Name: string, n: number? }? }")
+        .unwrap();
+    env.declare_global("level", "number?").unwrap();
+    let run = |src: &str| -> Vec<String> {
+        let chunk = rhue_parser::parse_chunk(src).unwrap();
+        let res = rhue_compiler::resolve::resolve(&chunk).unwrap();
+        crate::check_chunk(&chunk, &res, rhue_parser::ast::TypeMode::Strict, &env)
+            .errors
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    };
+    for src in [
+        "assert(script.Parent) local s: string = script.Parent.Name",
+        "if script.Parent and script.Parent.n then local n: number = script.Parent.n end",
+        "if not script.Parent then return end local s: string = script.Parent.Name",
+        "assert(level) local n: number = level + 1",
+        "repeat local x = 1 until script.Parent local s: string = script.Parent.Name",
+        // checked, maybe filled in by a call, checked again
+        "if not script.Parent then print('waiting') if script.Parent then print(script.Parent.Name) end end",
+    ] {
+        assert_eq!(run(src), Vec::<String>::new(), "in:\n{src}");
+    }
+    for src in [
+        "local s: string = script.Parent.Name",
+        // something else could change it before this runs
+        "assert(script.Parent) local function f() return script.Parent.Name end",
+        "assert(script.Parent) script.Parent = nil local s: string = script.Parent.Name",
+        "if script.Parent then print(1) end local s: string = script.Parent.Name",
+        // the chunk's own, any call could assign it
+        "box = nil :: number? if box then local n: number = box end",
+        "assert(level) local f = function() return level + 1 end",
+    ] {
+        assert_ne!(run(src), Vec::<String>::new(), "in:\n{src}");
+    }
 }
 
 // ─ Aliases and Casts ─────────────────────────────────────────────────────────

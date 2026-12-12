@@ -6,6 +6,14 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: Big tables of methods don't hang strict mode anymore. Every method on a table a module returns doubled the time to compile it (24 took 8 minutes), and `setmetatable` classes weren't far behind. Both take a few milliseconds now.
+- Fix: A closure keeps what's known about a local from outside it, if nothing ever assigns that local. `local player = players.LocalPlayer assert(player)` holds inside event handlers.
+- Fix: `while true do` without a `break` counts as never ending, so a function that only returns from inside one returns on every path. Same for `repeat ... until false`.
+- Fix: Paths from a global narrow too, `assert(script.Parent)` and then `script.Parent.Name`.
+- Fix: `definitions` writes a built-in the host gave another type, like its own `require`.
+
 ## [3.9.1] - 2026-12-12
 
 One fix for definitions files. If your host adds to `vector`, write its file again.

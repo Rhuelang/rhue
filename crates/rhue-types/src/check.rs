@@ -11,8 +11,9 @@
 //! `if` whose body always exits narrows the rest of the block (`if not x then
 //! return end`). Narrowings are kept in layers. Assigning to a local drops
 //! them, loops drop the ones for locals the body assigns, and a nested function
-//! never trusts its enclosing function's narrowings (something else could
-//! change the variable before it runs).
+//! only trusts its enclosing function's narrowings of locals nothing assigns
+//! (something else could change any other before it runs). Globals the chunk
+//! doesn't assign narrow like locals, though never into a nested function.
 
 use crate::{HashMap, HashSet};
 use std::rc::Rc;
@@ -35,19 +36,30 @@ pub(crate) struct FuncCtx {
     pub vararg: Type,
 }
 
-/// What a narrowing applies to, a local or a field path from one
+/// What a narrowing applies to, a variable or a field path from one
 /// (`p.next.value` is `(p, ["next", "value"])`).
-pub(crate) type RefKey = (LocalId, Rc<[Rc<str>]>);
+pub(crate) type RefKey = (Root, Rc<[Rc<str>]>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Root {
+    Local(LocalId),
+    /// Only ever one the chunk doesn't assign.
+    Global(Rc<str>),
+}
 
 pub(crate) fn root(id: LocalId) -> RefKey {
-    (id, Rc::from(Vec::new()))
+    (Root::Local(id), Rc::from(Vec::new()))
 }
+
+/// Types [`Checker::detach`] is done with, by where they are and how deep it
+/// was. The original's kept so nothing else can end up at its address.
+pub(crate) type Detached = HashMap<(usize, u32), (Type, Type)>;
 
 /// Narrowed types, good for the region of code that pushed them.
 #[derive(Clone)]
 pub(crate) struct Layer {
     /// `funcs.len()` when it was pushed. Layers from an enclosing function get
-    /// ignored inside nested ones.
+    /// ignored inside nested ones, see [`Checker::narrowed`].
     pub depth: usize,
     pub map: HashMap<RefKey, Type>,
 }
@@ -322,14 +334,15 @@ fn check_inner(
             globals,
         }
     };
+    let mut detached = Detached::default();
     let globals = raw_globals
         .iter()
-        .map(|(n, t)| (n.clone(), c.detach(t, 3)))
+        .map(|(n, t)| (n.clone(), c.detach(t, 3, &mut detached)))
         .collect();
     let returns = if raw_returns.is_any() {
         raw_returns
     } else {
-        c.detach(&raw_returns, 4)
+        c.detach(&raw_returns, 4, &mut detached)
     };
     // exporting only reads what checking found
     c.errors.truncate(errors);
@@ -548,18 +561,34 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The narrowed type of a local or field path, if there is one.
+    /// The narrowed type of a variable or field path, if there is one. From
+    /// an enclosing function only a local that's never assigned counts, the
+    /// rest could've changed by the time this one runs.
     pub fn narrowed(&self, key: &RefKey) -> Option<Type> {
         let depth = self.funcs.len();
+        let fixed = match &key.0 {
+            Root::Local(id) => key.1.is_empty() && self.never_assigned(*id),
+            Root::Global(_) => false,
+        };
         for layer in self.layers.iter().rev() {
-            if layer.depth != depth {
+            if layer.depth != depth && !fixed {
                 break;
             }
             if let Some(t) = layer.map.get(key) {
-                return Some(t.clone());
+                // a call might've filled in a global's field since it was
+                // `nil` (`if not script.Parent then wait() ...`)
+                let gone =
+                    matches!(&key.0, Root::Global(_)) && matches!(t, Type::Nil | Type::Never);
+                return (!gone).then(|| t.clone());
             }
         }
         None
+    }
+
+    fn never_assigned(&self, id: LocalId) -> bool {
+        self.res
+            .and_then(|r| r.locals.get(id as usize))
+            .is_some_and(|l| !l.assigned)
     }
 
     pub fn declare(&mut self, name: &Name, ty: Type) {
@@ -601,7 +630,7 @@ impl<'a> Checker<'a> {
 
     /// Forgets every narrowing of `id` and its fields (it got assigned).
     pub fn invalidate(&mut self, id: LocalId) {
-        self.forget(|k| k.0 == id);
+        self.forget(|k| k.0 == Root::Local(id));
     }
 
     /// Forgets narrowings of `key` and of paths through it (it got assigned).
@@ -636,10 +665,15 @@ impl<'a> Checker<'a> {
         !t.is_any() && !matches!(self.expand(t), Type::Table(_))
     }
 
-    /// The local and field path an expression names, if it's that simple.
+    /// The variable and field path an expression names, if it's that simple.
+    /// A global the chunk assigns anywhere isn't, a call could change it.
     pub fn path_of(&self, e: &Expr) -> Option<RefKey> {
         match &e.kind {
-            ExprKind::Name(n) => self.local_id(n).map(root),
+            ExprKind::Name(n) => match self.local_id(n) {
+                Some(id) => Some(root(id)),
+                None if self.assigned_globals.contains(&n.text) => None,
+                None => Some((Root::Global(n.text.clone()), Rc::from(Vec::new()))),
+            },
             ExprKind::Group(inner) => self.path_of(inner),
             ExprKind::Index { object, key } => {
                 let ExprKind::String(field) = &key.kind else {
@@ -1231,19 +1265,26 @@ impl<'a> Checker<'a> {
                 // table's it's often an object built somewhere else with the
                 // method copied in (`{ items = {}, add = T.add }`), so it's the
                 // table's type but open, other fields read as `any`
+                let mut snapshot = false;
                 let self_ty = func.is_method.then(|| match &class {
                     Some((id, name)) => self.instance_type(*id, name),
                     None => match self.expand(&ot) {
-                        Type::Table(t) => Type::table(TableType {
-                            open: true,
-                            ..(*t).clone()
-                        }),
+                        Type::Table(t) => {
+                            snapshot = true;
+                            self_of(&t)
+                        }
                         _ => ot.clone(),
                     },
                 });
-                let f = self.function(func, hint.as_deref(), self_ty);
+                let mut f = self.function(func, hint.as_deref(), self_ty);
                 if let Some((id, _)) = class {
                     self.note_instance(id, &f.rets.get(0));
+                }
+                // only the body needs all of it, callers just have to pass a
+                // table (with the rest in there too, every method would have
+                // every earlier one in it twice over)
+                if snapshot && let Some(p) = f.params.first_mut() {
+                    *p = some_self();
                 }
                 self.assign_prop(object, &ot, name, &Type::function(f), func.span);
             }
@@ -1306,11 +1347,11 @@ impl<'a> Checker<'a> {
             let mut keys: Vec<&RefKey> = log.keys().collect();
             keys.sort();
             for key in keys {
-                let declared = key
-                    .1
-                    .is_empty()
-                    .then(|| self.locals.get(&key.0).cloned())
-                    .flatten();
+                let declared = match &key.0 {
+                    _ if !key.1.is_empty() => None,
+                    Root::Local(id) => self.locals.get(id).cloned(),
+                    Root::Global(name) => self.env.global(name).cloned(),
+                };
                 let before = log[key].clone().or_else(|| declared.clone());
                 let mut parts = Vec::new();
                 for (end, known) in &ends {
@@ -1336,7 +1377,8 @@ impl<'a> Checker<'a> {
                 if declared_any || merged.is_any() {
                     continue;
                 }
-                if self.flow.contains_key(&key.0) || self.narrowable(&merged) {
+                let flow = matches!(&key.0, Root::Local(id) if self.flow.contains_key(id));
+                if flow || self.narrowable(&merged) {
                     self.narrow(key.clone(), merged);
                 }
             }
@@ -1426,20 +1468,51 @@ impl<'a> Checker<'a> {
 
     /// Exports a type for later chunks. Aliases from this chunk get expanded (a
     /// few levels deep, deeper is `any`) since their scope's gone.
-    pub fn detach(&mut self, t: &Type, depth: u32) -> Type {
+    ///
+    /// A class is in each of its methods (`self`) and each of those has the
+    /// class again, so without `done` this did the same few tables thousands
+    /// of times.
+    pub fn detach(&mut self, t: &Type, depth: u32, done: &mut Detached) -> Type {
+        let at = match t {
+            Type::Table(t) => Rc::as_ptr(t) as usize,
+            Type::Function(f) => Rc::as_ptr(f) as usize,
+            _ => return self.detach_one(t, depth, done),
+        };
+        if let Some((_, out)) = done.get(&(at, depth)) {
+            return out.clone();
+        }
+        let out = self.detach_one(t, depth, done);
+        done.insert((at, depth), (t.clone(), out.clone()));
+        out
+    }
+
+    fn detach_one(&mut self, t: &Type, depth: u32, done: &mut Detached) -> Type {
         match t {
             Type::Named(_) if depth == 0 => Type::Any,
             Type::Named(_) => {
                 let e = self.expand(t);
-                self.detach(&e, depth - 1)
+                self.detach(&e, depth - 1, done)
             }
             Type::Function(f) => Type::function(FnType {
                 generics: f.generics.clone(),
-                params: f.params.iter().map(|p| self.detach(p, depth)).collect(),
-                variadic: f.variadic.as_ref().map(|v| self.detach(v, depth)),
+                params: f
+                    .params
+                    .iter()
+                    .map(|p| self.detach(p, depth, done))
+                    .collect(),
+                variadic: f.variadic.as_ref().map(|v| self.detach(v, depth, done)),
                 rets: Pack {
-                    types: f.rets.types.iter().map(|r| self.detach(r, depth)).collect(),
-                    variadic: f.rets.variadic.as_ref().map(|v| self.detach(v, depth)),
+                    types: f
+                        .rets
+                        .types
+                        .iter()
+                        .map(|r| self.detach(r, depth, done))
+                        .collect(),
+                    variadic: f
+                        .rets
+                        .variadic
+                        .as_ref()
+                        .map(|v| self.detach(v, depth, done)),
                 },
             }),
             Type::Table(tt) => {
@@ -1453,18 +1526,18 @@ impl<'a> Checker<'a> {
                         Meta::Local { id, .. } => self.locals.get(id).cloned().unwrap_or(Type::Any),
                         Meta::Type(t) => t.clone(),
                     };
-                    Meta::Type(self.detach(&mt, depth - 1))
+                    Meta::Type(self.detach(&mt, depth - 1, done))
                 });
                 Type::table(TableType {
                     props: tt
                         .props
                         .iter()
-                        .map(|(n, p)| (n.clone(), self.detach(p, depth)))
+                        .map(|(n, p)| (n.clone(), self.detach(p, depth, done)))
                         .collect(),
                     indexer: tt
                         .indexer
                         .as_ref()
-                        .map(|(k, v)| (self.detach(k, depth), self.detach(v, depth))),
+                        .map(|(k, v)| (self.detach(k, depth, done), self.detach(v, depth, done))),
                     unsealed: false,
                     meta,
                     index_self: tt.index_self,
@@ -1472,17 +1545,113 @@ impl<'a> Checker<'a> {
                     access: tt.access.clone(),
                 })
             }
-            Type::Union(ts) => union(ts.iter().map(|m| self.detach(m, depth)).collect::<Vec<_>>()),
-            Type::Intersection(ts) => {
-                intersection(ts.iter().map(|m| self.detach(m, depth)).collect::<Vec<_>>())
-            }
+            Type::Union(ts) => union(
+                ts.iter()
+                    .map(|m| self.detach(m, depth, done))
+                    .collect::<Vec<_>>(),
+            ),
+            Type::Intersection(ts) => intersection(
+                ts.iter()
+                    .map(|m| self.detach(m, depth, done))
+                    .collect::<Vec<_>>(),
+            ),
             t => t.clone(),
         }
     }
 }
 
+/// `self` in plain table `t`'s methods: its type, open. Earlier methods that
+/// return their own `self` return just some table in this one, or it'd double
+/// in size with every method.
+fn self_of(t: &TableType) -> Type {
+    let mut done = HashMap::default();
+    let props = t.props.iter().map(|(n, p)| {
+        let p = without_self(p, &mut done).unwrap_or_else(|| p.clone());
+        (n.clone(), p)
+    });
+    Type::table(TableType {
+        props: props.collect(),
+        open: true,
+        ..t.clone()
+    })
+}
+
+/// Any table, its fields read as `any`.
+fn some_self() -> Type {
+    Type::table(TableType {
+        open: true,
+        ..TableType::default()
+    })
+}
+
+/// `t` with every [`self_of`] in it swapped for [`some_self`], `None` if there
+/// aren't any. `done` has the tables and functions it's been through.
+fn without_self(t: &Type, done: &mut HashMap<usize, Option<Type>>) -> Option<Type> {
+    let at = match t {
+        // (a class instance is open too, that one's held by name)
+        Type::Table(tt) if tt.open && !matches!(tt.meta, Some(Meta::Local { .. })) => {
+            return (!tt.props.is_empty()).then(some_self);
+        }
+        Type::Table(tt) => Rc::as_ptr(tt) as usize,
+        Type::Function(f) => Rc::as_ptr(f) as usize,
+        Type::Union(ts) | Type::Intersection(ts) => {
+            let new = all_without_self(ts, done)?;
+            return Some(match t {
+                Type::Union(_) => union(new),
+                _ => intersection(new),
+            });
+        }
+        _ => return None,
+    };
+    if let Some(known) = done.get(&at) {
+        return known.clone();
+    }
+    let new = match t {
+        Type::Table(tt) => {
+            let types: Vec<Type> = tt.props.iter().map(|(_, p)| p.clone()).collect();
+            all_without_self(&types, done).map(|new| {
+                let names = tt.props.iter().map(|(n, _)| n.clone());
+                Type::table(TableType {
+                    props: names.zip(new).collect(),
+                    ..(**tt).clone()
+                })
+            })
+        }
+        Type::Function(f) => all_without_self(&f.rets.types, done).map(|types| {
+            Type::function(FnType {
+                rets: Pack {
+                    types,
+                    variadic: f.rets.variadic.clone(),
+                },
+                ..(**f).clone()
+            })
+        }),
+        _ => None,
+    };
+    done.insert(at, new.clone());
+    new
+}
+
+fn all_without_self(ts: &[Type], done: &mut HashMap<usize, Option<Type>>) -> Option<Vec<Type>> {
+    let new: Vec<Option<Type>> = ts.iter().map(|t| without_self(t, done)).collect();
+    new.iter().any(Option::is_some).then(|| {
+        new.into_iter()
+            .zip(ts)
+            .map(|(n, t)| n.unwrap_or_else(|| t.clone()))
+            .collect()
+    })
+}
+
+fn is_bool(e: &Expr, want: bool) -> bool {
+    match &e.kind {
+        ExprKind::Bool(b) => *b == want,
+        ExprKind::Group(inner) => is_bool(inner, want),
+        _ => false,
+    }
+}
+
 /// Whether running `block` never reaches its end: it returns, raises an error,
-/// or (when `loops` is set) breaks or continues.
+/// loops forever, or (when `loops` is set) breaks or continues.
 pub(crate) fn always_exits(block: &Block, loops: bool) -> bool {
     if block.ret.is_some() {
         return true;
@@ -1494,6 +1663,9 @@ pub(crate) fn always_exits(block: &Block, loops: bool) -> bool {
         }) => branches.iter().all(|(_, b)| always_exits(b, loops)) && always_exits(e, loops),
         Some(StmtKind::Do(b)) => always_exits(b, loops),
         Some(StmtKind::Break | StmtKind::Continue) => loops,
+        // `while true do` (or `repeat ... until false`) only ends with a `break`
+        Some(StmtKind::While { cond, body }) => is_bool(cond, true) && !breaks_out(body),
+        Some(StmtKind::Repeat { cond, body }) => is_bool(cond, false) && !breaks_out(body),
         Some(StmtKind::Call(e)) => matches!(&e.kind, ExprKind::Call { callee, .. }
             if matches!(&callee.kind, ExprKind::Name(n) if n.text.as_ref() == "error")),
         _ => false,
