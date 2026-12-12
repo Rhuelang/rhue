@@ -546,3 +546,89 @@ fn string_library_types() {
         ]
     );
 }
+
+#[test]
+fn a_changed_module_gets_its_new_type() {
+    let a = "--!strict\nprint(require('m').a)";
+    let b = "--!strict\nprint(require('m').b)";
+    let mut e = Engine::new();
+    e.set_default_type_mode(rhue::TypeMode::NonStrict);
+    e.add_module("m", "return { a = 1 }");
+    e.compile("t", a).unwrap();
+    e.add_module("m", "return { b = 1 }");
+    e.compile("t", b).unwrap();
+    assert_eq!(
+        type_errors(&mut e, a),
+        ["Key 'a' not found in table '{ b: number }'"]
+    );
+    // given as bytes, with a type and then without one
+    let bytes = e
+        .compile_to_bytes("m", "--!strict\nreturn { a = 1 }")
+        .unwrap();
+    e.add_module_bytes("m", &bytes).unwrap();
+    e.compile("t", a).unwrap();
+    // there's nothing to ask again, so it keeps its type
+    e.forget_module("m");
+    assert_eq!(type_errors(&mut e, b).len(), 1);
+    let untyped = e.compile("m", "return { c = 1 }").unwrap().to_bytes();
+    e.add_module_bytes("m", &untyped).unwrap();
+    e.compile("t", b).unwrap();
+
+    // a loader's stay until they're forgotten, from a native too
+    let source = Rc::new(RefCell::new("return { a = 1 }"));
+    let mut e = Engine::new();
+    e.set_default_type_mode(rhue::TypeMode::NonStrict);
+    let current = source.clone();
+    e.set_module_loader(move |n| (n == "m").then(|| current.borrow().to_string()));
+    e.register("forget", |cx: &mut rhue::Context<'_>, name: String| {
+        cx.forget_module(&name)
+    });
+    e.compile("t", a).unwrap();
+    *source.borrow_mut() = "return { b = 1 }";
+    e.eval("forget('m')").unwrap();
+    e.compile("t", b).unwrap();
+    // the code compiled while checking goes with the type
+    *source.borrow_mut() = "return { b = 2 }";
+    e.forget_module("m");
+    assert_eq!(run(&mut e, "return require('m').b"), "2");
+    // one that's loaded stays loaded
+    *source.borrow_mut() = "return { b = 3 }";
+    e.forget_module("m");
+    assert_eq!(run(&mut e, "return require('m').b"), "2");
+}
+
+#[test]
+fn require_paths_go_through_assert() {
+    let mut e = Engine::new();
+    e.load_definitions(
+        "d",
+        "declare class Inst\n  Parent: Inst?\n  function FindFirstChild(self, name: string): Inst?\nend\ndeclare script: Inst\n",
+    )
+    .unwrap();
+    e.declare("require", "(any) -> any").unwrap();
+    e.add_module("Gun", "--!strict\nreturn { damage = 10 }");
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let log = asked.clone();
+    e.set_module_path_resolver(move |_, path| {
+        log.borrow_mut().push(path.join("."));
+        (path.last() == Some(&"Gun")).then(|| "Gun".into())
+    });
+    let wrong = ["Type 'number' could not be converted into 'string'"];
+    for src in [
+        "local p = assert(script.Parent)\nlocal gun = require(p:FindFirstChild('Gun'))",
+        "local p = assert(script.Parent, 'no parent')\nlocal gun = require(p:FindFirstChild('Gun'))",
+        "local gun = require(assert(assert(script.Parent):FindFirstChild('Gun')))",
+    ] {
+        asked.borrow_mut().clear();
+        let src = format!("--!strict\n{src}\nlocal d: string = gun.damage");
+        assert_eq!(type_errors(&mut e, &src), wrong, "{src}");
+        assert_eq!(*asked.borrow(), ["script.Parent.Gun"], "{src}");
+    }
+    // someone else's assert could give back anything
+    asked.borrow_mut().clear();
+    let own = "--!strict
+        local function assert(x: any): any return x end
+        local d: string = require(assert(script.Parent).Gun).damage";
+    e.compile("t", own).unwrap();
+    assert!(asked.borrow().is_empty());
+}

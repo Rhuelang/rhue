@@ -528,6 +528,17 @@ pub(crate) fn reload(vm: &mut rhue_vm::Vm, name: &str, source: &str) -> Result<R
     })
 }
 
+/// Drops what checking module `name` left behind: its type, and the code
+/// compiled along with it. One given as bytes keeps both, they can't be made
+/// again from a source.
+pub(crate) fn forget(vm: &mut rhue_vm::Vm, name: &str) {
+    let state = host(vm);
+    if !state.binary.contains_key(name) {
+        state.compiled.remove(name);
+        state.env.forget_module(name);
+    }
+}
+
 /// Names of the modules `require` has loaded so far, sorted.
 pub(crate) fn loaded_names(vm: &mut rhue_vm::Vm) -> Vec<String> {
     let cache = loaded_table(vm);

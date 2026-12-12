@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - Feat: `ScriptError::traceback` gives the same frames as `Error::traceback`, so a host that resumes threads itself can say where one failed.
+- Feat: `forget_module` drops the type the checker has for a module, for a loader whose source changed when the host does its own `require`.
+- Fix: `add_module` with a new source gives checked code the module's new type, it kept the first one.
+- Fix: `require(assert(script.Parent).Gun)` gets the module's type. `assert` ended the path, so it was `any` without a word.
 
 ## [3.8.0] - 2026-12-11
 

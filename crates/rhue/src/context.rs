@@ -258,6 +258,12 @@ impl<'a> Context<'a> {
         crate::modules::reload(self.vm(), name, source)
     }
 
+    /// [`Engine::forget_module`](crate::Engine::forget_module), from inside a
+    /// native.
+    pub fn forget_module(&mut self, name: &str) {
+        crate::modules::forget(self.vm(), name);
+    }
+
     /// Calls the global function `name`.
     pub fn call_global<R: FromValues>(
         &mut self,

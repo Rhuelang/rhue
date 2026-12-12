@@ -364,6 +364,8 @@ for name in engine.loaded_modules() {
 
 A call that's already running finishes on the old code, and closures the old code built at runtime keep theirs until something builds them again. `rhue-dap` does this for you, save a module mid-session and it reloads. `cargo run -p rhue --example hot_reload` has the whole loop.
 
+The built-in `require` runs the module again for that. If yours isn't the built-in one, `forget_module(name)` only drops the type the checker had for it, and the next chunk that requires it asks the loader again. `add_module` with a new source does that on its own.
+
 ## Require paths
 
 Some hosts don't require by name, scripts pass the module itself, `require(script.Parent.Gun)`. The checker has no idea what that is, so it asks you. `set_module_path_resolver` gets the requiring chunk's name and the names along the path, and hands back a module name (the same names `add_module` and the loader use), or `None` and it's `any`.
@@ -375,7 +377,7 @@ engine.set_module_path_resolver(|from, path| match path {
 });
 ```
 
-`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`. A local that gets reassigned is just `any`.
+`:WaitForChild("X")` and `:FindFirstChild("X")` count as steps. A path starts at a global, or at a local that's only ever set to a path, so `local util = script:FindFirstChild("Util")` then `require(util)` still asks you about `script.Util`, and `assert(script.Parent)` is the same path as `script.Parent`. A local that gets reassigned is just `any`.
 
 That's the type side. For running it, `set_module_value_resolver` gets whatever value got passed to `require` (strings still mean names) and hands back the module name, or `None` and the script gets an error. The name goes through `add_module`, the loader and the cache same as `require("Gun")`, so a module runs once per engine however it's reached.
 
@@ -411,7 +413,7 @@ engine.register("require", |cx: &mut Context<'_>, name: String| -> Result<Value,
 });
 ```
 
-The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, `cx.charge` for it if scripts can ask for a lot of it.
+The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, do `cx.charge(source.len() as u64)?` first if scripts can ask for a lot of it, or requiring a pile of big modules holds everything up.
 
 If `script` is a different type in every module, `cx.declare("script", "ModuleScript")` before `compile_in` tells the checker, so `--!strict` modules can use it. That's for the whole engine, so put the old type back once it's compiled (also when it didn't compile).
 
