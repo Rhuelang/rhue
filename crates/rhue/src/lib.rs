@@ -298,8 +298,9 @@ impl Error {
         }
     }
 
-    /// `name:line` of the first diagnostic.
-    fn location(&self) -> String {
+    /// `name:line` of the first diagnostic, for putting in front of the message
+    /// when an error turns into a string (the message alone doesn't say where).
+    pub fn location(&self) -> String {
         let start = self.diagnostic().primary.span.start as usize;
         let line = self.source[..start.min(self.source.len())]
             .bytes()
@@ -417,6 +418,17 @@ pub struct Engine {
     tasks: Option<std::rc::Rc<std::cell::RefCell<tasks::Scheduler>>>,
     /// Futures async natives are waiting on (see [`Engine::eval_async`]).
     asyncs: std::rc::Rc<std::cell::RefCell<asyncs::AsyncState>>,
+}
+
+/// Runs the bytecode verifier (once per prototype).
+pub(crate) fn verify(proto: &Rc<Proto>) -> Result<(), Error> {
+    rhue_bytecode::verify_once(proto).map_err(|e| {
+        Error::new(
+            ErrorKind::Compile,
+            vec![Diagnostic::error(e.to_string(), proto.span)],
+            &proto.source,
+        )
+    })
 }
 
 /// The type-checking environment, kept with the VM so natives that set up
@@ -1233,7 +1245,7 @@ impl Engine {
     /// bytecode is malformed.
     pub fn run(&mut self, chunk: &Chunk) -> Result<Vec<Value>, Error> {
         let proto = &chunk.0;
-        self.verify(proto)?;
+        verify(proto)?;
         let values = self
             .vm
             .execute(proto)
@@ -1251,17 +1263,6 @@ impl Engine {
     pub fn eval_named(&mut self, name: &str, source: &str) -> Result<Vec<Value>, Error> {
         let proto = self.compile(name, source)?;
         self.run(&proto)
-    }
-
-    /// Runs the bytecode verifier (once per prototype).
-    fn verify(&self, proto: &Rc<Proto>) -> Result<(), Error> {
-        rhue_bytecode::verify_once(proto).map_err(|e| {
-            Error::new(
-                ErrorKind::Compile,
-                vec![Diagnostic::error(e.to_string(), proto.span)],
-                &proto.source,
-            )
-        })
     }
 
     /// Evaluates one expression and returns its (first) value.

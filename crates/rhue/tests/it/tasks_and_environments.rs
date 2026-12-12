@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rhue::{Engine, ScriptError, TaskState, Value};
+use rhue::{Context, Engine, ScriptError, TaskState, Value};
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
@@ -710,4 +710,126 @@ fn spawn_chunk_runs_on_the_engine_globals() {
         t.state(),
         TaskState::Finished(vec![Value::from("from bytes")])
     );
+}
+
+// ─ Compiling From Natives ────────────────────────────────────────────────────
+
+/// A `require` the way a host would write its own: every module gets an
+/// environment with its own `script`, runs once, and can pause.
+fn requirer(modules: &'static [(&'static str, &'static str)]) -> Engine {
+    let mut e = waiter();
+    let cache: Rc<RefCell<Vec<(String, Value)>>> = Rc::default();
+    e.register(
+        "require",
+        move |cx: &mut Context<'_>, name: String| -> Result<Value, ScriptError> {
+            if let Some((_, v)) = cache.borrow().iter().find(|(n, _)| *n == name) {
+                return Ok(v.clone());
+            }
+            let source = modules
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, s)| *s)
+                .ok_or_else(|| ScriptError::new(format!("no module '{name}'")))?;
+            let env = cx.create_environment();
+            cx.set(env.globals(), "script", name.as_str())?;
+            let chunk = cx
+                .compile_in(&env, &name, source)
+                .map_err(|e| ScriptError::new(format!("{}: {e}", e.location())))?;
+            let module = cx.load_in(&env, &chunk)?;
+            let cache = cache.clone();
+            Err(ScriptError::call_then(&module, vec![], move |_, r| {
+                let v = r.into_iter().next().unwrap_or(Value::Nil);
+                cache.borrow_mut().push((name, v.clone()));
+                v
+            }))
+        },
+    );
+    e
+}
+
+#[test]
+fn a_native_can_compile_and_load_a_module() {
+    let mut e = requirer(&[
+        (
+            "gun",
+            "runs = (runs or 0) + 1 return { name = script, runs = runs, bag = require('bag') }",
+        ),
+        ("bag", "return script"),
+    ]);
+    // each module sees its own `script`, and runs once
+    assert_eq!(
+        e.eval("local g = require('gun') return g.name, g.bag, g == require('gun'), g.runs")
+            .unwrap(),
+        [s("gun"), s("bag"), Value::Bool(true), Value::Number(1.0)]
+    );
+    // nothing a module sets leaks out
+    assert_eq!(
+        e.eval("return script, runs").unwrap(),
+        [Value::Nil, Value::Nil]
+    );
+}
+
+#[test]
+fn a_module_loaded_by_a_native_can_pause() {
+    let mut e = requirer(&[("slow", "pause() return script .. ' done'")]);
+    let mut t = e.spawn("main.rhue", "return require('slow')").unwrap();
+    assert!(!t.is_finished());
+    e.gc();
+    e.resume(&mut t, vec![]).unwrap();
+    assert_eq!(t.state(), TaskState::Finished(vec![s("slow done")]));
+}
+
+#[test]
+fn a_native_sees_why_a_module_didnt_compile() {
+    let mut e = requirer(&[
+        ("syntax", "local x = 1\nlocal = 2"),
+        ("types", "--!strict\nlocal n: number = 'no'\nreturn n"),
+        ("boom", "error('boom')"),
+    ]);
+    let mut fails = |name: &str| -> String {
+        let src = format!("local ok, err = pcall(require, '{name}') assert(not ok) return err");
+        e.eval_as(&src).unwrap()
+    };
+    assert!(fails("syntax").contains("syntax:2: "));
+    assert!(fails("types").contains("types:2: "));
+    assert!(fails("boom").contains("boom:1: boom"));
+    // and the engine's fine after
+    assert_eq!(e.eval("return 1 + 1").unwrap(), [Value::Number(2.0)]);
+}
+
+#[test]
+fn load_in_runs_nothing_until_its_called() {
+    let mut e = Engine::new();
+    let mut cx = e.context();
+    let (a, b) = (cx.create_environment(), cx.create_environment());
+    let chunk = cx
+        .compile_in(&a, "count.rhue", "n = (n or 0) + ... return n")
+        .unwrap();
+    let f = cx.load_in(&a, &chunk).unwrap();
+    let g = cx.load_in(&b, &chunk).unwrap();
+    assert_eq!(cx.get::<Value>(a.globals(), "n").unwrap(), Value::Nil);
+    // the arguments are the chunk's `...`, and the globals are per environment
+    assert_eq!(cx.call::<f64>(&f, 2.0).unwrap(), 2.0);
+    assert_eq!(cx.call::<f64>(&f, 3.0).unwrap(), 5.0);
+    assert_eq!(cx.call::<f64>(&g, 1.0).unwrap(), 1.0);
+}
+
+#[test]
+fn compile_in_from_a_native_checks_against_the_environment() {
+    let mut e = Engine::new();
+    let mut cx = e.context();
+    let (a, b) = (cx.create_environment(), cx.create_environment());
+    cx.compile_in(
+        &a,
+        "def.rhue",
+        "--!strict\nfunction twice(x: number): number return x * 2 end",
+    )
+    .unwrap();
+    let bad = "--!strict\nlocal s: string = twice(1)";
+    let err = cx.compile_in(&a, "use.rhue", bad).unwrap_err();
+    assert_eq!(err.kind, rhue::ErrorKind::Type);
+    assert_eq!(err.location(), "use.rhue:2");
+    // `twice` is only a's
+    let err = cx.compile_in(&b, "use.rhue", bad).unwrap_err();
+    assert!(err.to_string().contains("twice"), "{err}");
 }

@@ -6,6 +6,11 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: Natives can compile. `Context` has `create_environment`, `compile_in` and the new `load_in`, which gives you a chunk as a function without running it. That's what a host needs to write its own `require`, where each module gets its own globals and can pause.
+- Feat: `Error::location` is public. It's the `name:line` of the first problem, for when an error has to become a string.
+
 ## [3.6.2] - 2026-12-11
 
 Two fixes: the checker lets an intersection type fit itself, and `coroutine.running()` returns one value like Luau's. If a script used the second one to ask whether it's on the main thread, that's `nil` now. Saved chunks are still format 7.

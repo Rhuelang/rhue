@@ -1,0 +1,2 @@
+- Feat: Natives can compile. `Context` has `create_environment`, `compile_in` and the new `load_in`, which gives you a chunk as a function without running it. That's what a host needs to write its own `require`, where each module gets its own globals and can pause.
+- Feat: `Error::location` is public. It's the `name:line` of the first problem, for when an error has to become a string.

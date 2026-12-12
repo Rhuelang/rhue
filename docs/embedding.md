@@ -388,6 +388,31 @@ engine.set_module_value_resolver(|v| match v {
 
 Setting it also lets the checker take any value as `require`'s argument. If you want a cache per object instead of per name, register your own `require` over the built-in one.
 
+## Your own require
+
+The built-in `require` runs every module on the engine's globals, and a module can't pause. If yours need their own globals (a `script` each, say) or have to wait on something, a native can do the whole job. `cx.compile_in` compiles into an environment, `cx.load_in` gives you the chunk as a function without running it, and `call_then` calls it as if the script had, so it can pause.
+
+```rust
+engine.register("require", |cx: &mut Context<'_>, name: String| -> Result<Value, ScriptError> {
+    if let Some(v) = cached(&name) {
+        return Ok(v);
+    }
+    let env = cx.create_environment();
+    cx.set(env.globals(), "script", name.as_str())?;
+    let chunk = cx
+        .compile_in(&env, &name, &source_of(&name))
+        .map_err(|e| ScriptError::new(format!("{}: {e}", e.location())))?;
+    let module = cx.load_in(&env, &chunk)?;
+    Err(ScriptError::call_then(&module, vec![], move |_cx, results| {
+        let v = results.into_iter().next().unwrap_or(Value::Nil);
+        remember(&name, &v);
+        v
+    }))
+});
+```
+
+The rest of the rules are yours. This one doesn't notice two scripts requiring a module that's still paused, so it'd run twice, or a module requiring itself. `call_then` also doesn't tell you when the module errors, the error just goes up to the script. If you need to see it (to fail everyone else who's waiting), run the module on its own thread with `cx.create_thread` and `cx.resume`. Compiling doesn't count towards the instruction limit either, `cx.charge` for it if scripts can ask for a lot of it.
+
 ## Environments
 
 `create_environment` gives scripts their own globals, so plugins or mods can share one engine without seeing each other's stuff. Reads fall back to the engine's globals (the stdlib and whatever you registered), writes stay in the environment, and the checker knows about it.
