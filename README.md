@@ -59,7 +59,7 @@ heap after churn: 82 KB
 
 ## ✨ Status
 
-3.9.2 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop, 3.7 and 3.8 let a host write its own `require`, 3.9 says where errors in resumed threads and shared chunks came from). What's in it:
+3.10.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop, 3.7 and 3.8 let a host write its own `require`, 3.9 says where errors in resumed threads and shared chunks came from, 3.10 lets a host say what its objects are). What's in it:
 
 - **Language** — Luau syntax, string interpolation, metatables and `setmetatable` classes, tail calls, coroutines, generic `for` with `__iter`, vectors
 - **Types** — gradual typing with `--!strict` and `--!nonstrict`, generics and type packs, narrowing and flow typing, read-only and write-only properties

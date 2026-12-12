@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.10.0.md",
+      "tag": "3.10.0",
+      "title": "What script.Parent is",
+      "version": "3.10.0",
+      "date": "2026-12-12"
+    },
+    {
       "file": "v3.9.2.md",
       "tag": "3.9.2",
       "title": "Strict mode fixes",
