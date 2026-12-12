@@ -42,6 +42,9 @@ pub(crate) type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 /// Maps a path of names `require`d from a chunk (named first) to a module name.
 pub(crate) type PathResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
 
+/// Maps a path of names in a chunk (named first) to the type of what's there.
+pub(crate) type PathTypeResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
+
 /// Maps a value passed to `require` (that isn't a string) to a module name.
 pub(crate) type ValueResolver = Rc<dyn Fn(&Value) -> Option<String>>;
 
@@ -52,6 +55,7 @@ pub(crate) struct HostState {
     pub sources: HashMap<String, String>,
     pub loader: Option<Loader>,
     pub path_resolver: Option<PathResolver>,
+    pub path_type_resolver: Option<PathTypeResolver>,
     pub value_resolver: Option<ValueResolver>,
     /// Modules compiled before their `require` (while checking a chunk that
     /// requires them).
@@ -82,6 +86,7 @@ impl HostState {
             sources: HashMap::new(),
             loader: None,
             path_resolver: None,
+            path_type_resolver: None,
             value_resolver: None,
             compiled: HashMap::new(),
             binary: HashMap::new(),
@@ -113,7 +118,7 @@ pub(crate) fn host(vm: &mut rhue_vm::Vm) -> &mut HostState {
 
 /// Type-checks a resolved chunk named `name` in `mode`, checking any modules it
 /// `require`s that don't have a type yet first. The environment keeps the
-/// chunk's require paths afterwards.
+/// chunk's require paths (and path types) afterwards.
 pub(crate) fn check(
     vm: &mut rhue_vm::Vm,
     name: &str,
@@ -123,10 +128,15 @@ pub(crate) fn check(
 ) -> CheckOutput {
     let mut asked: HashSet<Rc<str>> = HashSet::new();
     let mut paths: HashMap<Vec<Rc<str>>, Option<Rc<str>>> = HashMap::new();
+    let path_types = host(vm).path_type_resolver.clone().map(|resolve| {
+        let name = name.to_string();
+        Rc::new(rhue_types::PathTypes::new(move |path| resolve(&name, path)))
+    });
     loop {
         // checking a module in between set its own paths
         let env = &mut host(vm).env;
         env.clear_module_paths();
+        env.set_path_types(path_types.clone());
         for (path, module) in &paths {
             if let Some(m) = module {
                 env.set_module_path(path.clone(), m.clone());
@@ -318,7 +328,12 @@ pub struct Analysis {
     pub hints: Vec<crate::hints::InlayHint>,
 }
 
-pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32>) -> Analysis {
+pub(crate) fn analyze(
+    vm: &mut rhue_vm::Vm,
+    name: &str,
+    source: &str,
+    members_at: Option<u32>,
+) -> Analysis {
     let globals = |vm: &mut rhue_vm::Vm| {
         let mut g: Vec<(String, String)> = host(vm)
             .env
@@ -341,7 +356,7 @@ pub(crate) fn analyze(vm: &mut rhue_vm::Vm, source: &str, members_at: Option<u32
     };
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
     // learn the types of required modules first
-    check(vm, "", &chunk, &res, mode);
+    check(vm, name, &chunk, &res, mode);
     let (out, an) = rhue_types::analyze_chunk(&chunk, &res, mode, &host(vm).env, members_at);
     let mut globals = globals(vm);
     for (n, t) in &out.globals {

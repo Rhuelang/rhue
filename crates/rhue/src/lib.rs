@@ -735,6 +735,46 @@ impl Engine {
         modules::host(&mut self.vm).path_resolver = Some(Rc::new(resolver));
     }
 
+    /// Sets how the checker finds out what's at a path of names, like
+    /// `script.Parent`, when the host knows better than the declared type (a
+    /// `Parent` is a `Node?`, but this one's a `Part`). `resolver` gets the
+    /// chunk's name and the names along the path, the same paths as
+    /// [`set_module_path_resolver`](Self::set_module_path_resolver), and
+    /// returns a type (`"Part"`), or `None` for the declared one. That covers
+    /// the global itself too, `["script"]`.
+    ///
+    /// It's only asked where an object could be (the declared type is a class
+    /// or `any`), once per path and check. A type that doesn't resolve counts as
+    /// `None`. Once the script assigns a path, the declared types are back for
+    /// it and everything under it, and a script that does `IsA("Model")` on
+    /// what you said is a `Part` gets a `Model` in there. Locals that are `any`
+    /// stay `any`, which is every local without an annotation in nonstrict.
+    ///
+    /// ```
+    /// let mut engine = rhue::Engine::new();
+    /// engine.load_definitions("tree.d.rhue", "
+    ///     declare class Node
+    ///         Parent: Node?
+    ///     end
+    ///     declare class Part extends Node
+    ///         Anchored: boolean
+    ///     end
+    ///     declare script: Node
+    /// ")?;
+    /// engine.set_path_type_resolver(|_chunk, path| match path {
+    ///     ["script", "Parent"] => Some("Part".into()),
+    ///     _ => None,
+    /// });
+    /// engine.check("door", "--!strict\nscript.Parent.Anchored = true")?;
+    /// # Ok::<(), rhue::Error>(())
+    /// ```
+    pub fn set_path_type_resolver(
+        &mut self,
+        resolver: impl Fn(&str, &[&str]) -> Option<String> + 'static,
+    ) {
+        modules::host(&mut self.vm).path_type_resolver = Some(Rc::new(resolver));
+    }
+
     /// Sets what the built-in `require` does with a value that isn't a
     /// string, like `require(script.Parent.Gun)`. `resolver` gets the value
     /// and returns the name of the module it means, or `None` if it isn't one
@@ -1150,7 +1190,17 @@ impl Engine {
     /// Needs the `tooling` feature, which isn't covered by semver.
     #[cfg(feature = "tooling")]
     pub fn analyze(&mut self, source: &str, members_at: Option<u32>) -> Analysis {
-        modules::analyze(&mut self.vm, source, members_at)
+        modules::analyze(&mut self.vm, "", source, members_at)
+    }
+
+    /// [`analyze`](Self::analyze) for a chunk with a name, which is what the
+    /// [module path](Self::set_module_path_resolver) and
+    /// [path type](Self::set_path_type_resolver) resolvers get told.
+    ///
+    /// Needs the `tooling` feature, which isn't covered by semver.
+    #[cfg(feature = "tooling")]
+    pub fn analyze_named(&mut self, name: &str, source: &str, members_at: Option<u32>) -> Analysis {
+        modules::analyze(&mut self.vm, name, source, members_at)
     }
 
     /// The type the checker gives an expression, as text (`number`, `{ name:
@@ -1165,7 +1215,7 @@ impl Engine {
         const PREFIX: &str = "--!strict\nlocal __type = (";
         let source = format!("{PREFIX}{expr}\n)");
         let file = SourceFile::new("<expression>", source.as_str());
-        let analysis = modules::analyze(&mut self.vm, &source, None);
+        let analysis = modules::analyze(&mut self.vm, "", &source, None);
         if !analysis.diagnostics.is_empty() {
             return Err(Error::new(ErrorKind::Type, analysis.diagnostics, &file));
         }

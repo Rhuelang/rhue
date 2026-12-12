@@ -6,6 +6,14 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.10.0] - 2026-12-12
+
+Type checking for hosts with a tree of objects. `script.Parent` is declared as anything at all, and that got in the way in both modes.
+
+- Feat: `set_path_type_resolver`, for hosts that know what's at `script.Parent`. Return `"Part"` and it's a `Part` to the checker, so `script.Parent.Anchored = true` works in `--!strict` without an `IsA`, and completion sees it too.
+- Feat: `analyze_named` is `analyze` with a chunk name, so the path resolvers know which script they're being asked about.
+- Fix: `--!nonstrict` lets you use a subclass's members through the base class. `script.Parent.Anchored = true` and `hit.Anchored = true` used to not compile, now what's really there decides when it runs. Passing a base class where a subclass is wanted works too.
+
 ## [3.9.2] - 2026-12-12
 
 Checker fixes, all from porting real scripts to `--!strict`. If one of yours ever hung the engine while compiling, it's the first one.

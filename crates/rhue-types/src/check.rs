@@ -4,7 +4,9 @@
 //! whatever initialises them, reading an unknown global is an error, and using
 //! something that might be `nil` (indexing, calling, arithmetic) is an error
 //! until it's refined. In `--!nonstrict` anything unannotated is `any`, so only
-//! annotated code and literals get checked.
+//! annotated code and literals get checked. A host class other classes extend
+//! might be any of them there, so a member it doesn't have is `any`, and it fits
+//! where one of them is wanted.
 //!
 //! **Refinements.** Conditions narrow locals inside the branches they guard
 //! (`if x then`, `x ~= nil`, `type(x) == "string"`, `not`, `and`, `or`), and an
@@ -93,6 +95,14 @@ pub(crate) struct Checker<'a> {
     /// Locals never reassigned that hold a path of names
     /// (`local util = script.Util`), so `require(util)` follows it.
     pub local_paths: HashMap<LocalId, Vec<Rc<str>>>,
+    /// Paths the chunk assigned so far. What the host says about those (and
+    /// paths through them) was about what they held before.
+    pub moved_paths: Vec<Vec<Rc<str>>>,
+    /// While set, a class fits where one that extends it is wanted (see
+    /// [`Checker::expect`]).
+    pub lenient: bool,
+    /// Nothing's lenient while set, for picking an overload.
+    pub exact: bool,
     /// Globals assigned anywhere in the chunk (they exist even if the
     /// assignment comes later in the source).
     pub assigned_globals: HashSet<Rc<str>>,
@@ -392,6 +402,9 @@ impl<'a> Checker<'a> {
             requires: Vec::new(),
             require_paths: Vec::new(),
             local_paths: HashMap::default(),
+            moved_paths: Vec::new(),
+            lenient: false,
+            exact: false,
             assigned_globals: HashSet::default(),
             provisional: HashSet::default(),
             expanding: Vec::new(),
@@ -439,7 +452,10 @@ impl<'a> Checker<'a> {
     }
 
     pub fn mismatch(&mut self, span: Span, got: &Type, want: &Type) {
+        // only blame fields that are actually wrong
+        self.lenient = !self.strict && !self.exact;
         let why = self.explain(got, want);
+        self.lenient = false;
         self.error_labeled(
             span,
             format!("Type '{got}' could not be converted into '{want}'{why}"),
@@ -485,9 +501,33 @@ impl<'a> Checker<'a> {
         String::new()
     }
 
+    /// Whether `got` might turn out to be a `want` when it runs, which is enough
+    /// for nonstrict code: a class where one that extends it is wanted, or a
+    /// class that could be `nil`.
+    fn could_be(&mut self, got: &Type, want: &Type) -> bool {
+        if self.strict || self.exact {
+            return false;
+        }
+        let mut got = self.expand(got);
+        if got.can_be_nil() {
+            let rest = got.strip_nil();
+            if rest
+                .members()
+                .iter()
+                .all(|m| matches!(self.expand(m), Type::Class(_)))
+            {
+                got = rest;
+            }
+        }
+        self.lenient = true;
+        let ok = self.sub(&got, want);
+        self.lenient = false;
+        ok
+    }
+
     /// Checks `got` against `want`, reporting a mismatch at `span`.
     pub fn expect(&mut self, span: Span, got: &Type, want: &Type) -> bool {
-        if self.sub(got, want) {
+        if self.sub(got, want) || self.could_be(got, want) {
             true
         } else {
             self.mismatch(span, got, want);
@@ -1147,6 +1187,7 @@ impl<'a> Checker<'a> {
                         && has_value
                         && !d.is_any()
                         && self.narrowable(&value)
+                        && (self.strict || self.sub(&value, d))
                         && let Some(id) = self.local_id(name)
                     {
                         self.narrow(root(id), value);
@@ -1201,7 +1242,11 @@ impl<'a> Checker<'a> {
                     let declared = self.locals.get(&id).cloned().unwrap_or(Type::Any);
                     let ok = self.expect(span, value, &declared);
                     self.invalidate(id);
-                    if ok && !declared.is_any() && self.narrowable(value) {
+                    if ok
+                        && !declared.is_any()
+                        && self.narrowable(value)
+                        && (self.strict || self.sub(value, &declared))
+                    {
                         self.narrow(root(id), value.clone());
                     }
                 }
@@ -1220,6 +1265,12 @@ impl<'a> Checker<'a> {
                         let kt = self.expr(key);
                         self.assign_indexed(object, &ot, &kt, value, span);
                     }
+                }
+                if self.env.path_types.is_some()
+                    && let Some(path) = self.name_path(target)
+                    && !self.moved_paths.contains(&path)
+                {
+                    self.moved_paths.push(path);
                 }
                 if let Some(path) = self.path_of(target) {
                     self.invalidate_path(&path);

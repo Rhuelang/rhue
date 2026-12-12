@@ -32,7 +32,7 @@ mod relate;
 mod types;
 
 pub use check::{Analysis, CheckOutput, MAX_TYPE_ERRORS, analyze_chunk, check_chunk};
-pub use env::{ClassMember, ClassType, Env, any_function};
+pub use env::{ClassMember, ClassType, Env, PathTypes, any_function};
 pub use export::Exported;
 pub use portable::portable;
 
