@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.11.0.md",
+      "tag": "3.11.0",
+      "title": "Breakpoints in coroutines",
+      "version": "3.11.0",
+      "date": "2026-12-14"
+    },
+    {
       "file": "v3.10.0.md",
       "tag": "3.10.0",
       "title": "What script.Parent is",

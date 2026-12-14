@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.11.0] - 2026-12-14
+
+Breakpoints work inside coroutines now, plus a few things debuggers tripped on.
 
 - Feat: `park()` works in a coroutine the script resumed, so a breakpoint in a `coroutine.wrap` body stops. Everything waiting on it pauses too, and resuming the task carries on from inside the coroutine. `set_pause_on_budget` gets the same.
 - Fix: A chunk's own code is `<main>` in tracebacks and `Debugger::frame` however it's run. Spawned ones said `<anonymous>`.
