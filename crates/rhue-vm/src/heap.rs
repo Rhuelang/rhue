@@ -141,7 +141,7 @@ pub(crate) struct ThreadState {
     pub(crate) open_upvalues: Vec<(usize, UpvalRef)>,
     pub(crate) boundary: usize,
     /// For a coroutine stopped in `yield`: where that call's results go. For
-    /// one that got paused: where it picks up again.
+    /// one that got paused (or whose coroutine did): where it picks up again.
     pub(crate) pending: Option<crate::coroutine::Pending>,
 }
 
@@ -160,6 +160,8 @@ pub struct Thread {
     /// Whatever the host hung on it (see
     /// [`Vm::set_thread_data`](crate::Vm::set_thread_data)).
     pub(crate) host: Option<Rc<dyn std::any::Any>>,
+    /// The coroutine it's paused inside of, if it is.
+    pub(crate) inside: Option<Box<crate::coroutine::Inside>>,
     /// A kill or cancel waiting to happen.
     pub(crate) mark: Mark,
     /// How it ended, once it's dead.
@@ -282,6 +284,9 @@ pub struct LuaClosure {
     /// environment (see [`crate::Vm::load_in`]). `None` for the VM's own
     /// globals. Closures it makes inherit it.
     pub env: Option<TableRef>,
+    /// It's a chunk's own code (what [`crate::Vm::load`] gives), shown as
+    /// `<main>` however it gets run.
+    pub main: bool,
 }
 
 /// A prototype's constants as runtime values, and (in the same order as
@@ -1004,6 +1009,7 @@ impl Heap {
             base_depth: 0,
             bytes,
             by_host: false,
+            inside: None,
             host: None,
             mark: Mark::None,
             end: None,
@@ -1368,6 +1374,9 @@ impl Heap {
                 }
                 for frame in &st.frames {
                     frame.for_each_root(|v| marks.value(v));
+                }
+                if let Some(inside) = &t.inside {
+                    marks.value(Value::Thread(inside.co));
                 }
                 t.bytes
             }

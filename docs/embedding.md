@@ -301,7 +301,7 @@ loop {
 }
 ```
 
-With an instruction limit, a task that runs out normally dies. `engine.set_pause_on_budget(true)` makes it pause instead, so one long script gets spread over a few frames. Its state says `Paused`, and the next `resume` (or `step`, which picks up paused tasks first) carries on from the exact instruction it stopped at, with a fresh budget. Anything you pass to that resume gets dropped since there's no call for it to go to. Only tasks pause: code outside one, or inside a native's callback (a `table.sort` comparator, say), still dies when it runs out, and scripts can't `coroutine.resume` a task you've paused.
+With an instruction limit, a task that runs out normally dies. `engine.set_pause_on_budget(true)` makes it pause instead, so one long script gets spread over a few frames. Its state says `Paused`, and the next `resume` (or `step`, which picks up paused tasks first) carries on from the exact instruction it stopped at, with a fresh budget. Anything you pass to that resume gets dropped since there's no call for it to go to. It pauses inside a coroutine the task resumed too, and the script can't tell. Only tasks pause: code outside one, or inside a native's callback (a `table.sort` comparator, say), still dies when it runs out, and scripts can't `coroutine.resume` a task you've paused.
 
 ```rust
 engine.set_instruction_limit(Some(50_000));
@@ -312,7 +312,7 @@ while gen.state() == TaskState::Paused {
 }
 ```
 
-A debug hook can do the same with `dbg.park()`, which is how a debugger stops on a breakpoint without blocking the host. The task stops right where the hook fired, and resuming it carries on without calling the hook for that spot again. `park` returns `Err` saying why when it can't (outside a task, or inside a native's callback).
+A debug hook can do the same with `dbg.park()`, which is how a debugger stops on a breakpoint without blocking the host. The task stops right where the hook fired, and resuming it carries on without calling the hook for that spot again. Inside a `coroutine.wrap` or `coroutine.resume` the whole task stops, and you still resume the task, not the coroutine. `park` returns `Err` saying why when it can't (outside a task, or inside a native's callback).
 
 ## Async hosts
 

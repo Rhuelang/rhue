@@ -513,7 +513,7 @@ impl NativeCtx<'_> {
     pub fn call(&mut self, func: Value, args: &[Value]) -> Result<Rets, NativeError> {
         self.park();
         self.vm
-            .call_top_thrown(func, args, false)
+            .call_top_thrown(func, args)
             .map_err(|t| NativeError::Rethrow(Box::new(Rethrown(t))))
     }
 }
@@ -554,7 +554,6 @@ pub(crate) struct Frame {
     /// Started by `xpcall` (and protected): an error goes through the handler
     /// waiting at `ret_to` first.
     xpcall: bool,
-    is_main: bool,
     /// What happens once the frame returns, past handing back its results.
     after: After,
     /// The debug hook was told about this call.
@@ -578,7 +577,6 @@ struct TailSite {
     closure: FnRef,
     /// Past the `TAILCALL`, like a waiting caller's `pc`.
     pc: u32,
-    is_main: bool,
 }
 
 impl TailTrail {
@@ -1177,6 +1175,9 @@ pub struct Vm {
     /// Where the suspended `yield` call's results go, or where a paused
     /// thread picks up again.
     yield_dest: Option<coroutine::Pending>,
+    /// A thread just paused, and whoever's waiting on it pauses too, up to the
+    /// one the host resumed.
+    pausing: bool,
     /// Whether running out of instructions pauses a task instead of killing
     /// it (see [`Vm::set_pause_on_budget`]).
     pause_on_budget: bool,
@@ -1277,6 +1278,7 @@ impl Vm {
             depth: 0,
             yielded: Rets::new(),
             yield_dest: None,
+            pausing: false,
             pause_on_budget: false,
             marked: 0,
             kills: 0,
@@ -1324,6 +1326,7 @@ impl Vm {
                 constants: Rc::from(Vec::new()),
                 tree: Rc::default(),
                 env: None,
+                main: false,
             }),
             ud_types: Vec::new(),
             ud_type_ids: HashMap::new(),
@@ -2234,6 +2237,7 @@ impl Vm {
             constants: tree.values.clone(),
             tree: tree.clone(),
             env: parent.env,
+            main: false,
         })));
         if reusable {
             tree.last_closure.set(Some(r));
@@ -2244,7 +2248,7 @@ impl Vm {
     /// Runs a main-chunk prototype to the end and returns what it returned.
     pub fn execute(&mut self, proto: &Rc<Proto>) -> Result<Vec<Value>, RuntimeError> {
         let f = self.load(proto);
-        self.call_top(f, &[], true)
+        self.call_top(f, &[])
     }
 
     /// [`execute`](Self::execute) in an environment (see
@@ -2255,7 +2259,7 @@ impl Vm {
         env: TableRef,
     ) -> Result<Vec<Value>, RuntimeError> {
         let f = self.load_in(proto, env);
-        self.call_top(f, &[], true)
+        self.call_top(f, &[])
     }
 
     /// A main chunk's prototype as a function value (not rooted, call it or
@@ -2294,6 +2298,7 @@ impl Vm {
             constants: tree.values.clone(),
             tree,
             env,
+            main: true,
         }))))
     }
 
@@ -2324,7 +2329,7 @@ impl Vm {
         func: Value,
         args: &[Value],
     ) -> Result<Vec<Value>, RuntimeError> {
-        self.call_top(func, args, false)
+        self.call_top(func, args)
     }
 
     /// `true` while a script or native is running in this VM.
@@ -2335,23 +2340,18 @@ impl Vm {
     /// Like [`call_function`](Self::call_function), but an error keeps its Lua
     /// value so a native can pass it on as-is.
     pub fn try_call(&mut self, func: Value, args: &[Value]) -> Result<Vec<Value>, Rethrown> {
-        self.call_top_thrown(func, args, false)
+        self.call_top_thrown(func, args)
             .map(Rets::into_vec)
             .map_err(Rethrown)
     }
 
-    fn call_top(
-        &mut self,
-        func: Value,
-        args: &[Value],
-        main: bool,
-    ) -> Result<Vec<Value>, RuntimeError> {
-        self.call_top_thrown(func, args, main)
+    fn call_top(&mut self, func: Value, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        self.call_top_thrown(func, args)
             .map(Rets::into_vec)
             .map_err(|t| t.error)
     }
 
-    fn call_top_thrown(&mut self, func: Value, args: &[Value], main: bool) -> Result<Rets, Thrown> {
+    fn call_top_thrown(&mut self, func: Value, args: &[Value]) -> Result<Rets, Thrown> {
         let outermost = !self.is_running();
         if outermost {
             self.reset_budget();
@@ -2360,7 +2360,7 @@ impl Vm {
             self.open_upvalues.clear();
             self.boundary = 0;
         }
-        let result = self.invoke(func, args, main);
+        let result = self.invoke(func, args);
         if outermost {
             // drop the registers so they don't keep garbage alive
             self.close_upvalues(0);
@@ -2372,7 +2372,7 @@ impl Vm {
         result
     }
 
-    fn invoke(&mut self, func: Value, args: &[Value], main: bool) -> Result<Rets, Thrown> {
+    fn invoke(&mut self, func: Value, args: &[Value]) -> Result<Rets, Thrown> {
         // everything below `stack_top` might belong to a frame that's waiting
         // on us, so the new call goes above it
         let slot = self.stack_top;
@@ -2381,7 +2381,7 @@ impl Vm {
         }
         self.stack[slot] = func;
         self.stack[slot + 1..slot + 1 + args.len()].copy_from_slice(args);
-        let result = self.invoke_at(slot, args.len(), main);
+        let result = self.invoke_at(slot, args.len());
         // give the slots back. they stay allocated (and initialised), so a
         // native calling a script in a loop doesn't refill them every time
         self.stack_top = slot;
@@ -2389,26 +2389,26 @@ impl Vm {
     }
 
     /// Runs the function at `slot` (arguments above it) to the end.
-    fn invoke_at(&mut self, slot: usize, nargs: usize, main: bool) -> Result<Rets, Thrown> {
+    fn invoke_at(&mut self, slot: usize, nargs: usize) -> Result<Rets, Thrown> {
         // a native that calls back into the VM nests a whole interpreter loop
         // on the Rust stack, so grow it in segments instead of counting on the
         // host thread's stack size
         self.depth += 1;
         let result = stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
-            self.invoke_at_inner(slot, nargs, main)
+            self.invoke_at_inner(slot, nargs)
         });
         self.depth -= 1;
         result
     }
 
-    fn invoke_at_inner(&mut self, slot: usize, nargs: usize, main: bool) -> Result<Rets, Thrown> {
+    fn invoke_at_inner(&mut self, slot: usize, nargs: usize) -> Result<Rets, Thrown> {
         let callee = match self.stack[slot] {
             Value::Function(r) => r,
             _ => {
                 let n = self
                     .resolve_call(slot, nargs)
                     .map_err(|m| self.throw_here(m))?;
-                return self.invoke_at_inner(slot, n, main);
+                return self.invoke_at_inner(slot, n);
             }
         };
         match self.heap.function(callee) {
@@ -2431,7 +2431,7 @@ impl Vm {
                 if nargs == 0 {
                     return Err(self.throw_here("missing argument #1 to 'pcall'".into()));
                 }
-                match self.invoke_at(slot + 1, nargs - 1, false) {
+                match self.invoke_at(slot + 1, nargs - 1) {
                     Ok(mut values) => {
                         values.insert(0, Value::Bool(true));
                         Ok(values)
@@ -2449,7 +2449,7 @@ impl Vm {
                 }
             }
             Function::Lua(_) => {
-                let frame = match self.enter_lua(callee, slot, nargs, None, false, main) {
+                let frame = match self.enter_lua(callee, slot, nargs, None, false) {
                     Ok(frame) => frame,
                     Err(m) => return Err(self.throw_here(m)),
                 };
@@ -2526,7 +2526,6 @@ impl Vm {
             ret_want: ALL_RESULTS,
             protected: false,
             xpcall: false,
-            is_main: false,
             after: After::Nothing,
             call_reported: false,
             trail: None,
@@ -2554,13 +2553,12 @@ impl Vm {
         nargs: usize,
         want: Option<usize>,
         protected: bool,
-        is_main: bool,
     ) -> Result<Frame, String> {
         let Function::Lua(closure) = self.heap.function(callee) else {
             unreachable!("enter_lua on a native")
         };
         let cl = closure.clone();
-        self.enter_closure(callee, cl, func_slot, nargs, want, protected, is_main)
+        self.enter_closure(callee, cl, func_slot, nargs, want, protected)
     }
 
     /// [`enter_lua`](Self::enter_lua) for a caller that already has the
@@ -2579,7 +2577,6 @@ impl Vm {
         nargs: usize,
         want: Option<usize>,
         protected: bool,
-        is_main: bool,
     ) -> Result<Frame, String> {
         let varargs = self.frame_setup(&cl.proto, func_slot, nargs)?;
         Ok(Frame {
@@ -2592,7 +2589,6 @@ impl Vm {
             ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
             protected,
             xpcall: false,
-            is_main,
             after: After::Nothing,
             call_reported: false,
             trail: None,
@@ -2629,7 +2625,6 @@ impl Vm {
                 ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
                 protected: false,
                 xpcall: false,
-                is_main: false,
                 after: After::Nothing,
                 call_reported: false,
                 trail: None,
@@ -2724,7 +2719,7 @@ impl Vm {
     }
 
     fn name_of(frame: &Frame) -> String {
-        if frame.is_main {
+        if frame.cl.main {
             "<main>".to_string()
         } else {
             format!("`{}`", frame.proto().display_name())
@@ -2733,7 +2728,7 @@ impl Vm {
 
     /// [`name_of`](Self::name_of) without the backticks, for hosts.
     fn plain_name_of(frame: &Frame) -> String {
-        if frame.is_main {
+        if frame.cl.main {
             "<main>".to_string()
         } else {
             frame.proto().display_name().to_string()
@@ -2754,12 +2749,12 @@ impl Vm {
                 let Function::Lua(c) = self.heap.function(site.closure) else {
                     return None;
                 };
-                let name = if site.is_main {
+                let name = if c.main {
                     "<main>".to_string()
                 } else {
                     c.proto.display_name().to_string()
                 };
-                let mut function = if site.is_main {
+                let mut function = if c.main {
                     name.clone()
                 } else {
                     format!("`{name}`")
@@ -3097,7 +3092,7 @@ impl Vm {
         if self.can_pause().is_err() {
             return Err(self.limit_reached(f, pc));
         }
-        self.pause_at(at, coroutine::Pause::Budget)
+        self.pause_at(at, coroutine::Pause::Budget, None)
     }
 
     fn limit_reached(&mut self, f: &Frame, pc: usize) -> Thrown {
@@ -3355,7 +3350,7 @@ impl Vm {
             }
             Function::Lua(closure) => {
                 let cl = closure.clone();
-                match self.enter_closure(callee, cl, func_slot, nargs, want, protected, false) {
+                match self.enter_closure(callee, cl, func_slot, nargs, want, protected) {
                     Ok(callee_frame) => {
                         self.frames.push(std::mem::replace(f, callee_frame));
                         Ok(())
@@ -3379,10 +3374,12 @@ impl Vm {
                 ..
             }) => {
                 let (special, bound) = (*special, *bound);
-                let mut results = self.resume_from(f, pc, special, bound, func_slot, nargs)?;
-                if protected {
-                    results.insert(0, Value::Bool(true));
-                }
+                let call = coroutine::Parked {
+                    slot: func_slot,
+                    want,
+                    catch: coroutine::Catch::None,
+                };
+                let results = self.resume_from(f, pc, special, bound, func_slot, nargs, call)?;
                 let end = self.place_results(func_slot, &results, want);
                 if want.is_none() {
                     *top = end;
@@ -3500,7 +3497,7 @@ impl Vm {
         self.stack
             .copy_within(func_slot..func_slot + 1 + nargs, own_slot);
         let mut frame = self
-            .enter_lua(callee, own_slot, nargs, None, false, false)
+            .enter_lua(callee, own_slot, nargs, None, false)
             .map_err(|m| self.throw(f, pc, m))?;
         frame.ret_to = f.ret_to;
         frame.ret_want = f.ret_want;
@@ -3515,7 +3512,6 @@ impl Vm {
         trail.push(TailSite {
             closure: f.closure,
             pc: f.pc() as u32,
-            is_main: f.is_main,
         });
         frame.trail = Some(trail);
         *f = frame;
@@ -3683,12 +3679,34 @@ impl Vm {
                         }
                     }
                 }
+                // neither is `pcall(coroutine.resume, co)`, so `co` can pause
+                Function::Native(Native {
+                    special: Some(special @ (Special::Resume | Special::Wrapped)),
+                    bound,
+                    ..
+                }) => {
+                    let (special, bound) = (*special, *bound);
+                    let call = coroutine::Parked {
+                        slot: func_slot,
+                        want,
+                        catch,
+                    };
+                    match self.resume_caught(f, pc, special, bound, target_slot, nargs, call) {
+                        Ok(mut values) => {
+                            values.insert(0, Value::Bool(true));
+                            finish(self, &values, top);
+                            return Ok(());
+                        }
+                        Err(t) if t.yielding => return Err(t),
+                        Err(t) => t,
+                    }
+                }
                 // the other specials (pcall itself included) run nested, to
                 // the end
                 _ => {
                     let placeholder = self.placeholder_frame(f.closure);
                     self.frames.push(std::mem::replace(f, placeholder));
-                    let result = self.invoke_at(target_slot, nargs, false);
+                    let result = self.invoke_at(target_slot, nargs);
                     *f = self.frames.pop().expect("pcall's caller");
                     match result {
                         Ok(mut values) => {
@@ -3728,7 +3746,7 @@ impl Vm {
     fn run_handler(&mut self, f: &mut Frame, handler: Value, value: Value) -> Result<Rets, Thrown> {
         let placeholder = self.placeholder_frame(f.closure);
         self.frames.push(std::mem::replace(f, placeholder));
-        let result = self.call_top_thrown(handler, &[value], false);
+        let result = self.call_top_thrown(handler, &[value]);
         *f = self.frames.pop().expect("xpcall's caller");
         let mut out = smallvec![Value::Bool(false)];
         match result {

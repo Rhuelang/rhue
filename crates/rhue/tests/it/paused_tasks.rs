@@ -259,3 +259,264 @@ fn park_says_why_it_cant() {
     let last = why.last().unwrap();
     assert!(last.contains("sort"), "{last}");
 }
+
+// ─ Inside Coroutines ─────────────────────────────────────────────────────────
+
+/// Spawns `src` parking on `line`, and gives back what it returns, the lines
+/// the hook saw and how many times it paused.
+fn parked(src: &str, line: u32) -> (Vec<Value>, Vec<u32>, usize) {
+    let mut e = Engine::new();
+    let seen = park_on(&mut e, line);
+    let mut task = e
+        .spawn("t.rhue", src)
+        .unwrap_or_else(|err| panic!("{}", err.render(false)));
+    let pauses = finish(&mut e, &mut task);
+    let seen = seen.borrow().clone();
+    (results(&task), seen, pauses)
+}
+
+/// The same script with nothing parking it.
+fn straight(src: &str) -> (Vec<Value>, Vec<u32>) {
+    let (out, seen, pauses) = parked(src, 0);
+    assert_eq!(pauses, 0);
+    (out, seen)
+}
+
+#[test]
+fn a_hook_parks_in_a_coroutine_the_script_resumed() {
+    for src in [
+        // what it gives back, in one value, all of them and none
+        "local v = coroutine.wrap(function(a)\n  local b = a + 1\n  return b, 'x'\nend)(1)\nreturn v",
+        "return coroutine.wrap(function(a)\n  local b = a + 1\n  return b, 'x'\nend)(1)",
+        "coroutine.wrap(function(a)\n  local b = a + 1\n  return b, 'x'\nend)(1)\nreturn 'after'",
+        "local co = coroutine.create(function(a)\n  local b = a + 1\n  coroutine.yield(b)\n  return 'end'\nend)\nlocal t = {coroutine.resume(co, 1)}\nlocal ok, v = coroutine.resume(co)\nreturn #t, t[2], ok, v, coroutine.status(co)",
+        // the script resumes it a bunch of times
+        "local n = 0\nfor i in coroutine.wrap(function() for i = 1, 4 do\n  n += 0\n  coroutine.yield(i) end end) do\n  n += i\nend\nreturn n",
+        // deeper, and through the pcalls
+        "local function body()\n  local x = 1\n  return x\nend\nlocal outer = coroutine.wrap(function()\n  local ok, v = pcall(coroutine.wrap(body))\n  local a, b, c = pcall(coroutine.resume, coroutine.create(body))\n  return ok, v, a, b, c\nend)\nreturn outer()",
+        // as a metamethod
+        "local w = coroutine.wrap(function(a) while true do\n  local x = 'v'\n  coroutine.yield(x) end end)\nlocal t = setmetatable({}, {__index = w, __lt = w, __newindex = w, __add = w})\nt.z = 1\nlocal less, more = t < t, not (t < t)\nreturn t.a, t + 1, less, more, rawget(t, 'z')",
+        // errors coming out of it
+        "local function body()\n  local x = nil\n  return x.y\nend\nlocal ok, e = coroutine.resume(coroutine.create(body))\nlocal ok2, e2 = pcall(coroutine.wrap(body))\nlocal ok3, e3 = pcall(function() return coroutine.wrap(body)() end)\nlocal ok4, e4 = xpcall(coroutine.wrap(body), function(m) return 'h: ' .. m end)\nreturn ok, e, ok2, e2, ok3, e3, ok4, e4",
+        // what it captured from the one that's waiting
+        "local n = 1\nlocal add = coroutine.wrap(function() while true do\n  n += 1\n  coroutine.yield() end end)\nadd()\nn *= 10\nadd()\nreturn n",
+    ] {
+        let want = straight(src);
+        let (out, seen, pauses) = parked(src, 2);
+        assert!(pauses > 0, "never parked: {src}");
+        assert_eq!((out, seen), want, "{src}");
+    }
+}
+
+#[test]
+fn parking_everywhere_changes_nothing() {
+    let src = "
+        local function gen(n)
+            return coroutine.wrap(function()
+                for i = 1, n do
+                    coroutine.yield(i, coroutine.wrap(function() return i * 2 end)())
+                end
+            end)
+        end
+        local log = {}
+        for a, b in gen(3) do
+            table.insert(log, a .. '/' .. b)
+        end
+        local t = setmetatable({}, {__index = function(_, k)
+            return coroutine.wrap(function() return k .. '!' end)()
+        end})
+        table.insert(log, t.hey)
+        return table.concat(log, ' ')
+    ";
+    let mask = HookMask::new().line(true).call(true).ret(true);
+    let run = |park: bool, stress: bool| {
+        let mut e = Engine::new();
+        e.set_gc_stress(stress);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        e.set_debug_hook(mask, move |dbg, ev| {
+            log.borrow_mut().push(format!("{ev:?}"));
+            if park {
+                dbg.park()?;
+            }
+            Ok(())
+        });
+        let mut task = e.spawn("t.rhue", src).unwrap();
+        let pauses = finish(&mut e, &mut task);
+        let seen = seen.borrow().clone();
+        (results(&task), seen, pauses)
+    };
+    let (out, events, _) = run(false, false);
+    assert_eq!(out, [s("1/2 2/4 3/6 hey!")]);
+    for stress in [false, true] {
+        let (parked, seen, pauses) = run(true, stress);
+        assert_eq!((&parked, &seen), (&out, &events));
+        assert_eq!(pauses, events.len());
+    }
+}
+
+#[test]
+fn a_coroutine_that_runs_out_pauses_its_task() {
+    let src = "
+        local total = 0
+        local function double(i) return coroutine.wrap(function() return i, i end)() end
+        for i in coroutine.wrap(function() for i = 1, 50 do coroutine.yield(i) end end) do
+            local t = {double(i)}
+            local ok, v = pcall(coroutine.wrap(function() return i end))
+            total += #t + t[2] + v
+        end
+        return total
+    ";
+    for limit in [1, 2, 3, 5, 8, 1000] {
+        let mut e = pausing(limit);
+        let mut task = e.spawn("t.rhue", src).unwrap();
+        let pauses = finish(&mut e, &mut task);
+        assert!(limit > 8 || pauses > 50, "limit {limit}: {pauses} pauses");
+        assert_eq!(results(&task), [Value::Number(100.0 + 2.0 * 1275.0)]);
+    }
+}
+
+/// Spawns a task that's parked inside `co`, a global.
+fn parked_inside(e: &mut Engine) -> Task {
+    park_on(e, 2);
+    let task = e
+        .spawn(
+            "t.rhue",
+            "co = coroutine.create(function()\n  local a = 1\n  return a\nend)\nlocal ok, v = coroutine.resume(co)\nreturn ok, v",
+        )
+        .unwrap();
+    assert_eq!(task.state(), TaskState::Paused);
+    task
+}
+
+fn co(e: &mut Engine) -> rhue::Thread {
+    match e.eval("return co").unwrap().remove(0) {
+        Value::Thread(t) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn nobody_else_gets_to_resume_the_inner_one() {
+    let mut e = Engine::new();
+    let mut task = parked_inside(&mut e);
+    assert_eq!(
+        e.eval("return coroutine.resume(co)").unwrap(),
+        [
+            Value::Bool(false),
+            s("cannot resume a coroutine the host paused"),
+        ]
+    );
+    // the outer one too, and asking doesn't take it away from the host
+    e.set_global("outer", Value::Thread(task.thread().clone()));
+    assert_eq!(
+        e.eval("return (coroutine.resume(outer))").unwrap(),
+        [Value::Bool(false)]
+    );
+    let inner = co(&mut e);
+    let err = e
+        .context()
+        .resume::<rhue::Variadic<Value>>(&inner, ())
+        .unwrap_err();
+    assert!(
+        err.message().contains("paused inside another one"),
+        "{}",
+        err.message()
+    );
+    e.resume(&mut task, vec![]).unwrap();
+    assert_eq!(results(&task), [Value::Bool(true), Value::Number(1.0)]);
+}
+
+#[test]
+fn resuming_itself_doesnt_stop_a_task_from_pausing() {
+    let mut e = Engine::new();
+    park_on(&mut e, 2);
+    let src = "local ok = coroutine.resume(coroutine.running())\nreturn ok";
+    let mut task = e.spawn("t.rhue", src).unwrap();
+    assert_eq!(task.state(), TaskState::Paused);
+    e.resume(&mut task, vec![]).unwrap();
+    assert_eq!(results(&task), [Value::Bool(false)]);
+}
+
+#[test]
+fn killing_the_inner_one_while_its_parked() {
+    for (kill, message) in [(true, "thread killed"), (false, "thread cancelled")] {
+        let mut e = Engine::new();
+        let mut task = parked_inside(&mut e);
+        let inner = co(&mut e);
+        if kill {
+            assert!(e.context().kill_thread(&inner));
+        } else {
+            assert!(e.context().cancel_thread(&inner));
+        }
+        e.resume(&mut task, vec![]).unwrap();
+        assert_eq!(results(&task), [Value::Bool(false), s(message)]);
+    }
+    // an error for it lands on the call that was waiting
+    let mut e = Engine::new();
+    let mut task = parked_inside(&mut e);
+    let inner = co(&mut e);
+    e.context().kill_thread(&inner);
+    let err = e.resume_error(&mut task, "stop").unwrap_err();
+    assert_eq!(err.diagnostic().message, "stop");
+    assert_eq!(err.traceback()[0].line, 5);
+}
+
+#[test]
+fn killing_the_task_takes_the_inner_one_with_it() {
+    let mut e = Engine::new();
+    let task = parked_inside(&mut e);
+    assert!(e.context().kill_thread(task.thread()));
+    assert_eq!(e.eval("return coroutine.status(co)").unwrap(), [s("dead")]);
+}
+
+#[test]
+fn resume_error_raises_in_the_inner_one() {
+    let mut e = Engine::new();
+    let mut task = parked_inside(&mut e);
+    e.resume_error(&mut task, "stop").unwrap();
+    assert_eq!(results(&task), [Value::Bool(false), s("t.rhue:2: stop")]);
+}
+
+#[test]
+fn the_inner_one_survives_a_collection() {
+    let mut e = Engine::new();
+    park_on(&mut e, 3);
+    // nothing but the task holds on to it
+    let mut task = e
+        .spawn(
+            "t.rhue",
+            "local t = {coroutine.resume(coroutine.create(function()\n  local a = {'kept'}\n  local b = a\n  return b[1]\nend))}\nreturn t[2]",
+        )
+        .unwrap();
+    assert_eq!(task.state(), TaskState::Paused);
+    e.eval("for i = 1, 20000 do local _ = {i, {}} end").unwrap();
+    e.gc();
+    e.eval("for i = 1, 2000 do local _ = {i, {}} end").unwrap();
+    e.resume(&mut task, vec![]).unwrap();
+    assert_eq!(results(&task), [s("kept")]);
+}
+
+#[test]
+fn a_native_further_out_still_gets_in_the_way() {
+    let mut e = Engine::new();
+    let why = Rc::new(RefCell::new(Vec::new()));
+    let log = why.clone();
+    e.set_debug_hook(HookMask::new().line(true), move |dbg, ev| {
+        if ev == DebugEvent::Line(2) {
+            assert!(!dbg.can_park());
+            log.borrow_mut().push(dbg.park().unwrap_err());
+        }
+        Ok(())
+    });
+    // `sort` is waiting on the task, not on the coroutine
+    let src = "local function less(a, b) return coroutine.wrap(function()\n  return a < b\nend)() end\nlocal t = {2, 1}\ntable.sort(t, less)\nreturn t[1]";
+    let task = e.spawn("t.rhue", src).unwrap();
+    assert_eq!(results(&task), [Value::Number(1.0)]);
+    e.eval("coroutine.wrap(function()\n  local a = 1\nend)()")
+        .unwrap();
+    let why = why.borrow();
+    assert!(why[0].contains("'sort' called this"), "{}", why[0]);
+    let last = why.last().unwrap();
+    assert!(last.contains("main thread"), "{last}");
+}

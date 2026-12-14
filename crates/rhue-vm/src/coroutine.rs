@@ -22,19 +22,25 @@
 //! out of instructions (with [`Vm::set_pause_on_budget`]) or a debug hook asks
 //! to park it. Every instruction charges before it changes anything, and a
 //! hook runs before its instruction too, so the frame goes back the same way a
-//! yield's does and the next resume starts that instruction over. Only a
-//! coroutine the host resumed can pause, and only at its base depth, so a
-//! script never sees one of its coroutines stop somewhere it didn't yield.
+//! yield's does and the next resume starts that instruction over.
+//!
+//! A coroutine a script resumed pauses everything waiting on it too, up to the
+//! one the host resumed. Each of those stops in its `resume` (or `wrap`) call
+//! with a [`Pending::Inside`], and the host's next resume goes back down the
+//! same way, so a script never sees one of its coroutines stop somewhere it
+//! didn't yield. They all have to be at their base depth.
 
 use std::rc::Rc;
 
 use rhue_bytecode::Op;
 use smallvec::smallvec;
 
+use crate::debug::DebugEvent;
 use crate::heap::{CoStatus, Mark, ThreadEnd, ThreadRef, ThreadState};
+use crate::meta::MetaDest;
 use crate::{
-    CANCELLED, Frame, Function, KILLED, MAX_NATIVE_DEPTH, NativeCtx, NativeError, Rethrown, Rets,
-    Special, Table, Thrown, Upvalue, Value, Vm,
+    CANCELLED, Frame, Function, KILLED, MAX_NATIVE_DEPTH, Native, NativeCtx, NativeError, Rethrown,
+    Rets, Special, Table, Thrown, Upvalue, Value, Vm,
 };
 
 type R = Result<Rets, NativeError>;
@@ -77,8 +83,39 @@ pub(crate) enum Pending {
     Call(Parked),
     /// Paused before the instruction at `pc`, which runs again from the start.
     /// `top` is the frame's top then, for a call that takes all of the values
-    /// before it.
-    At { pc: usize, top: usize, why: Pause },
+    /// before it, and `event` is what the hook that parked it was told about.
+    At {
+        pc: usize,
+        top: usize,
+        why: Pause,
+        event: Option<DebugEvent>,
+    },
+    /// In a `resume` or `wrap` call whose coroutine paused. Which one is in
+    /// the thread's `inside`, since every switch copies one of these and almost
+    /// none are this.
+    Inside(Pause),
+}
+
+/// A `resume` or `wrap` call (`special` is which) whose coroutine `co` paused.
+/// That one picks up first, and `call` is where its results go (then on to
+/// `meta`, if the call was a metamethod's).
+#[derive(Debug)]
+pub(crate) struct Inside {
+    pub(crate) co: ThreadRef,
+    special: Special,
+    call: Parked,
+    pub(crate) meta: Option<MetaDest>,
+}
+
+/// Who's resuming a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Resumer {
+    /// The host, or a native through [`Vm::resume`].
+    Host,
+    /// `coroutine.resume` or a `coroutine.wrap` function.
+    Script,
+    /// The thread it paused inside of, which is picking up again.
+    Outer,
 }
 
 /// What catches errors for a parked call.
@@ -151,8 +188,9 @@ impl Vm {
         if !self.is_running() {
             self.reset_budget();
         }
-        self.heap.thread_mut(co).by_host = true;
-        let outcome = self.resume_thread(co, args);
+        let outcome = self.resume_thread(co, args, Resumer::Host);
+        // as far out as a pause goes
+        self.pausing = false;
         // a native resumed it, and something killed that native's thread
         if self.current_mark() == Mark::Kill {
             return Err(Rethrown(self.stop_thrown(None)));
@@ -245,14 +283,26 @@ impl Vm {
         &mut self,
         co: ThreadRef,
         args: &[Value],
+        by: Resumer,
     ) -> Result<Result<Rets, Thrown>, String> {
-        match self.heap.thread(co).status {
+        let t = self.heap.thread(co);
+        match t.status {
             // only the host knows why it stopped, and when it should go on
             CoStatus::Suspended
-                if !self.heap.thread(co).by_host
-                    && matches!(self.heap.thread(co).state.pending, Some(Pending::At { .. })) =>
+                if matches!(
+                    t.state.pending,
+                    Some(Pending::At { .. } | Pending::Inside(_))
+                ) =>
             {
-                return Err("cannot resume a coroutine the host paused".into());
+                match by {
+                    Resumer::Script => {
+                        return Err("cannot resume a coroutine the host paused".into());
+                    }
+                    Resumer::Host if !t.by_host => {
+                        return Err("cannot resume a coroutine that's paused inside another one, resume the outer one instead".into());
+                    }
+                    Resumer::Host | Resumer::Outer => {}
+                }
             }
             CoStatus::Suspended => {}
             CoStatus::Dead => return Err("cannot resume dead coroutine".into()),
@@ -281,6 +331,7 @@ impl Vm {
         {
             let t = self.heap.thread_mut(co);
             t.status = CoStatus::Running;
+            t.by_host = by == Resumer::Host;
             t.base_depth = depth;
         }
         let outcome = stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
@@ -350,21 +401,21 @@ impl Vm {
                 match self.heap.function(callee) {
                     Function::Lua(_) => {
                         let frame = self
-                            .enter_lua(callee, 0, n, None, false, false)
+                            .enter_lua(callee, 0, n, None, false)
                             .map_err(|m| self.throw_here(m))?;
                         self.run(frame, 0)
                     }
                     // a native body runs nested, so it can't yield
-                    Function::Native(_) => self.invoke_at(0, n, false),
+                    Function::Native(_) => self.invoke_at(0, n),
                 }
             }
             // whatever it was resumed with has nowhere to go
-            Some(Pending::At { pc, top, why }) => {
+            Some(Pending::At { pc, top, event, .. }) => {
                 let mut f = self.frames.pop().expect("a paused coroutine's frame");
                 f.set_pc(pc);
-                if why == Pause::Hook {
-                    // or the hook that parked it fires again straight away
-                    self.hooks.skip = Some((self.frames.len(), pc));
+                if let Some(event) = event {
+                    // or the hook that parked it gets told again
+                    self.hooks.skip = Some((self.frames.len(), pc, event));
                 }
                 let mut top = top;
                 if let Some(value) = self.raise_on_resume.take() {
@@ -374,6 +425,7 @@ impl Vm {
                 }
                 self.run(f, top)
             }
+            Some(Pending::Inside(_)) => self.run_inside(),
             Some(Pending::Call(parked)) => {
                 let f = self.frames.pop().expect("a suspended coroutine's frame");
                 if let Some(value) = self.raise_on_resume.take() {
@@ -392,14 +444,70 @@ impl Vm {
         }
     }
 
+    /// Continues the loaded coroutine from a `resume` call whose coroutine `co`
+    /// paused: `co` picks up first, then this one carries on with whatever it
+    /// gave back.
+    #[cold]
+    #[inline(never)]
+    fn run_inside(&mut self) -> Result<Rets, Thrown> {
+        let inside = self.heap.thread_mut(self.current).inside.take();
+        let Inside {
+            co,
+            special,
+            call,
+            meta,
+        } = *inside.expect("the call it paused in");
+        let mut f = self.frames.pop().expect("a paused coroutine's frame");
+        let pc = f.pc().saturating_sub(1);
+        let dead = self.heap.thread(co).status == CoStatus::Dead;
+        // an error the host resumed with goes to the innermost one, unless
+        // something killed that while it was paused
+        if dead && let Some(value) = self.raise_on_resume.take() {
+            return self.raise_parked(f, call, value);
+        }
+        match self.resume_in(&mut f, pc, special, co, &[], Resumer::Outer, call) {
+            Ok(mut values) => {
+                if call.catch != Catch::None {
+                    values.insert(0, Value::Bool(true));
+                }
+                let end = self.place_results(call.slot, &values, call.want);
+                match meta {
+                    None | Some(MetaDest::Discard) => {}
+                    Some(MetaDest::Reg(r)) => self.stack[r] = self.stack[call.slot],
+                    Some(MetaDest::Cond(expect)) => {
+                        let result = self.stack[call.slot].is_truthy();
+                        self.finish_cond(&mut f, result, expect)?;
+                    }
+                }
+                self.run(f, if call.want.is_none() { end } else { 0 })
+            }
+            // it paused again
+            Err(t) if t.yielding => {
+                if let Some(inside) = &mut self.heap.thread_mut(self.current).inside {
+                    inside.meta = meta;
+                }
+                self.frames.push(f);
+                Err(t)
+            }
+            Err(t) if !t.catchable => Err(t),
+            Err(t) => self.land(f, call, t),
+        }
+    }
+
     /// Raises `value` at the call frame `f` is parked in, then carries on from
     /// wherever that lands.
-    fn raise_parked(&mut self, mut f: Frame, parked: Parked, value: Value) -> Result<Rets, Thrown> {
+    fn raise_parked(&mut self, f: Frame, parked: Parked, value: Value) -> Result<Rets, Thrown> {
         // the frame resumes after the call, so the call is the one before
         let pc = f.pc().saturating_sub(1);
         let error = self.error_at(&f, pc, String::new());
         // level 1 so a string gets the call's position, like error("msg")
         let thrown = self.raise(error, NativeError::Raise { value, level: 1 }, 0);
+        self.land(f, parked, thrown)
+    }
+
+    /// The call frame `f` is parked in failed with `thrown`. Carries on from
+    /// whatever catches it.
+    fn land(&mut self, mut f: Frame, parked: Parked, thrown: Thrown) -> Result<Rets, Thrown> {
         let mut top = 0;
         match parked.catch {
             Catch::None => self.unwind(&mut f, &mut top, thrown)?,
@@ -444,40 +552,94 @@ impl Vm {
 
     /// Parks the running thread before the instruction at `pc` of the frame
     /// that's dispatching, the way a yield parks it after a call.
-    pub(crate) fn pause_at(&mut self, pc: usize, why: Pause) -> Result<(), Thrown> {
+    pub(crate) fn pause_at(
+        &mut self,
+        pc: usize,
+        why: Pause,
+        event: Option<DebugEvent>,
+    ) -> Result<(), Thrown> {
         self.yielded = Rets::new();
+        self.pausing = true;
         // `run` fills in the top
-        self.yield_dest = Some(Pending::At { pc, top: 0, why });
+        self.yield_dest = Some(Pending::At {
+            pc,
+            top: 0,
+            why,
+            event,
+        });
         Err(Thrown::yield_signal())
     }
 
-    /// Whether the running thread could pause right here, or why not.
-    pub(crate) fn can_pause(&self) -> Result<(), String> {
-        if self.current == self.main_thread {
-            return Err("the main thread can't be paused, run it as a task instead".into());
+    /// The running thread's `resume` call came back since `co` paused, so this
+    /// one pauses there too.
+    #[cold]
+    fn pause_inside(
+        &mut self,
+        f: &Frame,
+        pc: usize,
+        co: ThreadRef,
+        special: Special,
+        call: Parked,
+        why: Pause,
+    ) -> Thrown {
+        // killed by the hook that parked `co`. nothing's left to pick that up
+        if let Err(t) = self.stop_at_pause(f, pc) {
+            self.end_parked(co, ThreadEnd::Killed);
+            return t;
         }
-        let t = self.heap.thread(self.current);
-        if !t.by_host {
-            return Err(
-                "a coroutine a script resumed can't be paused, only one the host resumed".into(),
-            );
-        }
-        if self.depth != t.base_depth {
-            return Err(match self.native_in_the_way() {
-                Some(name) => {
-                    format!("can't pause here: '{name}' called this and can't be paused partway")
-                }
-                None => "can't pause here: a native called this and can't be paused partway".into(),
-            });
-        }
-        Ok(())
+        self.heap.thread_mut(self.current).inside = Some(Box::new(Inside {
+            co,
+            special,
+            call,
+            meta: None,
+        }));
+        self.yield_dest = Some(Pending::Inside(why));
+        Thrown::yield_signal()
     }
 
-    /// Why thread `t` is waiting, if something paused it instead of it
-    /// yielding (`None` for a yield, or if it's not waiting at all).
+    /// Whether the running thread could pause right here (along with every one
+    /// waiting on it, up to the one the host resumed), or why not.
+    pub(crate) fn can_pause(&self) -> Result<(), String> {
+        let (mut t, mut depth) = (self.current, self.depth);
+        let mut outer = self.resumers.iter().rev();
+        loop {
+            if t == self.main_thread {
+                return Err("the main thread can't be paused, run it as a task instead".into());
+            }
+            let th = self.heap.thread(t);
+            if th.mark != Mark::None {
+                return Err("can't pause here: the host is stopping this thread".into());
+            }
+            if th.base_depth != depth {
+                let native = if t == self.current {
+                    self.native_in_the_way()
+                } else {
+                    self.native_in(&th.state.frames, &th.state.stack)
+                };
+                return Err(match native {
+                    Some(name) => format!(
+                        "can't pause here: '{name}' called this and can't be paused partway"
+                    ),
+                    None => {
+                        "can't pause here: a native called this and can't be paused partway".into()
+                    }
+                });
+            }
+            if th.by_host {
+                return Ok(());
+            }
+            // a `resume` in its dispatch loop nests exactly one deeper
+            depth = th.base_depth - 1;
+            t = *outer.next().expect("a running coroutine's resumer");
+        }
+    }
+
+    /// Why thread `t` is waiting, if something paused it (or a coroutine it
+    /// resumed) instead of it yielding (`None` for a yield, or if it's not
+    /// waiting at all).
     pub fn thread_paused(&self, t: ThreadRef) -> Option<Pause> {
         match self.heap.thread(t).state.pending {
-            Some(Pending::At { why, .. }) => Some(why),
+            Some(Pending::At { why, .. } | Pending::Inside(why)) => Some(why),
             _ => None,
         }
     }
@@ -522,14 +684,24 @@ impl Vm {
     /// calls back into scripts parks its caller in `frames`, and that
     /// frame's last instruction is the call, with the native in its slot.
     fn native_in_the_way(&self) -> Option<Rc<str>> {
-        self.frames.iter().rev().find_map(|f| {
+        self.native_in(&self.frames, &self.stack)
+    }
+
+    /// The same for any thread's frames and stack.
+    fn native_in(&self, frames: &[Frame], stack: &[Value]) -> Option<Rc<str>> {
+        frames.iter().rev().find_map(|f| {
             // placeholders sit at pc 0
             let ins = *f.cl.proto.code.get(f.pc().checked_sub(1)?)?;
             if !matches!(ins.op()?, Op::Call | Op::TailCall | Op::TForCall) {
                 return None;
             }
-            match self.stack.get(f.base() + usize::from(ins.a()))? {
+            match stack.get(f.base() + usize::from(ins.a()))? {
                 Value::Function(r) => match self.heap.function(*r) {
+                    // a coroutine it resumed is another thread, not in the way
+                    Function::Native(Native {
+                        special: Some(Special::Resume | Special::Wrapped),
+                        ..
+                    }) => None,
                     Function::Native(n) => Some(n.name.clone()),
                     Function::Lua(_) => None,
                 },
@@ -539,17 +711,21 @@ impl Vm {
     }
 
     /// `coroutine.resume(co, ...)` or a `coroutine.wrap` function, called from
-    /// `f`. Returns the results to put at the call's slot.
+    /// `f` with its arguments above `slot`. Returns the results to put where
+    /// `call` says, which is also where they go if it pauses on the way.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     pub(crate) fn resume_from(
         &mut self,
         f: &mut Frame,
         pc: usize,
         special: Special,
         bound: Value,
-        func_slot: usize,
+        slot: usize,
         nargs: usize,
+        call: Parked,
     ) -> Result<Rets, Thrown> {
-        let args = &self.stack[func_slot + 1..func_slot + 1 + nargs];
+        let args = &self.stack[slot + 1..slot + 1 + nargs];
         let (co, args) = match special {
             Special::Wrapped => (bound, Rets::from_slice(args)),
             _ => (
@@ -561,13 +737,64 @@ impl Vm {
             let m = resume_arg_error(co, nargs);
             return Err(self.throw(f, pc, m));
         };
-        self.heap.thread_mut(co).by_host = false;
+        self.resume_in(f, pc, special, co, &args, Resumer::Script, call)
+    }
+
+    /// [`resume_from`](Self::resume_from) for a `pcall` or `xpcall` right
+    /// around the call. Out of line so the plain one stays in the call path.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(crate) fn resume_caught(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        special: Special,
+        bound: Value,
+        slot: usize,
+        nargs: usize,
+        call: Parked,
+    ) -> Result<Rets, Thrown> {
+        self.resume_from(f, pc, special, bound, slot, nargs, call)
+    }
+
+    /// The part of a `resume` call that's the same whether `f` is making it or
+    /// picking it up again after a pause.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn resume_in(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        special: Special,
+        co: ThreadRef,
+        args: &[Value],
+        by: Resumer,
+        call: Parked,
+    ) -> Result<Rets, Thrown> {
         // the caller waits in `frames` (now part of its thread's state), where
         // the collector and tracebacks can see it
         let placeholder = self.placeholder_frame(f.closure);
         self.frames.push(std::mem::replace(f, placeholder));
-        let outcome = self.resume_thread(co, &args);
+        let outcome = if by == Resumer::Outer && self.heap.thread(co).status == CoStatus::Dead {
+            // same as if it got killed while it ran
+            Ok(Err(self.killed_thrown(co)))
+        } else {
+            self.resume_thread(co, args, by)
+        };
         *f = self.frames.pop().expect("resume's caller");
+        match &outcome {
+            Ok(Ok(_)) if self.pausing => {
+                if let Some(why) = self.thread_paused(co) {
+                    return Err(self.pause_inside(f, pc, co, special, call, why));
+                }
+            }
+            // too deep to pick it up from here, and nothing else can
+            Err(_) if by == Resumer::Outer => {
+                self.raise_on_resume = None;
+                self.end_parked(co, ThreadEnd::Killed);
+            }
+            _ => {}
+        }
         // a resumer killed while it waited dies at its next charge, since
         // budget slices are one charge long while a kill's waiting
         self.finish_resume(special, outcome)
@@ -595,7 +822,7 @@ impl Vm {
             let m = resume_arg_error(co, nargs);
             return Err(self.throw_here(m));
         };
-        let outcome = self.resume_thread(co, &args);
+        let outcome = self.resume_thread(co, &args, Resumer::Script);
         if self.current_mark() == Mark::Kill {
             return Err(self.stop_thrown(None));
         }
@@ -721,9 +948,15 @@ impl Vm {
     }
 
     /// A parked (or dead) thread dies on the spot: its upvalues close, its
-    /// frames go, and none of its code runs.
+    /// frames go, and none of its code runs. If it's paused inside a coroutine
+    /// it resumed, that one goes too, since nothing else can pick it up.
     fn end_parked(&mut self, t: ThreadRef, end: ThreadEnd) {
         let st = self.heap.unpark_thread(t);
+        if let Some(inside) = self.heap.thread_mut(t).inside.take()
+            && self.heap.thread(inside.co).status == CoStatus::Suspended
+        {
+            self.end_parked(inside.co, end);
+        }
         for (i, u) in &st.open_upvalues {
             let i = *i;
             let v = st.stack.get(i).copied().unwrap_or(Value::Nil);
@@ -782,6 +1015,20 @@ impl Vm {
         t.catchable = false;
         t.value = Value::String(self.heap.intern(m));
         self.drain_slice();
+        t
+    }
+
+    /// What resuming `co` gives whoever was paused around it, when it got
+    /// killed in the meantime.
+    #[cold]
+    fn killed_thrown(&mut self, co: ThreadRef) -> Thrown {
+        let m = match self.heap.thread(co).end {
+            Some(ThreadEnd::Cancelled) => CANCELLED,
+            _ => KILLED,
+        };
+        let mut t = self.throw_here(m.into());
+        t.catchable = false;
+        t.value = Value::String(self.heap.intern(m));
         t
     }
 

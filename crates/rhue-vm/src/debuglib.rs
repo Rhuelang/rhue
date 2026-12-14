@@ -180,9 +180,7 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 Facts {
                     source: vm.source_of(&f.cl).name.to_string(),
                     line: f64::from(proto.source.line(span.start)),
-                    name: (!f.is_main)
-                        .then(|| proto.name.as_ref().map(|n| n.to_string()))
-                        .flatten(),
+                    name: proto.name.as_ref().map(|n| n.to_string()),
                     params: proto.num_params,
                     vararg: proto.is_vararg,
                     func: Value::Function(f.closure),
