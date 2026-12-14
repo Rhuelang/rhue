@@ -17,7 +17,8 @@
 //! **Parking.** In a task the host resumed, [`DebugCtx::park`] stops the
 //! thread right where the hook fired, and the host's next resume picks up at
 //! the same instruction without telling the hook about it again. That's how a
-//! debugger stops at a breakpoint without blocking the host.
+//! debugger stops at a breakpoint without blocking the host. In a coroutine the
+//! script resumed, everything waiting on it stops too.
 
 use std::rc::Rc;
 
@@ -107,9 +108,9 @@ pub(crate) struct HookState {
     pub(crate) reported: Option<(usize, usize, DebugEvent)>,
     /// The hook asked to park the thread when it returns.
     pub(crate) park: bool,
-    /// A thread the hook parked at (frame depth, pc) just picked up there, so
-    /// that instruction doesn't get reported twice.
-    pub(crate) skip: Option<(usize, usize)>,
+    /// A thread the hook parked at (frame depth, pc) just picked up there, and
+    /// this is the event that doesn't get reported twice.
+    pub(crate) skip: Option<(usize, usize, DebugEvent)>,
 }
 
 impl Vm {
@@ -139,23 +140,21 @@ impl Vm {
         pc: usize,
     ) -> Option<DebugEvent> {
         let mask = self.hooks.mask;
-        if let Some(skip) = self.hooks.skip.take()
-            && skip == (self.frames.len(), pc)
-        {
-            if mask.line {
-                self.line_due(proto, pc);
-            }
-            self.hooks.reported = None;
-            return None;
-        }
+        // an instruction reports its call, then its line, then its return, so
+        // a parked one goes on from the event it parked on
+        let parked = match self.hooks.skip.take() {
+            Some((depth, at, event)) if (depth, at) == (self.frames.len(), pc) => Some(event),
+            _ => None,
+        };
         if mask.line
             && let Some(line) = self.line_due(proto, pc)
+            && !matches!(parked, Some(DebugEvent::Line(_) | DebugEvent::Return))
         {
             return Some(DebugEvent::Line(line));
         }
         if mask.ret && proto.code.get(pc).and_then(|i| i.op()) == Some(rhue_bytecode::Op::Return) {
             let key = (self.frames.len(), pc, DebugEvent::Return);
-            if self.hooks.reported == Some(key) {
+            if parked == Some(DebugEvent::Return) || self.hooks.reported == Some(key) {
                 self.hooks.reported = None;
                 return None;
             }
@@ -218,7 +217,7 @@ impl Vm {
         }
         if park {
             self.stop_at_pause(f, pc)?;
-            return self.pause_at(pc, crate::Pause::Hook);
+            return self.pause_at(pc, crate::Pause::Hook, Some(event));
         }
         Ok(())
     }
@@ -239,9 +238,10 @@ impl DebugCtx<'_> {
     /// host gets control back. The host's next resume picks up at the same
     /// instruction (whatever it's resumed with gets dropped), and
     /// [`Vm::thread_paused`] says [`Pause::Hook`](crate::Pause::Hook) until
-    /// then. Only works in a coroutine the host resumed, running at its base
-    /// (not inside a native's callback), otherwise it's `Err` saying why and
-    /// nothing happens.
+    /// then. In a coroutine a script resumed, whatever's waiting on it stops
+    /// too, up to the one the host resumed (that's the one to resume again).
+    /// Doesn't work on the main thread or inside a native's callback, then it's
+    /// `Err` saying why and nothing happens.
     pub fn park(&mut self) -> Result<(), String> {
         self.vm.can_pause()?;
         self.vm.hooks.park = true;
@@ -268,7 +268,7 @@ impl DebugCtx<'_> {
         let pc = f.pc().saturating_sub(1);
         let span = f.cl.proto.spans.get(pc).copied().unwrap_or_default();
         Some(FrameInfo {
-            function: if f.is_main {
+            function: if f.cl.main {
                 "<main>".to_string()
             } else {
                 f.cl.proto.display_name().to_string()
