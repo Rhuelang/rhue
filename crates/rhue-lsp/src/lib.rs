@@ -24,9 +24,10 @@ use std::rc::Rc;
 
 use crate::uri::UriExt;
 use lsp_types::{
-    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, Hover, HoverContents,
-    Location, MarkupContent, MarkupKind, ParameterInformation, ParameterLabel, Position, Range,
-    SignatureHelp, SignatureInformation, TextEdit, Uri, WorkspaceEdit,
+    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, DiagnosticTag, Hover,
+    HoverContents, Location, MarkupContent, MarkupKind, NumberOrString, ParameterInformation,
+    ParameterLabel, Position, Range, SignatureHelp, SignatureInformation, TextEdit, Uri,
+    WorkspaceEdit,
 };
 use rhue::{Analysis, Engine, Outline, Span, TypeMode};
 
@@ -116,6 +117,8 @@ pub struct Docs {
     /// `rhue.definitions` setting (see [`definitions_setting`]). Empty means
     /// the `*.d.rhue` files at the top of each workspace folder.
     pub definitions: Vec<PathBuf>,
+    /// Lints the `rhue.nolint` setting turns off (see [`nolint_setting`]).
+    pub nolint: Vec<rhue::Lint>,
     stats: Rc<Stats>,
 }
 
@@ -221,6 +224,13 @@ impl Docs {
     /// changed). Returns the open documents, which all get checked again.
     pub fn set_definitions(&mut self, files: Vec<PathBuf>) -> Vec<Uri> {
         self.definitions = files;
+        self.forget_all()
+    }
+
+    /// Turns off these lints from now on (the setting changed). Returns the
+    /// open documents, which all get checked again.
+    pub fn set_nolint(&mut self, lints: Vec<rhue::Lint>) -> Vec<Uri> {
+        self.nolint = lints;
         self.forget_all()
     }
 
@@ -363,6 +373,9 @@ impl Docs {
     fn new_engine(&self, uri: &Uri) -> (Engine, Deps) {
         let mut engine = Engine::new();
         engine.set_default_type_mode(TypeMode::NonStrict);
+        for lint in &self.nolint {
+            engine.set_lint(*lint, false);
+        }
         // a broken one gets reported when it's open, the rest still count
         for path in self.definition_files() {
             if let Some(text) = self.text_at(&path) {
@@ -452,6 +465,27 @@ pub fn definitions_setting(
     )
 }
 
+/// The lints a client's settings turn off for the whole project, `{ "rhue":
+/// { "nolint": ["unused", ...] } }` (or just `{ "nolint": ... }`), by code.
+/// `None` if the settings don't say.
+pub fn nolint_setting(settings: &serde_json::Value) -> Option<Vec<rhue::Lint>> {
+    let v = settings
+        .get("rhue")
+        .and_then(|r| r.get("nolint"))
+        .or_else(|| settings.get("nolint"))?;
+    let codes: Vec<&str> = match v {
+        serde_json::Value::String(s) => vec![s.as_str()],
+        serde_json::Value::Array(a) => a.iter().filter_map(|c| c.as_str()).collect(),
+        _ => return None,
+    };
+    Some(
+        codes
+            .into_iter()
+            .filter_map(rhue::Lint::from_code)
+            .collect(),
+    )
+}
+
 fn to_lsp(idx: &LineIndex<'_>, d: &rhue::Diagnostic) -> Diagnostic {
     let mut message = d.message.clone();
     for note in d.notes.iter().chain(&d.help) {
@@ -465,8 +499,17 @@ fn to_lsp(idx: &LineIndex<'_>, d: &rhue::Diagnostic) -> Diagnostic {
             rhue::Severity::Warning => DiagnosticSeverity::WARNING,
             _ => DiagnosticSeverity::INFORMATION,
         }),
+        code: d.code.map(|c| NumberOrString::String(c.to_string())),
         source: Some("rhue".into()),
         message,
+        // editors fade unused code and strike through deprecated names
+        tags: match d.code {
+            Some("unused" | "unused-parameter" | "unreachable") => {
+                Some(vec![DiagnosticTag::UNNECESSARY])
+            }
+            Some("deprecated") => Some(vec![DiagnosticTag::DEPRECATED]),
+            _ => None,
+        },
         ..Diagnostic::default()
     }
 }
@@ -488,18 +531,11 @@ fn contains(span: Span, offset: usize) -> bool {
     (span.start as usize) <= offset && offset <= span.end as usize
 }
 
-fn smallest<T>(items: impl Iterator<Item = (Span, T)>, offset: usize) -> Option<(Span, T)> {
-    items
-        .filter(|(s, _)| contains(*s, offset))
-        .min_by_key(|(s, _)| (s.end - s.start, s.start))
-}
-
 /// The type of what's under the cursor, a name or the smallest expression.
 pub fn hover(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Option<Hover> {
     let idx = LineIndex::new(text);
-    let offset = idx.offset(pos);
     let analysis = docs.analyze(uri, text);
-    let (span, ty) = smallest(analysis.types.iter().map(|(s, t)| (*s, t.clone())), offset)?;
+    let (span, ty) = analysis.type_at(idx.offset(pos))?;
     let snippet = &text[span.start as usize..span.end as usize];
     let is_name = !snippet.is_empty()
         && snippet
@@ -509,7 +545,7 @@ pub fn hover(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Option<Hover>
     let shown = if is_name {
         format!("{snippet}: {ty}")
     } else {
-        ty
+        ty.to_string()
     };
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
@@ -549,21 +585,8 @@ pub fn definition(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Option<L
     if let Some(l) = crossfile::definition(docs, uri, text, offset) {
         return Some(l);
     }
-    let analysis = docs.analyze(uri, text);
-    let decl = declaration_at(&analysis, offset)?;
+    let decl = docs.analyze(uri, text).declaration_at(offset)?;
     Some(Location::new(uri.clone(), idx.range(decl)))
-}
-
-fn declaration_at(analysis: &rhue::Analysis, offset: usize) -> Option<Span> {
-    smallest(analysis.refs.iter().copied(), offset)
-        .map(|(_, decl)| decl)
-        .or_else(|| {
-            analysis
-                .locals
-                .iter()
-                .find(|(_, s)| contains(*s, offset))
-                .map(|(_, s)| *s)
-        })
 }
 
 /// Every use of the local under the cursor (and its declaration), or of the
@@ -572,144 +595,44 @@ pub fn references(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Vec<Loca
     let idx = LineIndex::new(text);
     let offset = idx.offset(pos);
     let across = crossfile::references(docs, uri, text, offset);
-    let analysis = docs.analyze(uri, text);
-    let Some(decl) = declaration_at(&analysis, offset) else {
-        return across.unwrap_or_default();
-    };
-    // a local a module returns as a field (`return { f = f }`), so both
-    if let Some(mut across) = across {
-        for s in analysis
-            .refs
-            .iter()
-            .filter(|(_, d)| *d == decl)
-            .map(|(s, _)| *s)
-        {
-            across.push(Location::new(uri.clone(), idx.range(s)));
-        }
-        dedup(&mut across);
-        return across;
-    }
-    let mut spans: Vec<Span> = vec![decl];
-    spans.extend(
-        analysis
-            .refs
-            .iter()
-            .filter(|(_, d)| *d == decl)
-            .map(|(s, _)| *s),
-    );
-    spans.sort_by_key(|s| (s.start, s.end));
-    spans.dedup();
-    spans
+    let local: Vec<Location> = docs
+        .analyze(uri, text)
+        .references(offset)
         .into_iter()
         .map(|s| Location::new(uri.clone(), idx.range(s)))
-        .collect()
-}
-
-const KEYWORDS: &[&str] = &[
-    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for",
-    "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
-    "type", "typeof", "until", "while",
-];
-
-fn kind_of(ty: &str) -> CompletionItemKind {
-    if ty.starts_with('(') || ty.starts_with('<') {
-        CompletionItemKind::FUNCTION
-    } else {
-        CompletionItemKind::VARIABLE
+        .collect();
+    match across {
+        // a local a module returns as a field (`return { f = f }`), so both
+        Some(mut across) => {
+            across.extend(local);
+            dedup(&mut across);
+            across
+        }
+        None => local,
     }
 }
 
 /// What can go at the cursor: members after `expr.` / `expr:`, otherwise locals
 /// declared above, globals and keywords.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "positions in a source, capped at 4 GiB by the lexer"
-)]
 pub fn completion(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Vec<CompletionItem> {
-    let idx = LineIndex::new(text);
-    let offset = idx.offset(pos);
-    let word_start = text[..offset]
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map_or(0, |i| i + 1);
-    let trigger = text[..word_start].chars().next_back();
-    let mut engine = docs.engine_for(uri);
-    if let Some(sep @ ('.' | ':')) = trigger {
-        let dot = word_start - 1;
-        // make the code parse: a name after the separator, and call parentheses
-        // (a method needs them, and they make `obj.name` a statement)
-        let mut patched = String::with_capacity(text.len() + 16);
-        patched.push_str(&text[..offset]);
-        if word_start == offset {
-            patched.push_str("__complete");
-        }
-        patched.push_str("()");
-        patched.push_str(&text[offset..]);
-        let analysis = engine.analyze(&patched, Some(dot as u32));
-        return analysis
-            .members
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, ty)| sep == '.' || ty.starts_with('(') || ty.starts_with('<'))
-            .map(|(name, ty)| CompletionItem {
-                kind: Some(if sep == ':' {
-                    CompletionItemKind::METHOD
-                } else if ty.starts_with('(') || ty.starts_with('<') {
-                    CompletionItemKind::FUNCTION
-                } else {
-                    CompletionItemKind::FIELD
-                }),
-                label: name,
-                detail: Some(ty),
-                ..CompletionItem::default()
-            })
-            .collect();
-    }
-    drop(engine);
-    let mut analysis = docs.analyze(uri, text);
-    if analysis.locals.is_empty() && !analysis.diagnostics.is_empty() {
-        // half-edited code that doesn't parse, try with a name at the cursor
-        let patched = format!("{}__complete{}", &text[..offset], &text[offset..]);
-        let retry = docs.engine_for(uri).analyze(&patched, None);
-        if !retry.locals.is_empty() {
-            analysis = Rc::new(retry);
-        }
-    }
-    let types: HashMap<Span, &String> = analysis.types.iter().map(|(s, t)| (*s, t)).collect();
-    let mut items: Vec<CompletionItem> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (name, span) in analysis.locals.iter().rev() {
-        if (span.start as usize) < word_start && seen.insert(name.clone()) {
-            let ty = types.get(span).map(|t| (*t).clone());
-            items.push(CompletionItem {
-                kind: Some(ty.as_deref().map_or(CompletionItemKind::VARIABLE, kind_of)),
-                label: name.clone(),
-                detail: ty,
-                ..CompletionItem::default()
-            });
-        }
-    }
-    for (name, ty) in &analysis.globals {
-        if seen.insert(name.clone()) {
-            items.push(CompletionItem {
-                kind: Some(if ty.starts_with('{') {
-                    CompletionItemKind::MODULE
-                } else {
-                    kind_of(ty)
-                }),
-                label: name.clone(),
-                detail: Some(ty.clone()),
-                ..CompletionItem::default()
-            });
-        }
-    }
-    for kw in KEYWORDS {
-        items.push(CompletionItem {
-            kind: Some(CompletionItemKind::KEYWORD),
-            label: kw.to_string(),
+    let offset = LineIndex::new(text).offset(pos);
+    docs.engine_for(uri)
+        .completions("", text, offset)
+        .into_iter()
+        .map(|c| CompletionItem {
+            kind: Some(match c.kind {
+                rhue::CompletionKind::Function => CompletionItemKind::FUNCTION,
+                rhue::CompletionKind::Method => CompletionItemKind::METHOD,
+                rhue::CompletionKind::Field => CompletionItemKind::FIELD,
+                rhue::CompletionKind::Module => CompletionItemKind::MODULE,
+                rhue::CompletionKind::Keyword => CompletionItemKind::KEYWORD,
+                _ => CompletionItemKind::VARIABLE,
+            }),
+            label: c.name,
+            detail: c.ty,
             ..CompletionItem::default()
-        });
-    }
-    items
+        })
+        .collect()
 }
 
 /// The whole document formatted (`None` if it doesn't parse or is already
@@ -736,38 +659,14 @@ pub fn formatting(text: &str, insert_spaces: bool, tab_size: u32) -> Option<Vec<
 /// The name a rename at the cursor would change, a local or nothing.
 pub fn prepare_rename(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Option<Range> {
     let idx = LineIndex::new(text);
-    let offset = idx.offset(pos);
-    let analysis = docs.analyze(uri, text);
-    declaration_at(&analysis, offset)?;
-    let span = smallest(analysis.refs.iter().map(|(s, _)| (*s, ())), offset)
-        .map(|(s, _)| s)
-        .or_else(|| {
-            analysis
-                .locals
-                .iter()
-                .find(|(_, s)| contains(*s, offset))
-                .map(|(_, s)| *s)
-        })?;
+    let span = docs.analyze(uri, text).local_name_at(idx.offset(pos))?;
     Some(idx.range(span))
-}
-
-fn is_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !KEYWORDS.contains(&name)
 }
 
 /// Renames the local under the cursor everywhere it's used. Refused for globals
 /// and fields (other files might use them), for names that aren't identifiers,
 /// and when the new name would change what some name points at (shadowing, or
 /// getting shadowed by, another variable).
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "positions in a source, capped at 4 GiB by the lexer"
-)]
 pub fn rename(
     docs: &Docs,
     uri: &Uri,
@@ -775,69 +674,13 @@ pub fn rename(
     pos: Position,
     new_name: &str,
 ) -> Result<WorkspaceEdit, String> {
-    if !is_identifier(new_name) {
-        return Err(format!("`{new_name}` isn't a valid name"));
-    }
     let idx = LineIndex::new(text);
-    let offset = idx.offset(pos);
-    let analysis = docs.analyze(uri, text);
-    let mut engine = docs.engine_for(uri);
-    let decl = declaration_at(&analysis, offset)
-        .ok_or("only locals can be renamed (globals and fields may be used elsewhere)")?;
-    let mut sites: Vec<Span> = vec![decl];
-    sites.extend(
-        analysis
-            .refs
-            .iter()
-            .filter(|(_, d)| *d == decl)
-            .map(|(s, _)| *s),
-    );
-    sites.sort_by_key(|s| s.start);
-    sites.dedup();
-
-    // apply the edit and make sure every name still means what it did
-    let mut renamed = String::with_capacity(text.len());
-    let mut last = 0;
-    for s in &sites {
-        renamed.push_str(&text[last..s.start as usize]);
-        renamed.push_str(new_name);
-        last = s.end as usize;
-    }
-    renamed.push_str(&text[last..]);
-    let old_len = sites[0].end - sites[0].start;
-    let delta = new_name.len() as i64 - old_len as i64;
-    let shift = |off: u32| -> u32 {
-        let before = sites.iter().filter(|s| s.start < off).count() as i64;
-        (off as i64 + delta * before) as u32
-    };
-    let moved = |s: Span| -> Span {
-        let start = shift(s.start);
-        let end = if sites.iter().any(|x| x.start == s.start) {
-            start + new_name.len() as u32
-        } else {
-            shift(s.end)
-        };
-        Span::new(start, end)
-    };
-    let mut expected: Vec<(Span, Span)> = analysis
-        .refs
-        .iter()
-        .map(|(r, d)| (moved(*r), moved(*d)))
-        .collect();
-    let after = engine.analyze(&renamed, None);
-    let mut actual = after.refs.clone();
-    expected.sort_by_key(|(r, d)| (r.start, r.end, d.start));
-    actual.sort_by_key(|(r, d)| (r.start, r.end, d.start));
-    expected.dedup();
-    actual.dedup();
-    if expected != actual {
-        return Err(format!(
-            "renaming to `{new_name}` would change what another name refers to"
-        ));
-    }
-    let edits = sites
-        .iter()
-        .map(|s| TextEdit::new(idx.range(*s), new_name.to_string()))
+    let edits = docs
+        .engine_for(uri)
+        .rename("", text, idx.offset(pos), new_name)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(s, name)| TextEdit::new(idx.range(s), name))
         .collect();
     Ok(WorkspaceEdit {
         changes: Some(HashMap::from([(uri.clone(), edits)])),
@@ -845,246 +688,42 @@ pub fn rename(
     })
 }
 
-/// The innermost unclosed `(` before `offset`, and how many top-level commas
-/// come after it (skipping strings, comments and nested brackets).
-fn open_call(text: &str, offset: usize) -> Option<(usize, u32)> {
-    let b = text.as_bytes();
-    let mut stack: Vec<(u8, usize, u32)> = Vec::new();
-    let mut i = 0;
-    let long_bracket = |i: usize| -> Option<(usize, usize)> {
-        // `[==[` at i, returns (level, length of the opener)
-        if b.get(i) != Some(&b'[') {
-            return None;
-        }
-        let mut j = i + 1;
-        while b.get(j) == Some(&b'=') {
-            j += 1;
-        }
-        (b.get(j) == Some(&b'[')).then(|| (j - i - 1, j - i + 1))
-    };
-    let skip_long = |from: usize, level: usize| -> usize {
-        let close = format!("]{}]", "=".repeat(level));
-        text[from..]
-            .find(&close)
-            .map_or(text.len(), |k| from + k + close.len())
-    };
-    while i < offset.min(b.len()) {
-        match b[i] {
-            b'-' if b.get(i + 1) == Some(&b'-') => {
-                if let Some((level, len)) = long_bracket(i + 2) {
-                    i = skip_long(i + 2 + len, level);
-                } else {
-                    i = text[i..].find('\n').map_or(text.len(), |k| i + k);
-                }
-                continue;
-            }
-            q @ (b'"' | b'\'' | b'`') => {
-                i += 1;
-                while i < b.len() && b[i] != q && b[i] != b'\n' {
-                    if b[i] == b'\\' {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-            }
-            b'[' => {
-                if let Some((level, len)) = long_bracket(i) {
-                    i = skip_long(i + len, level);
-                    continue;
-                }
-                stack.push((b'[', i, 0));
-            }
-            c @ (b'(' | b'{') => stack.push((c, i, 0)),
-            b')' | b']' | b'}' => {
-                stack.pop();
-            }
-            b',' => {
-                if let Some(top) = stack.last_mut() {
-                    top.2 += 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if i > offset {
-        return None; // inside a string or comment
-    }
-    let (_, at, commas) = stack.pop().filter(|(c, _, _)| *c == b'(')?;
-    Some((at, commas))
-}
-
-/// Splits `(a, b) -> r` (or `<T>(a) -> r`) into its parameters and the rest.
-fn split_function_type(ty: &str) -> Option<(Vec<String>, String)> {
-    let mut s = ty.trim();
-    if s.starts_with('<') {
-        let mut depth = 0;
-        let end = s.char_indices().find(|&(_, c)| {
-            match c {
-                '<' => depth += 1,
-                '>' => depth -= 1,
-                _ => {}
-            }
-            depth == 0
-        })?;
-        s = &s[end.0 + 1..];
-    }
-    let s = s.strip_prefix('(')?;
-    let mut depth = 0;
-    let mut params = Vec::new();
-    let mut start = 0;
-    for (i, c) in s.char_indices() {
-        match c {
-            '(' | '{' | '[' | '<' => depth += 1,
-            ')' if depth == 0 => {
-                let last = s[start..i].trim();
-                if !last.is_empty() {
-                    params.push(last.to_string());
-                }
-                let rest = s[i + 1..].trim();
-                return Some((params, rest.to_string()));
-            }
-            ')' | '}' | ']' | '>' => depth -= 1,
-            ',' if depth == 0 => {
-                params.push(s[start..i].trim().to_string());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// The parameter names of the function `callee` is defined as in `text`
-/// (`function callee(...)`, `local function callee(...)` or `callee =
-/// function(...)`), if it is one.
-fn parameter_names(text: &str, callee: &str) -> Option<Vec<String>> {
-    let defs = [
-        format!("function {callee}("),
-        format!("{callee} = function("),
-    ];
-    let open = defs.iter().find_map(|d| {
-        text.match_indices(d.as_str())
-            .find(|(i, _)| {
-                !text[..*i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':')
-            })
-            .map(|(i, _)| i + d.len())
-    })?;
-    let close = open + text[open..].find(')')?;
-    let names = text[open..close]
-        .split(',')
-        .map(|p| p.split(':').next().unwrap_or("").trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect();
-    Some(names)
-}
-
-/// The signature of the call the cursor's in, with the argument it's at.
+/// The signatures of the call the cursor's in, with the argument it's at.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "positions in a source, capped at 4 GiB by the lexer"
+    reason = "positions in a short label or a source capped at 4 GiB"
 )]
 pub fn signature_help(docs: &Docs, uri: &Uri, text: &str, pos: Position) -> Option<SignatureHelp> {
-    let idx = LineIndex::new(text);
-    let offset = idx.offset(pos);
-    let (paren, commas) = open_call(text, offset)?;
-    let callee_end = text[..paren].trim_end().len();
-    let callee_start = text[..callee_end]
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':'))
-        .map_or(0, |i| i + 1);
-    let callee = &text[callee_start..callee_end];
-    if callee.is_empty() || callee.starts_with(|c: char| c.is_ascii_digit()) {
-        return None;
-    }
-    let sep = callee.rfind(['.', ':']).map(|i| callee_start + i);
-    let method = sep.is_some_and(|i| text.as_bytes()[i] == b':');
-
-    // half-edited calls rarely parse, try a name at the cursor, then a `)`
-    let mut engine = docs.engine_for(uri);
-    let candidates = [
-        text.to_string(),
-        format!("{}__complete{}", &text[..offset], &text[offset..]),
-        format!("{}__complete){}", &text[..offset], &text[offset..]),
-    ];
-    let ty = candidates.iter().find_map(|src| match sep {
-        Some(dot) => {
-            let analysis = engine.analyze(src, Some(dot as u32));
-            let name = &text[dot + 1..callee_end];
-            analysis
-                .members?
-                .into_iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, t)| t)
-        }
-        None => engine
-            .analyze(src, None)
-            .types
-            .into_iter()
-            .find(|(s, _)| s.start as usize == callee_start && s.end as usize == callee_end)
-            .map(|(_, t)| t),
-    })?;
-    let (mut params, rest) = split_function_type(&ty)?;
-    let mut names = parameter_names(text, callee).unwrap_or_default();
-    if method {
-        // `obj:m(...)` passes `obj` as the first parameter
-        if !params.is_empty() {
-            params.remove(0);
-        }
-        if names.first().is_some_and(|n| n == "self") {
-            names.remove(0);
-        }
-    }
-    let labelled: Vec<String> = if names.len() == params.len() {
-        names
-            .iter()
-            .zip(&params)
-            .map(|(n, t)| {
-                if n == "..." {
-                    t.clone()
-                } else {
-                    format!("{n}: {t}")
-                }
-            })
-            .collect()
-    } else {
-        params.clone()
-    };
-    let mut label = format!("{callee}(");
+    let offset = LineIndex::new(text).offset(pos);
+    let help = docs.engine_for(uri).signature_help("", text, offset)?;
     let utf16 = |s: &str| s.encode_utf16().count() as u32;
-    let mut parameters = Vec::new();
-    for (i, p) in labelled.iter().enumerate() {
-        if i > 0 {
-            label.push_str(", ");
-        }
-        let start = utf16(&label);
-        label.push_str(p);
-        parameters.push(ParameterInformation {
-            label: ParameterLabel::LabelOffsets([start, utf16(&label)]),
-            documentation: None,
-        });
-    }
-    label.push(')');
-    if !rest.is_empty() && rest != "-> ()" {
-        label.push(' ');
-        label.push_str(&rest);
-    }
-    let variadic = params.last().is_some_and(|p| p.starts_with("..."));
-    let active = if variadic {
-        commas.min(params.len().saturating_sub(1) as u32)
-    } else {
-        commas
-    };
+    let active = help.active_parameter as u32;
+    let signatures = help
+        .signatures
+        .into_iter()
+        .map(|sig| {
+            let parameters = sig
+                .parameters
+                .iter()
+                .map(|r| ParameterInformation {
+                    label: ParameterLabel::LabelOffsets([
+                        utf16(&sig.label[..r.start]),
+                        utf16(&sig.label[..r.end]),
+                    ]),
+                    documentation: None,
+                })
+                .collect();
+            SignatureInformation {
+                label: sig.label,
+                documentation: None,
+                parameters: Some(parameters),
+                active_parameter: Some(active),
+            }
+        })
+        .collect();
     Some(SignatureHelp {
-        signatures: vec![SignatureInformation {
-            label,
-            documentation: None,
-            parameters: Some(parameters),
-            active_parameter: Some(active),
-        }],
-        active_signature: Some(0),
+        signatures,
+        active_signature: Some(help.active_signature as u32),
         active_parameter: Some(active),
     })
 }

@@ -43,7 +43,7 @@ pub(crate) type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 pub(crate) type PathResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
 
 /// Maps a path of names in a chunk (named first) to the type of what's there.
-pub(crate) type PathTypeResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
+pub(crate) type PathTypeResolver = Rc<dyn Fn(&str, &[&str]) -> rhue_types::PathAnswer>;
 
 /// Maps a value passed to `require` (that isn't a string) to a module name.
 pub(crate) type ValueResolver = Rc<dyn Fn(&Value) -> Option<String>>;
@@ -75,6 +75,8 @@ pub(crate) struct HostState {
     pub environments: Vec<(rhue_vm::TableRef, std::rc::Weak<crate::environment::Shared>)>,
     /// Each class's overloads for each operator, see [`crate::Operator`].
     pub operators: HashMap<(u32, &'static str), crate::operators::Overloads>,
+    /// Lints turned off with [`crate::Engine::set_lint`].
+    pub disabled_lints: HashSet<crate::Lint>,
 }
 
 impl HostState {
@@ -95,6 +97,7 @@ impl HostState {
             checking: HashSet::new(),
             environments: Vec::new(),
             operators: HashMap::new(),
+            disabled_lints: HashSet::new(),
         }
     }
 
@@ -125,6 +128,7 @@ pub(crate) fn check(
     chunk: &Chunk,
     res: &rhue_compiler::resolve::Resolution,
     mode: TypeMode,
+    lints: bool,
 ) -> CheckOutput {
     let mut asked: HashSet<Rc<str>> = HashSet::new();
     let mut paths: HashMap<Vec<Rc<str>>, Option<Rc<str>>> = HashMap::new();
@@ -142,7 +146,12 @@ pub(crate) fn check(
                 env.set_module_path(path.clone(), m.clone());
             }
         }
-        let out = rhue_types::check_chunk(chunk, res, mode, &host(vm).env);
+        // lints only in strict, compiling doesn't want them
+        let out = if lints {
+            rhue_types::lint_chunk(chunk, res, &host(vm).env)
+        } else {
+            rhue_types::check_chunk(chunk, res, mode, &host(vm).env)
+        };
         let mut resolved = false;
         if let Some(resolve) = host(vm).path_resolver.clone() {
             for path in &out.require_paths {
@@ -278,7 +287,7 @@ pub(crate) fn compile_ast(
     let res = rhue_compiler::resolve::resolve(chunk)
         .map_err(|d| Error::new(ErrorKind::Compile, d, file))?;
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
-    let checked = check(vm, &file.name, chunk, &res, mode);
+    let checked = check(vm, &file.name, chunk, &res, mode, false);
     if !checked.errors.is_empty() {
         return Err(Error::new(ErrorKind::Type, checked.errors, file));
     }
@@ -356,7 +365,7 @@ pub(crate) fn analyze(
     };
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
     // learn the types of required modules first
-    check(vm, name, &chunk, &res, mode);
+    check(vm, name, &chunk, &res, mode, false);
     let (out, an) = rhue_types::analyze_chunk(&chunk, &res, mode, &host(vm).env, members_at);
     let mut globals = globals(vm);
     for (n, t) in &out.globals {
@@ -365,10 +374,19 @@ pub(crate) fn analyze(
         }
     }
     let hints = crate::hints::hints(&chunk.body, source, &an.types);
+    let state = host(vm);
     Analysis {
         hints,
         diagnostics: if broken.is_empty() {
-            out.errors
+            let mut d = out.errors;
+            d.extend(crate::lint::lints(
+                source,
+                &res,
+                &state.env,
+                out.lints,
+                &state.disabled_lints,
+            ));
+            d
         } else {
             broken
         },

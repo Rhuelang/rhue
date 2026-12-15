@@ -84,6 +84,10 @@ pub(crate) struct Checker<'a> {
     pub res: Option<&'a Resolution>,
     pub strict: bool,
     pub errors: Vec<Diagnostic>,
+    /// `deprecated` and `unknown-child` lints, see [`CheckOutput::lints`].
+    pub lints: Vec<Diagnostic>,
+    /// Whether to look for lints at all, compiling doesn't want them.
+    pub linting: bool,
     pub locals: HashMap<LocalId, Type>,
     pub layers: Vec<Layer>,
     pub alias_scopes: Vec<HashMap<Rc<str>, Rc<AliasDef>>>,
@@ -201,6 +205,11 @@ pub struct CheckOutput {
     /// `globals` and `returns` as type syntax with the aliases they need,
     /// nothing unrolled (what a module exports, see [`Env::import`]).
     pub export: crate::Exported,
+    /// Lints the checker found whatever the mode: uses of what definitions
+    /// mark `@deprecated` (`deprecated`), and names the host says aren't
+    /// there (`unknown-child`). Only [`lint_chunk`] and [`analyze_chunk`] look
+    /// for them, [`check_chunk`] leaves this empty.
+    pub lints: Vec<Diagnostic>,
 }
 
 /// What editor tooling wants out of a check (see [`analyze_chunk`]).
@@ -223,6 +232,13 @@ pub fn check_chunk(chunk: &Chunk, res: &Resolution, mode: TypeMode, env: &Env) -
     check_inner(&mut c, chunk, res, mode, env)
 }
 
+/// [`check_chunk`] in strict mode that also looks for lints.
+pub fn lint_chunk(chunk: &Chunk, res: &Resolution, env: &Env) -> CheckOutput {
+    let mut c = Checker::new(env, Some(res), true);
+    c.linting = true;
+    check_inner(&mut c, chunk, res, TypeMode::Strict, env)
+}
+
 /// Same as [`check_chunk`], but also records every expression's type, and (with
 /// `members_at`) the members of the expression ending at that byte offset.
 /// Types are always inferred like `--!strict` would (so tooling has them even
@@ -235,13 +251,17 @@ pub fn analyze_chunk(
     members_at: Option<u32>,
 ) -> (CheckOutput, Analysis) {
     let mut c = Checker::new(env, Some(res), true);
+    c.linting = true;
     c.types = Some(Vec::new());
     c.refs = Some(std::cell::RefCell::new(Vec::new()));
     let strict = check_inner(&mut c, chunk, res, TypeMode::Strict, env);
     let out = if mode == TypeMode::Strict {
         strict
     } else {
-        check_chunk(chunk, res, mode, env)
+        CheckOutput {
+            lints: strict.lints,
+            ..check_chunk(chunk, res, mode, env)
+        }
     };
     let types = c.types.take().unwrap_or_default();
     let members = members_at.map(|at| {
@@ -288,6 +308,7 @@ fn check_inner(
             requires: Vec::new(),
             require_paths: Vec::new(),
             export: Default::default(),
+            lints: Vec::new(),
         };
     }
     c.strict = mode == TypeMode::Strict;
@@ -388,6 +409,13 @@ fn check_inner(
         requires: std::mem::take(&mut c.requires),
         require_paths: std::mem::take(&mut c.require_paths),
         export,
+        lints: {
+            // an expression can get checked more than once
+            let mut lints = std::mem::take(&mut c.lints);
+            lints.sort_by_key(|d| (d.primary.span.start, d.primary.span.end));
+            lints.dedup_by(|a, b| a.primary.span == b.primary.span && a.code == b.code);
+            lints
+        },
     }
 }
 
@@ -413,6 +441,8 @@ impl<'a> Checker<'a> {
             res,
             strict,
             errors: Vec::new(),
+            lints: Vec::new(),
+            linting: false,
             locals: HashMap::default(),
             layers: Vec::new(),
             alias_scopes: vec![HashMap::default()],

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::uri::UriExt;
 use lsp_types::{Location, Uri};
-use rhue::{Base, Outline, Span};
+use rhue::{Base, Outline, Required, Span};
 
 use crate::{Docs, LineIndex, contains};
 
@@ -20,12 +20,11 @@ struct Target {
 /// The module a field gets read from, by name, if it is one.
 fn module_of<'a>(o: &'a Outline, base: &'a Base) -> Option<&'a str> {
     match base {
-        Base::Module(m) => Some(m),
-        Base::Local(decl) => o
-            .requires
-            .iter()
-            .find(|(s, _)| s == decl)
-            .map(|(_, m)| m.as_str()),
+        Base::Module(Required::Name(m)) => Some(m),
+        Base::Local(decl) => o.requires.iter().find_map(|(s, m)| match m {
+            Required::Name(m) if s == decl => Some(m.as_str()),
+            _ => None,
+        }),
         _ => None,
     }
 }

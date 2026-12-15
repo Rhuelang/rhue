@@ -201,7 +201,8 @@ local n: number = find().v
 
 #[test]
 fn actions_write_in_inferred_types() {
-    let src = "--!strict\nlocal xs = { 1, 2 }\nlocal function count() return #xs end\n";
+    let src =
+        "--!strict\nlocal xs = { 1, 2 }\nlocal function count() return #xs end\nprint(count())\n";
     let a = actions(src, "xs = ");
     assert_eq!(a[0].0, "Add type annotation `{number}`");
     assert!(a[0].1.contains("local xs: {number} = { 1, 2 }"));

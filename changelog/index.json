@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.12.0.md",
+      "tag": "3.12.0",
+      "title": "Editor features and a linter",
+      "version": "3.12.0",
+      "date": "2026-12-15"
+    },
+    {
       "file": "v3.11.1.md",
       "tag": "3.11.1",
       "title": "Stacks through coroutines",

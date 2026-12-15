@@ -2,7 +2,7 @@
 //! classified tokens, module fields used and defined), inlay hints, and the
 //! fixes the checker attaches to its errors.
 
-use rhue::{Base, Engine, HintKind, SymbolKind, TokenKind};
+use rhue::{Base, Engine, HintKind, Required, SymbolKind, TokenKind};
 
 fn slice(src: &str, s: rhue::Span) -> &str {
     &src[s.start as usize..s.end as usize]
@@ -250,14 +250,14 @@ return M
     let o = rhue::outline(src);
     assert_eq!(o.requires.len(), 1);
     assert_eq!(slice(src, o.requires[0].0), "lib");
-    assert_eq!(o.requires[0].1, "lib");
+    assert_eq!(o.requires[0].1, Required::Name("lib".into()));
     let uses: Vec<String> = o
         .field_uses
         .iter()
         .map(|u| {
             let base = match &u.base {
                 Base::Local(s) => slice(src, *s).to_string(),
-                Base::Module(m) => format!("require({m})"),
+                Base::Module(Required::Name(m)) => format!("require({m})"),
                 _ => unreachable!("a new kind of base"),
             };
             assert_eq!(slice(src, u.span), u.name);
@@ -322,4 +322,39 @@ fn outline_tokens_are_ordered_and_classified() {
         o.symbols.iter().map(|s| s.kind).collect::<Vec<_>>(),
         [SymbolKind::Variable, SymbolKind::Variable]
     );
+}
+
+#[test]
+fn requires_by_path_are_paths() {
+    let src = "local Shared = script.Parent:WaitForChild(\"Shared\")
+local util = require(script.Parent.Util)
+local net = require(Shared.Net)
+local x = require(assert(script:FindFirstChild(\"X\")))
+local moved = script
+moved = game
+local no = require(moved.Thing)
+print(require(script.Other).f, util.g)
+";
+    let o = rhue::outline(src);
+    let path = |p: &[&str]| Required::Path(p.iter().map(|s| (*s).to_string()).collect());
+    let requires: Vec<(&str, Required)> = o
+        .requires
+        .iter()
+        .map(|(s, r)| (slice(src, *s), r.clone()))
+        .collect();
+    assert_eq!(
+        requires,
+        [
+            ("util", path(&["script", "Parent", "Util"])),
+            ("net", path(&["script", "Parent", "Shared", "Net"])),
+            ("x", path(&["script", "X"])),
+        ]
+    );
+    let bases: Vec<(&str, Base)> = o
+        .field_uses
+        .iter()
+        .map(|u| (u.name.as_str(), u.base.clone()))
+        .collect();
+    assert!(bases.contains(&("f", Base::Module(path(&["script", "Other"])))));
+    assert!(bases.contains(&("g", Base::Local(o.requires[0].0))));
 }

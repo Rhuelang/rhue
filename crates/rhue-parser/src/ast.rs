@@ -643,7 +643,15 @@ pub enum Declaration {
         /// `@class(a)` before a `declare function`: parameter `a` names a
         /// class.
         class_param: Option<(Rc<str>, Span)>,
+        /// `@deprecated` before it.
+        deprecated: Option<Deprecated>,
     },
+}
+
+/// `@deprecated`, or `@deprecated("Replacement")` with what to use instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deprecated {
+    pub instead: Option<Rc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -662,6 +670,7 @@ pub enum ClassItem {
         span: Span,
         ty: TypeExpr,
         access: Access,
+        deprecated: Option<Deprecated>,
     },
     /// `function Name(self, a: T): R`. `ty` is the function's type with the
     /// object as its first parameter.
@@ -671,6 +680,7 @@ pub enum ClassItem {
         ty: TypeExpr,
         /// `@class(a)` before it: parameter `a` names a class.
         class_param: Option<(Rc<str>, Span)>,
+        deprecated: Option<Deprecated>,
     },
     /// `[string]: T`, what reading a name that isn't a member gives.
     Index {

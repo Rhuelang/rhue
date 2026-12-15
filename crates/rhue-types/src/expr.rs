@@ -54,6 +54,12 @@ impl Checker<'_> {
                     Some(t) => t,
                     None => {
                         let t = self.global_type(n);
+                        if self.linting
+                            && !self.chunk_globals.contains_key(&n.text)
+                            && let Some(instead) = self.env.deprecated_global(&n.text)
+                        {
+                            self.lint_deprecated(&n.text, instead, n.span);
+                        }
                         self.host_path_type(e, &t).unwrap_or(t)
                     }
                 },
@@ -167,9 +173,13 @@ impl Checker<'_> {
                         let t = self.index_name(&ot, name, e.span);
                         self.suggest_member(from, &ot, name, key.span);
                         self.suggest_assert(from, e.span, object.span);
+                        self.lint_deprecated_member(object, &ot, name, e.span, key.span);
                         if let Some(t) = self.host_path_type(e, &t) {
                             self.errors.truncate(from);
                             return t;
+                        }
+                        if self.linting && self.errors.len() == from {
+                            self.lint_missing_child(e, &ot, name, key.span);
                         }
                         t
                     }
@@ -275,6 +285,7 @@ impl Checker<'_> {
                 let from = self.errors.len();
                 let ft = self.method_type(&ot, method, *method_span);
                 self.suggest_member(from, &ot, method, *method_span);
+                self.lint_deprecated_member(object, &ot, method, *method_span, *method_span);
                 self.suggest_assert(from, *method_span, object.span);
                 let mut p = self.call(&ft, Some(ot.clone()), args, e.span, Some(method));
                 // `FindFirstChildOfClass("Box")` is a `Box?`

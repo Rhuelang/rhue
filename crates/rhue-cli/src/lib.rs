@@ -18,7 +18,7 @@
 //!                          change; `--indent N` uses N spaces, not tabs
 //! options:
 //!   --check                type-check only (strict unless the file says
-//!                          otherwise); don't run
+//!                          otherwise) and lint; don't run
 //!   --definitions FILE     with --check, check against what a host's
 //!                          `.d.rhue` file declares (can be given more
 //!                          than once)
@@ -307,12 +307,18 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        return match engine.check(&name, &src) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprint!("{}", e.render(color));
-                ExitCode::FAILURE
-            }
+        let checked = engine.check(&name, &src);
+        if let Err(e) = &checked {
+            eprint!("{}", e.render(color));
+        }
+        // warnings don't fail the check
+        for lint in engine.lint(&name, &src) {
+            eprint!("{}", lint.render(&name, &src, color));
+        }
+        return if checked.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
 

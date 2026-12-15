@@ -87,18 +87,45 @@ impl ClassType {
     }
 }
 
-/// Gives the type of what's at a path of names, if the host knows.
-type AskPath = Box<dyn Fn(&[&str]) -> Option<String>>;
+/// What a `@deprecated` thing says to use instead, if anything.
+pub(crate) type Instead = Option<Rc<str>>;
+
+/// What the host says is at a path of names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathAnswer {
+    /// Something of this type.
+    Type(String),
+    /// Nothing: the parent's there, and these are its children's names.
+    Missing(Vec<String>),
+    /// It can't tell.
+    Unknown,
+}
+
+impl From<Option<String>> for PathAnswer {
+    fn from(t: Option<String>) -> Self {
+        t.map_or(Self::Unknown, Self::Type)
+    }
+}
+
+/// Gives what's at a path of names, see [`PathAnswer`].
+type AskPath = Box<dyn Fn(&[&str]) -> PathAnswer>;
+
+/// A path's answer, with the type parsed.
+#[derive(Clone)]
+enum Known {
+    Type(Option<Type>),
+    Missing(Rc<[String]>),
+}
 
 /// What the host says paths of names are, for one chunk (see
 /// [`Env::set_path_types`]). Each path gets asked about once.
 pub struct PathTypes {
     ask: AskPath,
-    known: std::cell::RefCell<HashMap<Vec<Rc<str>>, Option<Type>>>,
+    known: std::cell::RefCell<HashMap<Vec<Rc<str>>, Known>>,
 }
 
 impl PathTypes {
-    pub fn new(ask: impl Fn(&[&str]) -> Option<String> + 'static) -> Self {
+    pub fn new(ask: impl Fn(&[&str]) -> PathAnswer + 'static) -> Self {
         PathTypes {
             ask: Box::new(ask),
             known: Default::default(),
@@ -138,6 +165,9 @@ pub struct Env {
     /// Global functions (`f`, or `Table.f`) with an argument that names a
     /// class, see [`Env::declare_global_class_param`].
     pub(crate) global_class_params: HashMap<Rc<str>, usize>,
+    /// What definitions files mark `@deprecated`, by class (`""` for globals,
+    /// `Table.f` included) and name, with what to use instead.
+    pub(crate) deprecated: HashMap<(Rc<str>, Rc<str>), Instead>,
 }
 
 /// The standard library in Luau type syntax. Overloads are intersections.
@@ -570,14 +600,59 @@ impl Env {
     /// The type the host says `path` has. `None` if it doesn't say, or if what
     /// it says isn't a type here.
     pub fn path_type(&self, path: &[Rc<str>]) -> Option<Type> {
+        match self.ask_path(path)? {
+            Known::Type(t) => t,
+            Known::Missing(_) => None,
+        }
+    }
+
+    /// The names of the children of `path`'s parent, if the host already
+    /// said there's nothing at `path` (this doesn't ask).
+    pub fn path_missing(&self, path: &[Rc<str>]) -> Option<Rc<[String]>> {
+        match self.path_types.as_ref()?.known.borrow().get(path)? {
+            Known::Missing(children) => Some(children.clone()),
+            Known::Type(_) => None,
+        }
+    }
+
+    fn ask_path(&self, path: &[Rc<str>]) -> Option<Known> {
         let types = self.path_types.as_ref()?;
-        if let Some(t) = types.known.borrow().get(path) {
-            return t.clone();
+        if let Some(k) = types.known.borrow().get(path) {
+            return Some(k.clone());
         }
         let names: Vec<&str> = path.iter().map(|n| &**n).collect();
-        let t = (types.ask)(&names).and_then(|t| self.parse_type(&t));
-        types.known.borrow_mut().insert(path.to_vec(), t.clone());
-        t
+        let k = match (types.ask)(&names) {
+            PathAnswer::Type(t) => Known::Type(self.parse_type(&t)),
+            PathAnswer::Missing(children) => Known::Missing(children.into()),
+            PathAnswer::Unknown => Known::Type(None),
+        };
+        types.known.borrow_mut().insert(path.to_vec(), k.clone());
+        Some(k)
+    }
+
+    /// Whether a definitions file marks global `name` (`Table.f` too)
+    /// deprecated, and what to use instead.
+    pub fn deprecated_global(&self, name: &str) -> Option<Option<&str>> {
+        self.deprecated
+            .get(&(Rc::from(""), Rc::from(name)))
+            .map(|i| i.as_deref())
+    }
+
+    /// Whether a definitions file marks `class`'s member `name` (or an
+    /// inherited one) deprecated, and what to use instead.
+    pub fn deprecated_member(&self, class: &str, name: &str) -> Option<Option<&str>> {
+        let mut c = Some(Rc::<str>::from(class));
+        while let Some(class) = c {
+            let info = self.classes.get(&class)?;
+            if info.prop(name).is_some() || info.method(name).is_some() {
+                return self
+                    .deprecated
+                    .get(&(class, Rc::from(name)))
+                    .map(|i| i.as_deref());
+            }
+            c = info.parent.clone();
+        }
+        None
     }
 
     /// Declares a host type (fine to call twice). Its name can then be used in
