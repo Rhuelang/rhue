@@ -1,0 +1,1 @@
+- Fix: A debug hook's stack goes through the code that resumed a coroutine, instead of stopping at the coroutine's first frame. Locals and `eval` work on those frames too, and stepping out of a coroutine in `rhue-dap` stops back where it was resumed.
