@@ -815,7 +815,20 @@ impl Class {
     }
 }
 
-type PinTable = Rc<RefCell<FxHashMap<PinKey, usize>>>;
+type PinTable = Rc<RefCell<Pins>>;
+
+/// How many unused pin allocations the table keeps for reuse.
+const SPARE_PINS: usize = 64;
+
+/// What the host has pinned, and how many pins hold each.
+#[derive(Default)]
+struct Pins {
+    counts: FxHashMap<PinKey, usize>,
+    /// Allocations from dropped pins, so passing a table or object to a
+    /// native over and over doesn't malloc every time. Nothing else holds
+    /// them (strong count 1, no weak ones), so they can be reused in place.
+    spare: Vec<Rc<PinData>>,
+}
 
 /// The bit marking an instruction cache cell as a userdata method's class and
 /// slot, see [`ud_method`].
@@ -1048,35 +1061,53 @@ impl Interrupt {
 }
 
 /// Keeps a table or function alive across garbage collections while the host
-/// holds it. Unpins on drop.
-pub struct Pin {
+/// holds it. Clones share it, the last one to go unpins.
+#[derive(Clone)]
+pub struct Pin(Option<Rc<PinData>>);
+
+struct PinData {
     key: PinKey,
-    pins: Weak<RefCell<FxHashMap<PinKey, usize>>>,
+    pins: Weak<RefCell<Pins>>,
     vm_id: u64,
 }
 
 impl Pin {
+    fn data(&self) -> &PinData {
+        self.0.as_ref().expect("only drop takes it")
+    }
+
     pub fn vm_id(&self) -> u64 {
-        self.vm_id
+        self.data().vm_id
     }
 }
 
 impl std::fmt::Debug for Pin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pin({:?})", self.key)
+        write!(f, "Pin({:?})", self.data().key)
     }
 }
 
 impl Drop for Pin {
     fn drop(&mut self) {
-        if let Some(pins) = self.pins.upgrade() {
-            let mut pins = pins.borrow_mut();
-            if let std::collections::hash_map::Entry::Occupied(mut n) = pins.entry(self.key) {
-                *n.get_mut() -= 1;
-                if *n.get() == 0 {
-                    n.remove();
-                }
+        let Some(rc) = self.0.take() else {
+            return;
+        };
+        // a clone's still around
+        if Rc::strong_count(&rc) > 1 {
+            return;
+        }
+        let Some(pins) = rc.pins.upgrade() else {
+            return;
+        };
+        let mut pins = pins.borrow_mut();
+        if let std::collections::hash_map::Entry::Occupied(mut n) = pins.counts.entry(rc.key) {
+            *n.get_mut() -= 1;
+            if *n.get() == 0 {
+                n.remove();
             }
+        }
+        if pins.spare.len() < SPARE_PINS {
+            pins.spare.push(rc);
         }
     }
 }
@@ -1303,7 +1334,7 @@ impl Vm {
             instruction_limit: None,
             max_frames: MAX_FRAMES,
             output: Box::new(|line| println!("{line}")),
-            pins: Rc::new(RefCell::new(FxHashMap::default())),
+            pins: Rc::new(RefCell::new(Pins::default())),
             string_methods: None,
             internal_roots: Vec::new(),
             native_roots: Vec::new(),
@@ -1556,7 +1587,7 @@ impl Vm {
     }
 
     /// Keeps a table or function alive while the returned [`Pin`] (or a clone
-    /// of an `Rc` around it) exists. Other values don't need pinning.
+    /// of it) exists. Other values don't need pinning.
     pub fn pin(&self, value: Value) -> Option<Pin> {
         let key = match value {
             Value::Table(t) => PinKey::Table(t),
@@ -1566,12 +1597,20 @@ impl Vm {
             Value::Buffer(b) => PinKey::Buffer(b),
             _ => return None,
         };
-        *self.pins.borrow_mut().entry(key).or_insert(0) += 1;
-        Some(Pin {
+        let mut pins = self.pins.borrow_mut();
+        *pins.counts.entry(key).or_insert(0) += 1;
+        // a spare one has the same table and VM, only the key changes
+        if let Some(mut rc) = pins.spare.pop()
+            && let Some(data) = Rc::get_mut(&mut rc)
+        {
+            data.key = key;
+            return Some(Pin(Some(rc)));
+        }
+        Some(Pin(Some(Rc::new(PinData {
             key,
             pins: Rc::downgrade(&self.pins),
             vm_id: self.id,
-        })
+        }))))
     }
 
     pub fn heap_stats(&self) -> HeapStats {
@@ -1652,7 +1691,7 @@ impl Vm {
             roots.push(GcRoot::Value(Value::String(k)));
             roots.push(GcRoot::Value(v));
         }
-        for key in self.pins.borrow().keys() {
+        for key in self.pins.borrow().counts.keys() {
             roots.push(GcRoot::Value(match *key {
                 PinKey::Table(t) => Value::Table(t),
                 PinKey::Function(f) => Value::Function(f),

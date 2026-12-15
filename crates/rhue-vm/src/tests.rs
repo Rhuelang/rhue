@@ -195,3 +195,45 @@ fn builtins_get_fast_paths() {
     let iter = vm.execute(&p).unwrap()[0];
     assert!(fastcall::has_fast_path(&vm, iter));
 }
+
+#[test]
+fn pins_are_shared_and_their_allocations_reused() {
+    let mut vm = Vm::new();
+    let t = vm.heap.alloc_table(Table::default());
+    let u = vm.heap.alloc_table(Table::default());
+    let count = |vm: &Vm, k| vm.pins.borrow().counts.get(&PinKey::Table(k)).copied();
+    let spare = |vm: &Vm| vm.pins.borrow().spare.len();
+
+    let a = vm.pin(Value::Table(t)).unwrap();
+    let b = a.clone();
+    let c = vm.pin(Value::Table(t)).unwrap();
+    assert_eq!(count(&vm, t), Some(2));
+    // b still holds what a did
+    drop(a);
+    assert_eq!((count(&vm, t), spare(&vm)), (Some(2), 0));
+    drop(b);
+    assert_eq!((count(&vm, t), spare(&vm)), (Some(1), 1));
+
+    // the spare one comes back for another key
+    let d = vm.pin(Value::Table(u)).unwrap();
+    assert_eq!((count(&vm, u), spare(&vm)), (Some(1), 0));
+    assert_eq!(format!("{d:?}"), format!("Pin({:?})", PinKey::Table(u)));
+    drop(c);
+    drop(d);
+    assert_eq!((count(&vm, t), count(&vm, u), spare(&vm)), (None, None, 2));
+
+    // unpinned, so the collector takes them
+    let before = vm.heap_stats().tables;
+    vm.collect_garbage();
+    assert_eq!(vm.heap_stats().tables, before - 2);
+}
+
+#[test]
+fn pins_outlive_their_vm() {
+    let mut vm = Vm::new();
+    let t = vm.heap.alloc_table(Table::default());
+    let pin = vm.pin(Value::Table(t)).unwrap();
+    drop(vm);
+    assert!(pin.vm_id() > 0);
+    drop(pin);
+}
