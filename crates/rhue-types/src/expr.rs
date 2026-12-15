@@ -54,7 +54,8 @@ impl Checker<'_> {
                     Some(t) => t,
                     None => {
                         let t = self.global_type(n);
-                        if !self.chunk_globals.contains_key(&n.text)
+                        if self.linting
+                            && !self.chunk_globals.contains_key(&n.text)
                             && let Some(instead) = self.env.deprecated_global(&n.text)
                         {
                             self.lint_deprecated(&n.text, instead, n.span);
@@ -177,7 +178,7 @@ impl Checker<'_> {
                             self.errors.truncate(from);
                             return t;
                         }
-                        if self.errors.len() == from {
+                        if self.linting && self.errors.len() == from {
                             self.lint_missing_child(e, &ot, name, key.span);
                         }
                         t

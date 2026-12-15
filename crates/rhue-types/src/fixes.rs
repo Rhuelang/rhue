@@ -104,6 +104,9 @@ impl Checker<'_> {
         whole: Span,
         name_span: Span,
     ) {
+        if !self.linting {
+            return;
+        }
         if let ExprKind::Name(n) = &object.kind
             && self.local_id(n).is_none()
             && !self.chunk_globals.contains_key(&n.text)

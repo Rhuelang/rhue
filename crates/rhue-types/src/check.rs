@@ -86,6 +86,8 @@ pub(crate) struct Checker<'a> {
     pub errors: Vec<Diagnostic>,
     /// `deprecated` and `unknown-child` lints, see [`CheckOutput::lints`].
     pub lints: Vec<Diagnostic>,
+    /// Whether to look for lints at all, compiling doesn't want them.
+    pub linting: bool,
     pub locals: HashMap<LocalId, Type>,
     pub layers: Vec<Layer>,
     pub alias_scopes: Vec<HashMap<Rc<str>, Rc<AliasDef>>>,
@@ -205,8 +207,8 @@ pub struct CheckOutput {
     pub export: crate::Exported,
     /// Lints the checker found whatever the mode: uses of what definitions
     /// mark `@deprecated` (`deprecated`), and names the host says aren't
-    /// there (`unknown-child`). Only `--!strict` sees through unannotated
-    /// locals, [`analyze_chunk`] always does.
+    /// there (`unknown-child`). Only [`lint_chunk`] and [`analyze_chunk`] look
+    /// for them, [`check_chunk`] leaves this empty.
     pub lints: Vec<Diagnostic>,
 }
 
@@ -230,6 +232,13 @@ pub fn check_chunk(chunk: &Chunk, res: &Resolution, mode: TypeMode, env: &Env) -
     check_inner(&mut c, chunk, res, mode, env)
 }
 
+/// [`check_chunk`] in strict mode that also looks for lints.
+pub fn lint_chunk(chunk: &Chunk, res: &Resolution, env: &Env) -> CheckOutput {
+    let mut c = Checker::new(env, Some(res), true);
+    c.linting = true;
+    check_inner(&mut c, chunk, res, TypeMode::Strict, env)
+}
+
 /// Same as [`check_chunk`], but also records every expression's type, and (with
 /// `members_at`) the members of the expression ending at that byte offset.
 /// Types are always inferred like `--!strict` would (so tooling has them even
@@ -242,6 +251,7 @@ pub fn analyze_chunk(
     members_at: Option<u32>,
 ) -> (CheckOutput, Analysis) {
     let mut c = Checker::new(env, Some(res), true);
+    c.linting = true;
     c.types = Some(Vec::new());
     c.refs = Some(std::cell::RefCell::new(Vec::new()));
     let strict = check_inner(&mut c, chunk, res, TypeMode::Strict, env);
@@ -432,6 +442,7 @@ impl<'a> Checker<'a> {
             strict,
             errors: Vec::new(),
             lints: Vec::new(),
+            linting: false,
             locals: HashMap::default(),
             layers: Vec::new(),
             alias_scopes: vec![HashMap::default()],

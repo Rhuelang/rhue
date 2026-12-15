@@ -855,7 +855,7 @@ impl Engine {
         if !syntax.is_empty() || !unresolved.is_empty() {
             return Vec::new();
         }
-        let out = modules::check(&mut self.vm, name, &chunk, &res, TypeMode::Strict);
+        let out = modules::check(&mut self.vm, name, &chunk, &res, TypeMode::Strict, true);
         let host = modules::host(&mut self.vm);
         lint::lints(source, &res, &host.env, out.lints, &host.disabled_lints)
     }
@@ -1336,7 +1336,7 @@ impl Engine {
         let res = rhue_compiler::resolve::resolve(&chunk)
             .map_err(|d| Error::new(ErrorKind::Compile, d, &file))?;
         let mode = chunk.mode.map_or(TypeMode::Strict, |(m, _)| m);
-        let checked = modules::check(&mut self.vm, name, &chunk, &res, mode);
+        let checked = modules::check(&mut self.vm, name, &chunk, &res, mode, false);
         if checked.errors.is_empty() {
             Ok(())
         } else {

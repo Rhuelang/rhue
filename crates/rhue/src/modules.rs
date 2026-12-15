@@ -128,6 +128,7 @@ pub(crate) fn check(
     chunk: &Chunk,
     res: &rhue_compiler::resolve::Resolution,
     mode: TypeMode,
+    lints: bool,
 ) -> CheckOutput {
     let mut asked: HashSet<Rc<str>> = HashSet::new();
     let mut paths: HashMap<Vec<Rc<str>>, Option<Rc<str>>> = HashMap::new();
@@ -145,7 +146,12 @@ pub(crate) fn check(
                 env.set_module_path(path.clone(), m.clone());
             }
         }
-        let out = rhue_types::check_chunk(chunk, res, mode, &host(vm).env);
+        // lints only in strict, compiling doesn't want them
+        let out = if lints {
+            rhue_types::lint_chunk(chunk, res, &host(vm).env)
+        } else {
+            rhue_types::check_chunk(chunk, res, mode, &host(vm).env)
+        };
         let mut resolved = false;
         if let Some(resolve) = host(vm).path_resolver.clone() {
             for path in &out.require_paths {
@@ -281,7 +287,7 @@ pub(crate) fn compile_ast(
     let res = rhue_compiler::resolve::resolve(chunk)
         .map_err(|d| Error::new(ErrorKind::Compile, d, file))?;
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
-    let checked = check(vm, &file.name, chunk, &res, mode);
+    let checked = check(vm, &file.name, chunk, &res, mode, false);
     if !checked.errors.is_empty() {
         return Err(Error::new(ErrorKind::Type, checked.errors, file));
     }
@@ -359,7 +365,7 @@ pub(crate) fn analyze(
     };
     let mode = chunk.mode.map_or(host(vm).default_mode, |(m, _)| m);
     // learn the types of required modules first
-    check(vm, name, &chunk, &res, mode);
+    check(vm, name, &chunk, &res, mode, false);
     let (out, an) = rhue_types::analyze_chunk(&chunk, &res, mode, &host(vm).env, members_at);
     let mut globals = globals(vm);
     for (n, t) in &out.globals {
