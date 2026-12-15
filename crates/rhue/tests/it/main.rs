@@ -29,6 +29,8 @@ mod old_chunks;
 mod operators;
 // the editor API is behind the `tooling` feature
 #[cfg(feature = "tooling")]
+mod editor;
+#[cfg(feature = "tooling")]
 mod outline;
 mod patterns_and_modules;
 mod paused_tasks;

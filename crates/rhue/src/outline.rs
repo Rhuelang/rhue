@@ -26,8 +26,8 @@ pub struct Outline {
     /// overlaps. When the file doesn't parse, for the parts that did.
     pub tokens: Vec<SemanticToken>,
     /// Locals bound to a module. `local m = require("m")` gives the declaration
-    /// of `m` and `"m"`.
-    pub requires: Vec<(Span, String)>,
+    /// of `m` and `"m"`, `local m = require(script.Parent.M)` the path.
+    pub requires: Vec<(Span, Required)>,
     /// Every `x.name` and `x:name(...)` where `x` is a local or a
     /// `require(...)` call.
     pub field_uses: Vec<FieldUse>,
@@ -133,9 +133,26 @@ pub struct FieldUse {
 pub enum Base {
     /// The local declared at this span.
     Local(Span),
-    /// `require("name")` itself.
-    Module(String),
+    /// `require(...)` itself.
+    Module(Required),
 }
+
+/// What a `require` asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Required {
+    /// `require("name")`, the name.
+    Name(String),
+    /// `require(script.Parent.Util)`, the names along it, the same path
+    /// [`Engine::set_module_path_resolver`](crate::Engine::set_module_path_resolver)
+    /// gets. `:WaitForChild("X")` and `:FindFirstChild("X")` are steps too,
+    /// `assert(path)` is the path, and a local that's only ever set to a path
+    /// stands in for it.
+    Path(Vec<String>),
+}
+
+/// Locals that are only ever set to a path of names, by id.
+type Paths = HashMap<u32, Vec<String>>;
 
 /// What a module file exports, for navigating across modules.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,6 +177,7 @@ pub fn outline(source: &str) -> Outline {
     let mut w = Walker {
         source,
         res: &res,
+        paths: Paths::new(),
         decls: HashMap::new(),
         names: Vec::new(),
         holes: Vec::new(),
@@ -169,6 +187,7 @@ pub fn outline(source: &str) -> Outline {
     w.block(&chunk.body);
     let names = std::mem::take(&mut w.names);
     let holes = std::mem::take(&mut w.holes);
+    let paths = std::mem::take(&mut w.paths);
     let mut tokens = lexical(&lexed.tokens, &holes);
     tokens.extend(names);
     tokens.sort_by_key(|t| (t.span.start, std::cmp::Reverse(t.span.end)));
@@ -182,7 +201,7 @@ pub fn outline(source: &str) -> Outline {
         keep
     });
     out.tokens = tokens;
-    out.symbols = symbols(&chunk.body, &res, true);
+    out.symbols = symbols(&chunk.body, &res, &paths, true);
     out.exports = exports(&chunk, &res);
     out
 }
@@ -231,6 +250,7 @@ fn lexical(tokens: &[rhue_lexer::Spanned], holes: &[Span]) -> Vec<SemanticToken>
 struct Walker<'a, 'o> {
     source: &'a str,
     res: &'a Resolution,
+    paths: Paths,
     /// What each local is, by where it's declared.
     decls: HashMap<Span, TokenKind>,
     names: Vec<SemanticToken>,
@@ -241,7 +261,7 @@ struct Walker<'a, 'o> {
     out: &'o mut Outline,
 }
 
-fn is_require(e: &Expr, res: &Resolution) -> Option<String> {
+fn is_require(e: &Expr, res: &Resolution, paths: &Paths) -> Option<Required> {
     let ExprKind::Call { callee, args } = &e.kind else {
         return None;
     };
@@ -250,10 +270,54 @@ fn is_require(e: &Expr, res: &Resolution) -> Option<String> {
             if &*n.text == "require" && matches!(res.binding(n), Binding::Global) =>
         {
             match &arg.kind {
-                ExprKind::String(s) => Some(s.to_string()),
-                _ => None,
+                ExprKind::String(s) => Some(Required::Name(s.to_string())),
+                _ => name_path(arg, res, paths).map(Required::Path),
             }
         }
+        _ => None,
+    }
+}
+
+/// `a.b.c`, `a["b"]`, `a:WaitForChild("b")` and `a:FindFirstChild("b")` as the
+/// names along them, like the checker reads a require path.
+fn name_path(e: &Expr, res: &Resolution, paths: &Paths) -> Option<Vec<String>> {
+    match &e.kind {
+        ExprKind::Name(n) => match res.binding(n) {
+            Binding::Global => Some(vec![n.text.to_string()]),
+            Binding::Local(id) => paths.get(&id).cloned(),
+        },
+        ExprKind::Index { object, key } => {
+            let ExprKind::String(k) = &key.kind else {
+                return None;
+            };
+            let mut path = name_path(object, res, paths)?;
+            path.push(k.to_string());
+            Some(path)
+        }
+        // `FindFirstChild("b", true)` searches everything under it
+        ExprKind::MethodCall {
+            object,
+            method,
+            args,
+            ..
+        } if (&**method == "FindFirstChild" && args.len() == 1)
+            || (&**method == "WaitForChild" && matches!(args.len(), 1 | 2)) =>
+        {
+            let ExprKind::String(k) = &args[0].kind else {
+                return None;
+            };
+            let mut path = name_path(object, res, paths)?;
+            path.push(k.to_string());
+            Some(path)
+        }
+        ExprKind::Call { callee, args } => match (&callee.kind, args.first()) {
+            (ExprKind::Name(n), Some(a))
+                if &*n.text == "assert" && matches!(res.binding(n), Binding::Global) =>
+            {
+                name_path(a, res, paths)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -292,7 +356,7 @@ impl Walker<'_, '_> {
     fn base(&self, object: &Expr) -> Option<Base> {
         match &object.kind {
             ExprKind::Name(n) => self.local_decl(n).map(Base::Local),
-            _ => is_require(object, self.res).map(Base::Module),
+            _ => is_require(object, self.res, &self.paths).map(Base::Module),
         }
     }
 
@@ -334,11 +398,19 @@ impl Walker<'_, '_> {
                 for t in types.iter().flatten() {
                     self.ty(t);
                 }
+                for (n, v) in names.iter().zip(values) {
+                    if let Binding::Local(id) = self.res.binding(n)
+                        && !self.res.locals[id as usize].assigned
+                        && let Some(path) = name_path(v, self.res, &self.paths)
+                    {
+                        self.paths.insert(id, path);
+                    }
+                }
                 for (i, n) in names.iter().enumerate() {
                     let kind = match values.get(i).map(|v| &v.kind) {
                         Some(ExprKind::Function(_)) => TokenKind::Function,
                         _ if names.len() == 1 && values.len() == 1 => {
-                            match is_require(&values[0], self.res) {
+                            match is_require(&values[0], self.res, &self.paths) {
                                 Some(m) => {
                                     self.out.requires.push((n.span, m));
                                     TokenKind::Namespace
@@ -784,7 +856,7 @@ fn joined(parts: &[String], method: bool) -> String {
 
 /// The symbols a block defines. At the top level every local and global is one,
 /// inside functions and blocks only functions are.
-fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
+fn symbols(b: &Block, res: &Resolution, paths: &Paths, top: bool) -> Vec<Symbol> {
     let mut out: Vec<Symbol> = Vec::new();
     for s in &b.stmts {
         match &s.kind {
@@ -795,13 +867,15 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
                         Some(Expr {
                             kind: ExprKind::Function(f),
                             ..
-                        }) => (SymbolKind::Function, symbols(&f.body, res, false)),
+                        }) => (SymbolKind::Function, symbols(&f.body, res, paths, false)),
                         _ if !top => continue,
                         Some(Expr {
                             kind: ExprKind::Table(items),
                             ..
-                        }) => (SymbolKind::Variable, table_fields(items, res)),
-                        Some(v) if is_require(v, res).is_some() => (SymbolKind::Module, Vec::new()),
+                        }) => (SymbolKind::Variable, table_fields(items, res, paths)),
+                        Some(v) if is_require(v, res, paths).is_some() => {
+                            (SymbolKind::Module, Vec::new())
+                        }
                         _ => (SymbolKind::Variable, Vec::new()),
                     };
                     let mut sym = symbol(&n.text, kind, s.span, n.span);
@@ -811,7 +885,7 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
             }
             StmtKind::LocalFunction { name, func } => {
                 let mut sym = symbol(&name.text, SymbolKind::Function, s.span, name.span);
-                sym.children = symbols(&func.body, res, false);
+                sym.children = symbols(&func.body, res, paths, false);
                 out.push(sym);
             }
             StmtKind::Function { target, func } => {
@@ -834,7 +908,7 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
                 };
                 let mut sym = symbol(&joined(shown, func.is_method), kind, s.span, name_span);
                 sym.type_span = func.span;
-                sym.children = symbols(&func.body, res, false);
+                sym.children = symbols(&func.body, res, paths, false);
                 match parent {
                     Some(p) => p.children.push(sym),
                     None => out.push(sym),
@@ -851,10 +925,10 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
                             }
                             let (kind, children) = match value.map(|v| &v.kind) {
                                 Some(ExprKind::Function(f)) => {
-                                    (SymbolKind::Function, symbols(&f.body, res, false))
+                                    (SymbolKind::Function, symbols(&f.body, res, paths, false))
                                 }
                                 Some(ExprKind::Table(items)) => {
-                                    (SymbolKind::Variable, table_fields(items, res))
+                                    (SymbolKind::Variable, table_fields(items, res, paths))
                                 }
                                 _ => (SymbolKind::Variable, Vec::new()),
                             };
@@ -892,20 +966,20 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
             StmtKind::TypeAlias(a) => {
                 out.push(symbol(&a.name, SymbolKind::Type, s.span, a.name_span));
             }
-            StmtKind::Do(b) => out.extend(symbols(b, res, false)),
+            StmtKind::Do(b) => out.extend(symbols(b, res, paths, false)),
             StmtKind::While { body, .. }
             | StmtKind::Repeat { body, .. }
             | StmtKind::NumericFor { body, .. }
-            | StmtKind::GenericFor { body, .. } => out.extend(symbols(body, res, false)),
+            | StmtKind::GenericFor { body, .. } => out.extend(symbols(body, res, paths, false)),
             StmtKind::If {
                 branches,
                 else_block,
             } => {
                 for (_, b) in branches {
-                    out.extend(symbols(b, res, false));
+                    out.extend(symbols(b, res, paths, false));
                 }
                 if let Some(b) = else_block {
-                    out.extend(symbols(b, res, false));
+                    out.extend(symbols(b, res, paths, false));
                 }
             }
             _ => {}
@@ -914,7 +988,7 @@ fn symbols(b: &Block, res: &Resolution, top: bool) -> Vec<Symbol> {
     out
 }
 
-fn table_fields(items: &[TableItem], res: &Resolution) -> Vec<Symbol> {
+fn table_fields(items: &[TableItem], res: &Resolution, paths: &Paths) -> Vec<Symbol> {
     items
         .iter()
         .filter_map(|item| {
@@ -923,8 +997,8 @@ fn table_fields(items: &[TableItem], res: &Resolution) -> Vec<Symbol> {
             };
             let name = dotted(key)?;
             let (kind, children) = match &value.kind {
-                ExprKind::Function(f) => (SymbolKind::Method, symbols(&f.body, res, false)),
-                ExprKind::Table(items) => (SymbolKind::Field, table_fields(items, res)),
+                ExprKind::Function(f) => (SymbolKind::Method, symbols(&f.body, res, paths, false)),
+                ExprKind::Table(items) => (SymbolKind::Field, table_fields(items, res, paths)),
                 _ => (SymbolKind::Field, Vec::new()),
             };
             let mut sym = symbol(name, kind, key.span.to(value.span), key.span);

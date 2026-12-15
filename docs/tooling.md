@@ -70,6 +70,8 @@ vim.lsp.enable("rhue")
 
 Scripts written for a host get checked against its definitions files (see [embedding](embedding.md#definitions-files)), every `*.d.rhue` at the top of the workspace, or whatever the `rhue.definitions` setting says (a path or a list, relative to the workspace). The setting goes in the client's initialization options or settings, `{ "rhue": { "definitions": "types/host.d.rhue" } }`. From the command line it's `rhue --check --definitions host.d.rhue FILE`, and the flag can be given more than once.
 
+Building your own editor on an `Engine` (with the `tooling` feature) gets the same features `rhue-lsp` has, by byte offset: `completions`, `signature_help` and `rename` on the engine, and `type_at`, `declaration_at` and `references` on what `analyze` gives back. `rhue::outline` has each file's symbols, tokens and requires without checking anything, `require(script.Parent.Util)` comes back as the path.
+
 The formatter keeps your line breaks and comments and only fixes spacing and indentation. If its output wouldn't lex back to the exact same tokens, it gives up instead of touching your code.
 
 ## Debugging

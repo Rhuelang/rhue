@@ -159,6 +159,8 @@ mod chunk;
 mod context;
 mod convert;
 mod debug;
+#[cfg(feature = "tooling")]
+mod editor;
 mod environment;
 // compiled either way, `expression_type` is built on the analysis
 mod hints;
@@ -189,6 +191,8 @@ pub use convert::{
     Variadic,
 };
 pub use debug::{DebugEvent, Debugger, HookMask, StackFrame};
+#[cfg(feature = "tooling")]
+pub use editor::{Completion, CompletionKind, RenameError, Signature, SignatureHelp};
 pub use environment::Environment;
 #[cfg(feature = "tooling")]
 pub use hints::{HintKind, InlayHint};
@@ -199,7 +203,8 @@ pub use native::{IntoAsyncNative, IntoNative, IntoNativeResult, WithContext};
 pub use operators::Operator;
 #[cfg(feature = "tooling")]
 pub use outline::{
-    Base, Exports, FieldUse, Outline, SemanticToken, Symbol, SymbolKind, TokenKind, outline,
+    Base, Exports, FieldUse, Outline, Required, SemanticToken, Symbol, SymbolKind, TokenKind,
+    outline,
 };
 pub use rhue_bytecode::is_chunk;
 pub use rhue_common::{Diagnostic, Severity, SourceFile, Span};
