@@ -13,8 +13,9 @@ use std::rc::Rc;
 
 use rhue_compiler::resolve::LocalId;
 
+use crate::budget::grow;
 use crate::check::Checker;
-use crate::types::{AliasDef, FnType, GenericVar, Meta, NamedType, Pack, TableType, Type};
+use crate::types::{AliasDef, FnType, GenericVar, Meta, Pack, TableType, Type};
 use crate::{HashMap, HashSet};
 
 /// Exported types as text (see the module docs).
@@ -140,12 +141,7 @@ impl<'c, 'a> Exporter<'c, 'a> {
                 args.push(var);
             }
         }
-        let named = Type::Named(Rc::new(NamedType {
-            alias: alias.clone(),
-            args,
-            packs,
-            expanded: Default::default(),
-        }));
+        let named = Type::named(alias.clone(), args, packs);
         let body = self.c.expand(&named);
         let mut out = format!("type {name}");
         if !params.is_empty() {
@@ -197,6 +193,10 @@ impl<'c, 'a> Exporter<'c, 'a> {
     }
 
     fn ty(&mut self, out: &mut String, t: &Type, depth: u32) {
+        grow(|| self.ty_inner(out, t, depth));
+    }
+
+    fn ty_inner(&mut self, out: &mut String, t: &Type, depth: u32) {
         if depth > MAX_DEPTH || self.left == 0 {
             out.push_str("any");
             return;

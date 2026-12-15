@@ -202,3 +202,166 @@ function t:both(): number return self:get() + self:chain().n end
         .unwrap_err();
     }
 }
+
+/// `local {name}1 = { a = {name}0, b = {name}0 }` and so on, each one holding
+/// the last twice.
+fn doubling(name: &str, levels: usize) -> String {
+    let mut src = format!("local {name}0 = {{ v = 1 }}\n");
+    for i in 1..levels {
+        let last = i - 1;
+        src += &format!("local {name}{i} = {{ a = {name}{last}, b = {name}{last} }}\n");
+    }
+    src
+}
+
+#[test]
+fn types_that_share_parts_check_quickly() {
+    // written out these are 2^60 tables, each one used to take twice as long as
+    // the one before
+    let n = 60;
+    let last = n - 1;
+    let aliases = |p: &str| -> String {
+        let rest = (1..n).map(|i| {
+            let last = i - 1;
+            format!("type {p}{i} = {{ a: {p}{last}, b: {p}{last} }}\n")
+        });
+        format!("type {p}0 = {{ v: number }}\n{}", rest.collect::<String>())
+    };
+    // every alias mentions others, all the way around
+    let web = |p: &str| -> String {
+        let one = |i: usize| {
+            let (a, b, c) = ((i + 1) % n, (i * 7 + 3) % n, (i * 5 + 1) % n);
+            format!("type {p}{i} = {{ a: {p}{a}?, b: {p}{b}?, c: {p}{c}? }}\n")
+        };
+        (0..n).map(one).collect()
+    };
+    let calls: String = (1..n)
+        .map(|i| format!("local t{i} = pair(t{})\n", i - 1))
+        .collect();
+    let start = std::time::Instant::now();
+    for src in [
+        // against itself, and against another one just like it
+        format!("{}local u: typeof(t{last}) = t{last}", doubling("t", n)),
+        format!(
+            "{}{}local u: typeof(t{last}) = s{last}",
+            doubling("t", n),
+            doubling("s", n)
+        ),
+        format!("{}return table.clone(t{last})", doubling("t", n)),
+        format!(
+            "local function pair<T>(x: T) return {{ a = x, b = x }} end\nlocal t0 = 1\n{calls}"
+        ),
+        // a generic function's result has its `T` in all of them
+        format!(
+            "local function f<T>(v: T)\n{}local u = {{ t{last}, v }}\nreturn u\nend\nreturn f(1), f('a')",
+            doubling("t", n)
+        ),
+        format!(
+            "{}{}local function f(x: A{last}): B{last} return x end",
+            aliases("A"),
+            aliases("B")
+        ),
+        format!(
+            "{}{}local function f(x: A0): B0 return x end",
+            web("A"),
+            web("B")
+        ),
+    ] {
+        check(&src).unwrap();
+    }
+    let took = start.elapsed();
+    assert!(took.as_secs_f64() < 10.0, "took {took:?}");
+}
+
+#[test]
+fn types_that_share_parts_still_get_compared() {
+    let n = 40;
+    let last = n - 1;
+    let wrong = doubling("s", n).replace("v = 1", "v = 'one'");
+    let err = check(&format!(
+        "{}{wrong}local u: typeof(t{last}) = s{last}",
+        doubling("t", n)
+    ))
+    .unwrap_err();
+    assert!(err.contains("could not be converted into"), "{err}");
+    // and the message stops somewhere (this was 50 MB with 20 of them)
+    assert!(err.contains("..."));
+    assert!(err.len() < 200_000, "{} bytes", err.len());
+
+    // a guess about one recursive alias doesn't stick when it turns out wrong.
+    // `A` fits `B` as far as `next` goes, `v` is what's off
+    let types = "type A = { next: A?, v: number }\ntype B = { next: B?, v: string }\ntype C = { next: A?, v: number }\n";
+    for (from, to, fits) in [
+        ("A", "B", false),
+        ("A", "C", true),
+        ("C", "A", true),
+        ("C", "B", false),
+    ] {
+        let f = format!("local function f(x: {from}): {to} return x end\n");
+        // the second time it's remembered
+        let g = format!("local function g(x: {from}): {to} return x end\n");
+        assert_eq!(
+            check(&format!("{types}{f}")).is_ok(),
+            fits,
+            "{from} to {to}"
+        );
+        let both = check(&format!("{types}{f}{g}"));
+        let errors = both.err().map_or(0, |e| e.matches("Error:").count());
+        assert_eq!(errors, if fits { 0 } else { 2 }, "{from} to {to}");
+    }
+}
+
+#[test]
+fn deep_nesting_doesnt_run_out_of_stack() {
+    // these took the whole process down. the last argument of a call went
+    // around the check that makes room on the stack
+    for mode in ["strict", "nonstrict"] {
+        for (open, close) in [("w(", ")"), ("t:f(", ")"), ("{ a = ", " }")] {
+            let src = format!(
+                "--!{mode}\nlocal function w(x) return x end\nlocal t = {{}}\nfunction t:f(x) return x end\nlocal y = {}1{}",
+                open.repeat(900),
+                close.repeat(900)
+            );
+            Engine::new().check("deep.rhue", &src).unwrap();
+        }
+    }
+    // and types as deep as the script is long
+    let chain: String = (1..3000)
+        .map(|i| format!("function g{i}() return {{ a = g{}() }} end\n", i - 1))
+        .collect();
+    check(&format!(
+        "function g0() return {{ a = 1 }} end\n{chain}local x: typeof(g2999()) = g2999()\nreturn g2999()"
+    ))
+    .unwrap();
+    // an alias that gets followed over and over
+    let walk = "x = x.next\n".repeat(5000);
+    check(&format!(
+        "type L = {{ next: L, v: number }}\nlocal function f(l: L)\nlocal x\nx = l\n{walk}end"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn what_cant_be_checked_in_time_is_an_error() {
+    // aliases with arguments that grow every time around, so no two are alike
+    let n = 12;
+    let aliases = |p: &str| -> String {
+        let one = |i: usize| {
+            let (a, b, c) = ((i + 1) % n, (i * 7 + 3) % n, (i * 5 + 1) % n);
+            format!("type {p}{i}<T> = {{ a: {p}{a}<{{T}}>?, b: {p}{b}<T?>?, c: {p}{c}<T>? }}\n")
+        };
+        (0..n).map(one).collect()
+    };
+    let src = format!(
+        "{}{}local function f(x: A0<number>): B0<number> return x end\nlocal s: string = 5",
+        aliases("A"),
+        aliases("B")
+    );
+    let err = check(&src).unwrap_err();
+    assert!(err.contains("too complex to type-check"), "{err}");
+    // nothing after it gets checked, so nothing made up gets reported
+    assert_eq!(err.matches("Error:").count(), 1, "{err}");
+    // the next script starts over
+    check("local n: number = 5").unwrap();
+    assert!(check("local n: number = 'a'").is_err());
+}

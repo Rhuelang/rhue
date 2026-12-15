@@ -2,11 +2,13 @@
 //! subtyping, and inferring generic arguments.
 
 use crate::HashMap;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rhue_common::Span;
 use rhue_parser::ast::{Access, GenericParam, Singleton, TypeExpr, TypeKind, TypePack};
 
+use crate::budget::{grow, step};
 use crate::check::Checker;
 use crate::types::*;
 
@@ -17,7 +19,10 @@ impl Checker<'_> {
     // ─ Resolving Written Types ───────────────────────────────────────────────
 
     pub fn resolve_type(&mut self, te: &TypeExpr) -> Type {
-        stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.resolve_inner(te))
+        if !step() {
+            return Type::Any;
+        }
+        grow(|| self.resolve_inner(te))
     }
 
     fn resolve_inner(&mut self, te: &TypeExpr) -> Type {
@@ -101,6 +106,7 @@ impl Checker<'_> {
                     params,
                     variadic,
                     rets,
+                    depth: 0,
                 })
             }
         }
@@ -338,12 +344,7 @@ impl Checker<'_> {
             .or_else(|| self.env.aliases.get(name).cloned());
         if let Some(alias) = alias {
             return match self.alias_args(&alias, args, span) {
-                Some((args, packs)) => Type::Named(Rc::new(NamedType {
-                    alias,
-                    args,
-                    packs,
-                    expanded: Default::default(),
-                })),
+                Some((args, packs)) => Type::named(alias, args, packs),
                 None => Type::Error,
             };
         }
@@ -531,42 +532,87 @@ impl Checker<'_> {
 
     /// Whether a value of type `a` can be used where a `b` is expected.
     pub fn sub(&mut self, a: &Type, b: &Type) -> bool {
-        let mut assumed = Vec::new();
-        self.sub_in(a, b, &mut assumed)
+        let outer = self.relations.begin();
+        let fits = self.sub_in(a, b, &mut Vec::new());
+        self.relations.end(outer);
+        fits
     }
 
     fn sub_in(&mut self, a: &Type, b: &Type, assumed: &mut Vec<(Type, Type)>) -> bool {
+        if !step() {
+            return true;
+        }
+        grow(|| self.sub_inner(a, b, assumed))
+    }
+
+    /// Compares an alias by what it expands to. Recursive ones come back to the
+    /// same pair, which counts as related while it's being compared
+    /// (coinduction).
+    fn sub_expanded(&mut self, a: &Type, b: &Type, assumed: &mut Vec<(Type, Type)>) -> bool {
+        let known = assumed.iter().position(|(x, y)| x.same(a) && y.same(b));
+        if let Some(at) = known {
+            self.relations.lean_on(at);
+            return true;
+        }
+        if let Some(fits) = self.relations.known(a, b, self.lenient) {
+            return fits;
+        }
+        let at = assumed.len();
+        assumed.push((a.clone(), b.clone()));
+        let (ea, eb) = (self.expand_shared(a), self.expand_shared(b));
+        let frame = self.relations.open();
+        let fits = self.sub_in(&ea, &eb, assumed);
+        let leant = self.relations.close(frame, at, fits);
+        self.relations.learn(a, b, self.lenient, fits, leant);
+        assumed.pop();
+        fits
+    }
+
+    /// [`Checker::expand`], but every mention of an alias gives the very same
+    /// type, so what's known about it holds for all of them.
+    fn expand_shared(&mut self, t: &Type) -> Type {
+        let first = match (t, identity(t)) {
+            (Type::Named(_), Some(at)) => self.relations.aliases.entry(at).or_insert(t.clone()),
+            _ => t,
+        };
+        let first = first.clone();
+        self.expand(&first)
+    }
+
+    /// Runs `compare` on a pair of tables or functions unless it's known how
+    /// that went.
+    fn sub_once(
+        &mut self,
+        a: &Type,
+        b: &Type,
+        depth: usize,
+        compare: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        if let Some(fits) = self.relations.known(a, b, self.lenient) {
+            return fits;
+        }
+        let frame = self.relations.open();
+        let fits = compare(self);
+        let leant = self.relations.close(frame, depth, fits);
+        self.relations.learn(a, b, self.lenient, fits, leant);
+        fits
+    }
+
+    fn sub_inner(&mut self, a: &Type, b: &Type, assumed: &mut Vec<(Type, Type)>) -> bool {
         use Type::*;
         match (a, b) {
             (Any | Error, _) | (_, Any | Error | Unknown) | (Never, _) => true,
             // generic aliases whose arguments grow every level (`type T<A> =
             // {x: T<{A}>}`) never repeat a pair, so past this depth just assume
             // they're related
-            (Named(_), _) | (_, Named(_)) if assumed.len() > 64 => true,
-            (Named(_), Named(_)) => {
-                if a.same(b) || assumed.iter().any(|(x, y)| x.same(a) && y.same(b)) {
-                    return true;
-                }
-                // recursive aliases, assume the pair's related while checking
-                // their expansions (coinduction)
-                assumed.push((a.clone(), b.clone()));
-                let (ea, eb) = (self.expand(a), self.expand(b));
-                let r = self.sub_in(&ea, &eb, assumed);
-                assumed.pop();
-                r
+            (Named(_), _) | (_, Named(_)) if assumed.len() > 64 => {
+                self.relations.unsure();
+                true
             }
-            (Named(_), _) | (_, Named(_)) => {
-                // same coinduction when only one side is an alias (it might
-                // meet the other inside a union)
-                if assumed.iter().any(|(x, y)| x.same(a) && y.same(b)) {
-                    return true;
-                }
-                assumed.push((a.clone(), b.clone()));
-                let (ea, eb) = (self.expand(a), self.expand(b));
-                let r = self.sub_in(&ea, &eb, assumed);
-                assumed.pop();
-                r
-            }
+            (Named(_), Named(_)) if a.same(b) => true,
+            // (when only one side is an alias it might meet the other inside a
+            // union)
+            (Named(_), _) | (_, Named(_)) => self.sub_expanded(a, b, assumed),
             (Union(xs), _) => xs.clone().iter().all(|x| self.sub_in(x, b, assumed)),
             (_, Union(ys)) => {
                 if matches!(a, Boolean)
@@ -592,12 +638,11 @@ impl Checker<'_> {
                 self.env.is_subclass(x, y) || (self.lenient && self.env.is_subclass(y, x))
             }
             (Function(f), Function(g)) => {
-                let (f, g) = (f.clone(), g.clone());
-                self.fn_sub(&f, &g, assumed)
+                Rc::ptr_eq(f, g) || self.sub_once(a, b, assumed.len(), |c| c.fn_sub(f, g, assumed))
             }
             (Table(t), Table(u)) => {
-                let (t, u) = (t.clone(), u.clone());
-                self.table_sub(&t, &u, assumed)
+                Rc::ptr_eq(t, u)
+                    || self.sub_once(a, b, assumed.len(), |c| c.table_sub(t, u, assumed))
             }
             _ => false,
         }
@@ -615,6 +660,7 @@ impl Checker<'_> {
                     params: func.params.iter().map(|p| s.apply(p)).collect(),
                     variadic: func.variadic.as_ref().map(|v| s.apply(v)),
                     rets: s.apply_pack(&func.rets),
+                    depth: 0,
                 }
             }
         };
@@ -645,8 +691,10 @@ impl Checker<'_> {
     }
 
     pub fn pack_sub(&mut self, p: &Pack, q: &Pack) -> bool {
-        let mut assumed = Vec::new();
-        self.pack_sub_in(p, q, &mut assumed)
+        let outer = self.relations.begin();
+        let fits = self.pack_sub_in(p, q, &mut Vec::new());
+        self.relations.end(outer);
+        fits
     }
 
     fn pack_sub_in(&mut self, p: &Pack, q: &Pack, assumed: &mut Vec<(Type, Type)>) -> bool {
@@ -747,7 +795,7 @@ impl Checker<'_> {
     }
 
     fn unify_in(&mut self, param: &Type, arg: &Type, subst: &mut Subst, depth: u32) {
-        if depth > 16 || subst.is_empty() {
+        if depth > 16 || subst.is_empty() || !step() {
             return;
         }
         match param {
@@ -841,6 +889,162 @@ pub struct Subst {
     map: HashMap<u32, Option<Type>>,
     /// Generic packs (`T...`) and the packs they stand for.
     packs: HashMap<u32, Option<Pack>>,
+    /// Which tables and functions mention one of them, by address (with the
+    /// type, so nothing else ends up there).
+    mentioned: RefCell<HashMap<usize, (Type, bool)>>,
+    /// What tables and functions came out as. Only good until something else
+    /// gets bound.
+    applied: RefCell<HashMap<usize, (Type, Type)>>,
+}
+
+/// Where a table or function is, for remembering it.
+fn address(t: &Type) -> Option<usize> {
+    match t {
+        Type::Table(t) => Some(Rc::as_ptr(t) as usize),
+        Type::Function(f) => Some(Rc::as_ptr(f) as usize),
+        _ => None,
+    }
+}
+
+/// Like [`address`], but an alias without arguments is wherever it's declared.
+/// Every mention of one expands to its own copy, and those are all the same.
+fn identity(t: &Type) -> Option<usize> {
+    match t {
+        Type::Named(n) if n.args.is_empty() && n.packs.is_empty() => {
+            Some(Rc::as_ptr(&n.alias) as usize)
+        }
+        _ => address(t),
+    }
+}
+
+/// A pair of types (by [`identity`]) and whether nonstrict leniency was on.
+type Pair = (usize, usize, bool);
+
+/// The pairs of tables, functions and aliases [`Checker::sub`] has compared, so types
+/// that hold the same thing many times over don't get compared that often.
+///
+/// A pair that doesn't fit never will. One that does might only because of a
+/// recursive alias that's still being compared, so those are guesses until
+/// that's settled.
+#[derive(Default)]
+pub(crate) struct Relations {
+    /// With the types, so nothing else ends up at their addresses.
+    proven: HashMap<Pair, (Type, Type, bool)>,
+    /// The first mention of each alias, see [`Checker::expand_shared`].
+    aliases: HashMap<usize, Type>,
+    guesses: HashMap<Pair, Guess>,
+    /// The guesses in the order they got made.
+    made: Vec<Pair>,
+    /// The outermost assumption leaned on since the last [`Relations::open`].
+    leans_on: Option<usize>,
+    /// Gave up on something that keeps growing, so nothing new is for sure.
+    unsure: bool,
+}
+
+struct Guess {
+    types: (Type, Type),
+    leans_on: usize,
+}
+
+/// What was going on before a comparison started.
+pub(crate) struct Frame {
+    leans_on: Option<usize>,
+    made: usize,
+}
+
+impl Relations {
+    /// Starts a whole new comparison, [`Relations::end`] goes back to the one
+    /// before. What's proven stays, and so do the aliases.
+    fn begin(&mut self) -> Relations {
+        let fresh = Relations {
+            proven: std::mem::take(&mut self.proven),
+            aliases: std::mem::take(&mut self.aliases),
+            ..Relations::default()
+        };
+        std::mem::replace(self, fresh)
+    }
+
+    fn end(&mut self, outer: Relations) {
+        *self = Relations {
+            proven: std::mem::take(&mut self.proven),
+            aliases: std::mem::take(&mut self.aliases),
+            ..outer
+        };
+    }
+
+    fn lean_on(&mut self, at: usize) {
+        self.leans_on = Some(self.leans_on.map_or(at, |l| l.min(at)));
+    }
+
+    fn unsure(&mut self) {
+        self.unsure = true;
+        self.lean_on(0);
+    }
+
+    fn open(&mut self) -> Frame {
+        Frame {
+            leans_on: self.leans_on.take(),
+            made: self.made.len(),
+        }
+    }
+
+    /// Ends what `frame` started, with `at` assumptions made before it.
+    /// Gives the outermost assumption it leaned on.
+    fn close(&mut self, frame: Frame, at: usize, fits: bool) -> Option<usize> {
+        let leant = self.leans_on.filter(|&l| l < at);
+        if !fits {
+            // whatever was guessed along the way might've been because of this
+            for pair in self.made.drain(frame.made..) {
+                self.guesses.remove(&pair);
+            }
+        } else if let Some(l) = leant {
+            for pair in &self.made[frame.made..] {
+                if let Some(g) = self.guesses.get_mut(pair) {
+                    g.leans_on = g.leans_on.min(l);
+                }
+            }
+        } else if !self.unsure {
+            for pair in self.made.drain(frame.made..) {
+                if let Some(g) = self.guesses.remove(&pair) {
+                    self.proven.insert(pair, (g.types.0, g.types.1, true));
+                }
+            }
+        }
+        self.leans_on = if fits { leant } else { None };
+        if let Some(l) = frame.leans_on {
+            self.lean_on(l);
+        }
+        leant.filter(|_| fits)
+    }
+
+    fn known(&mut self, a: &Type, b: &Type, lenient: bool) -> Option<bool> {
+        let pair = (identity(a)?, identity(b)?, lenient);
+        if let Some((_, _, fits)) = self.proven.get(&pair) {
+            return Some(*fits);
+        }
+        let at = self.guesses.get(&pair)?.leans_on;
+        self.lean_on(at);
+        Some(true)
+    }
+
+    /// Remembers how a comparison went, right after it's closed.
+    fn learn(&mut self, a: &Type, b: &Type, lenient: bool, fits: bool, leant: Option<usize>) {
+        let (Some(x), Some(y)) = (identity(a), identity(b)) else {
+            return;
+        };
+        let pair = (x, y, lenient);
+        let types = (a.clone(), b.clone());
+        match leant {
+            Some(leans_on) if fits => {
+                self.made.push(pair);
+                self.guesses.insert(pair, Guess { types, leans_on });
+            }
+            _ if fits && self.unsure => {}
+            _ => {
+                self.proven.insert(pair, (types.0, types.1, fits));
+            }
+        }
+    }
 }
 
 impl Subst {
@@ -856,6 +1060,8 @@ impl Subst {
                 .filter(|g| g.pack)
                 .map(|g| (g.id, None))
                 .collect(),
+            mentioned: RefCell::default(),
+            applied: RefCell::default(),
         }
     }
 
@@ -873,11 +1079,14 @@ impl Subst {
 
     fn bind(&mut self, id: u32, t: Type) {
         self.map.insert(id, Some(t));
+        self.applied.get_mut().clear();
     }
 
     /// Adds a pack variable that's already bound (for expanding aliases).
     pub(crate) fn add_pack(&mut self, id: u32, p: Pack) {
         self.packs.insert(id, Some(p));
+        self.applied.get_mut().clear();
+        self.mentioned.get_mut().clear();
     }
 
     /// Binds pack `id` if it's ours and still free, first match wins.
@@ -888,6 +1097,7 @@ impl Subst {
                 types: p.types.iter().map(widen).collect(),
                 variadic: p.variadic.as_ref().map(widen),
             });
+            self.applied.get_mut().clear();
         }
     }
 
@@ -900,6 +1110,21 @@ impl Subst {
 
     /// Whether `t` mentions one of these generics.
     fn mentions(&self, t: &Type) -> bool {
+        let Some(at) = address(t) else {
+            return self.mentions_inner(t);
+        };
+        if let Some((_, known)) = self.mentioned.borrow().get(&at) {
+            return *known;
+        }
+        let found = grow(|| self.mentions_inner(t));
+        self.mentioned.borrow_mut().insert(at, (t.clone(), found));
+        found
+    }
+
+    fn mentions_inner(&self, t: &Type) -> bool {
+        if !step() {
+            return false;
+        }
         match t {
             Type::Generic(g) => self.owns(g.id),
             Type::Function(f) => {
@@ -932,6 +1157,22 @@ impl Subst {
         if self.is_empty() || !self.mentions(t) {
             return t.clone();
         }
+        let Some(at) = address(t) else {
+            return self.apply_inner(t);
+        };
+        if let Some((_, known)) = self.applied.borrow().get(&at) {
+            return known.clone();
+        }
+        let out = grow(|| self.apply_inner(t));
+        let kept = (t.clone(), out.clone());
+        self.applied.borrow_mut().insert(at, kept);
+        out
+    }
+
+    fn apply_inner(&self, t: &Type) -> Type {
+        if !step() {
+            return Type::Any;
+        }
         match t {
             // a pack where one value goes (`local a = ...`), so any
             Type::Generic(g) if g.pack => Type::Any,
@@ -955,6 +1196,7 @@ impl Subst {
                     params: params.types,
                     variadic: params.variadic,
                     rets: self.apply_pack(&f.rets),
+                    depth: 0,
                 })
             }
             Type::Table(tt) => Type::table(TableType {
@@ -972,17 +1214,17 @@ impl Subst {
                 index_self: tt.index_self,
                 open: tt.open,
                 access: tt.access.clone(),
+                depth: 0,
             }),
             Type::Union(ts) => union(ts.iter().map(|m| self.apply(m)).collect::<Vec<_>>()),
             Type::Intersection(ts) => {
                 intersection(ts.iter().map(|m| self.apply(m)).collect::<Vec<_>>())
             }
-            Type::Named(n) => Type::Named(Rc::new(NamedType {
-                alias: n.alias.clone(),
-                args: n.args.iter().map(|a| self.apply(a)).collect(),
-                packs: n.packs.iter().map(|p| self.apply_pack(p)).collect(),
-                expanded: Default::default(),
-            })),
+            Type::Named(n) => Type::named(
+                n.alias.clone(),
+                n.args.iter().map(|a| self.apply(a)).collect(),
+                n.packs.iter().map(|p| self.apply_pack(p)).collect(),
+            ),
             t => t.clone(),
         }
     }

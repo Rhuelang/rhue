@@ -5,6 +5,7 @@ use std::rc::Rc;
 use rhue_common::Span;
 use rhue_parser::ast::*;
 
+use crate::budget::{grow, step};
 use crate::check::{Checker, FuncCtx, Refine, always_exits};
 use crate::env::{ClassMember, any_function};
 use crate::relate::Subst;
@@ -13,7 +14,7 @@ use crate::types::*;
 impl Checker<'_> {
     /// The type of one value of `e` (the first one, for calls and `...`).
     pub fn expr(&mut self, e: &Expr) -> Type {
-        let t = stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(e, None));
+        let t = grow(|| self.expr_inner(e, None));
         self.record(e.span, &t);
         t
     }
@@ -22,12 +23,15 @@ impl Checker<'_> {
     /// function literals get typed to fit it (fields keep literal types, a
     /// callback's parameters come from the expected function type).
     pub fn expr_hinted(&mut self, e: &Expr, hint: Option<&Type>) -> Type {
-        let t = stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.expr_inner(e, hint));
+        let t = grow(|| self.expr_inner(e, hint));
         self.record(e.span, &t);
         t
     }
 
     fn expr_inner(&mut self, e: &Expr, hint: Option<&Type>) -> Type {
+        if !step() {
+            return Type::Any;
+        }
         match &e.kind {
             ExprKind::Nil => Type::Nil,
             ExprKind::Bool(b) => Type::BoolLit(*b),
@@ -194,7 +198,11 @@ impl Checker<'_> {
 
     /// All the values of `e`, calls and `...` give several.
     pub fn expr_pack(&mut self, e: &Expr) -> Pack {
-        let p = self.expr_pack_inner(e);
+        if !step() {
+            return Pack::any();
+        }
+        // a call's last argument comes back here, not through `expr`
+        let p = grow(|| self.expr_pack_inner(e));
         if self.types.is_some()
             && matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
         {
@@ -637,6 +645,7 @@ impl Checker<'_> {
                     params: bound.types,
                     variadic: bound.variadic,
                     rets: Pack::empty(),
+                    depth: 0,
                 };
                 let fixed_only = FnType {
                     params: f.params.clone(),
@@ -1138,6 +1147,7 @@ impl Checker<'_> {
             params,
             variadic,
             rets,
+            depth: 0,
         }
     }
 
@@ -1204,6 +1214,7 @@ impl Checker<'_> {
             params,
             variadic,
             rets,
+            depth: 0,
         };
         if self.types.is_some() {
             // for tooling, return-type hints read it here
@@ -1237,7 +1248,7 @@ impl Checker<'_> {
     /// A condition's type and narrowings together, so `a and b and c` only
     /// visits each operand once.
     fn cond(&mut self, e: &Expr, hint: Option<&Type>) -> (Type, Refine) {
-        stacker::maybe_grow(64 * 1024, 1024 * 1024, || self.cond_inner(e, hint))
+        grow(|| self.cond_inner(e, hint))
     }
 
     fn cond_inner(&mut self, e: &Expr, hint: Option<&Type>) -> (Type, Refine) {

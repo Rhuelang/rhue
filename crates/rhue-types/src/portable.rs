@@ -17,7 +17,7 @@ use crate::types::{FnType, Meta, NamedType, Pack, TableType, Type};
 /// `t` as type syntax that parses back to (a simplified version of) it.
 pub fn portable(t: &Type) -> String {
     let mut out = String::new();
-    write_type(&mut out, t, 0, false);
+    write_type(&mut out, t, 0, &mut Cx::new(false));
     out
 }
 
@@ -25,20 +25,20 @@ pub fn portable(t: &Type) -> String {
 /// writing a definitions file that has the aliases too.
 pub(crate) fn with_names(t: &Type) -> String {
     let mut out = String::new();
-    write_type(&mut out, t, 0, true);
+    write_type(&mut out, t, 0, &mut Cx::new(true));
     out
 }
 
 /// A result pack as it goes after `->` (or `:` in a declaration), names kept.
 pub(crate) fn pack_with_names(out: &mut String, p: &Pack) {
-    write_pack(out, p, 0, true);
+    write_pack(out, p, 0, &mut Cx::new(true));
 }
 
 /// What goes after `...: ` in a declaration, `T` or `T...`, names kept.
 pub(crate) fn variadic_with_names(out: &mut String, v: &Type) {
     match v.pack_var() {
         Some(g) => out.push_str(&g.display()),
-        None => write_type(out, v, 1, true),
+        None => write_type(out, v, 1, &mut Cx::new(true)),
     }
 }
 
@@ -46,13 +46,32 @@ pub(crate) fn variadic_with_names(out: &mut String, v: &Type) {
 /// finite, but just in case).
 const MAX_DEPTH: u32 = 32;
 
-fn write_type(out: &mut String, t: &Type, depth: u32, names: bool) {
-    if depth > MAX_DEPTH {
+/// Types written past this are `any`, see the one in `export.rs`.
+const MAX_TYPES: u32 = 100_000;
+
+struct Cx {
+    /// Keep the names of aliases.
+    names: bool,
+    left: u32,
+}
+
+impl Cx {
+    fn new(names: bool) -> Self {
+        Cx {
+            names,
+            left: MAX_TYPES,
+        }
+    }
+}
+
+fn write_type(out: &mut String, t: &Type, depth: u32, cx: &mut Cx) {
+    if depth > MAX_DEPTH || cx.left == 0 {
         out.push_str("any");
         return;
     }
+    cx.left -= 1;
     match t {
-        Type::Named(n) if names => write_named(out, n, depth),
+        Type::Named(n) if cx.names => write_named(out, n, depth, cx),
         Type::Any | Type::Error | Type::Named(_) => out.push_str("any"),
         Type::Unknown => out.push_str("unknown"),
         Type::Never => out.push_str("never"),
@@ -64,8 +83,8 @@ fn write_type(out: &mut String, t: &Type, depth: u32, names: bool) {
         Type::StrLit(s) => out.push_str(&quote(s)),
         Type::Class(name) => out.push_str(name),
         Type::Generic(g) => out.push_str(&g.display()),
-        Type::Function(f) => write_fn(out, f, depth, names),
-        Type::Table(tt) => write_table(out, tt, depth, names),
+        Type::Function(f) => write_fn(out, f, depth, cx),
+        Type::Table(tt) => write_table(out, tt, depth, cx),
         Type::Union(ts) if ts.len() == 2 && ts.iter().any(|m| matches!(m, Type::Nil)) => {
             let other = ts
                 .iter()
@@ -78,7 +97,7 @@ fn write_type(out: &mut String, t: &Type, depth: u32, names: bool) {
             if wrap {
                 out.push('(');
             }
-            write_type(out, other, depth + 1, names);
+            write_type(out, other, depth + 1, cx);
             if wrap {
                 out.push(')');
             }
@@ -101,7 +120,7 @@ fn write_type(out: &mut String, t: &Type, depth: u32, names: bool) {
                 if wrap {
                     out.push('(');
                 }
-                write_type(out, m, depth + 1, names);
+                write_type(out, m, depth + 1, cx);
                 if wrap {
                     out.push(')');
                 }
@@ -111,7 +130,7 @@ fn write_type(out: &mut String, t: &Type, depth: u32, names: bool) {
 }
 
 /// `Name<A, B>`, `Signal<Shape>` for an alias whose one parameter is a pack.
-fn write_named(out: &mut String, n: &NamedType, depth: u32) {
+fn write_named(out: &mut String, n: &NamedType, depth: u32, cx: &mut Cx) {
     out.push_str(&n.alias.name);
     if n.args.is_empty() && n.packs.is_empty() {
         return;
@@ -123,7 +142,7 @@ fn write_named(out: &mut String, n: &NamedType, depth: u32) {
             out.push_str(", ");
         }
         first = false;
-        write_type(out, a, depth + 1, true);
+        write_type(out, a, depth + 1, cx);
     }
     let one_pack = n.alias.generics.len() == 1 && n.args.is_empty();
     for p in &n.packs {
@@ -139,13 +158,13 @@ fn write_named(out: &mut String, n: &NamedType, depth: u32) {
             if i > 0 {
                 out.push_str(", ");
             }
-            write_type(out, t, depth + 1, true);
+            write_type(out, t, depth + 1, cx);
         }
         if let Some(v) = &p.variadic {
             if !p.types.is_empty() {
                 out.push_str(", ");
             }
-            write_variadic(out, v, depth, true);
+            write_variadic(out, v, depth, cx);
         }
         if !bare {
             out.push(')');
@@ -154,7 +173,7 @@ fn write_named(out: &mut String, n: &NamedType, depth: u32) {
     out.push('>');
 }
 
-fn write_fn(out: &mut String, f: &FnType, depth: u32, names: bool) {
+fn write_fn(out: &mut String, f: &FnType, depth: u32, cx: &mut Cx) {
     if !f.generics.is_empty() {
         let g: Vec<String> = f.generics.iter().map(|g| g.display()).collect();
         out.push('<');
@@ -166,47 +185,45 @@ fn write_fn(out: &mut String, f: &FnType, depth: u32, names: bool) {
         if i > 0 {
             out.push_str(", ");
         }
-        write_type(out, p, depth + 1, names);
+        write_type(out, p, depth + 1, cx);
     }
     if let Some(v) = &f.variadic {
         if !f.params.is_empty() {
             out.push_str(", ");
         }
-        write_variadic(out, v, depth, names);
+        write_variadic(out, v, depth, cx);
     }
     out.push_str(") -> ");
-    write_pack(out, &f.rets, depth, names);
+    write_pack(out, &f.rets, depth, cx);
 }
 
-fn write_variadic(out: &mut String, v: &Type, depth: u32, names: bool) {
+fn write_variadic(out: &mut String, v: &Type, depth: u32, cx: &mut Cx) {
     match v.pack_var() {
         Some(g) => out.push_str(&g.display()),
         None => {
             out.push_str("...");
-            write_type(out, v, depth + 1, names);
+            write_type(out, v, depth + 1, cx);
         }
     }
 }
 
-fn write_pack(out: &mut String, p: &Pack, depth: u32, names: bool) {
+fn write_pack(out: &mut String, p: &Pack, depth: u32, cx: &mut Cx) {
     match (&p.types[..], &p.variadic) {
-        ([one], None) if !matches!(one, Type::Function(_)) => {
-            write_type(out, one, depth + 1, names)
-        }
-        ([], Some(v)) => write_variadic(out, v, depth, names),
+        ([one], None) if !matches!(one, Type::Function(_)) => write_type(out, one, depth + 1, cx),
+        ([], Some(v)) => write_variadic(out, v, depth, cx),
         _ => {
             out.push('(');
             for (i, t) in p.types.iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                write_type(out, t, depth + 1, names);
+                write_type(out, t, depth + 1, cx);
             }
             if let Some(v) = &p.variadic {
                 if !p.types.is_empty() {
                     out.push_str(", ");
                 }
-                write_variadic(out, v, depth, names);
+                write_variadic(out, v, depth, cx);
             }
             out.push(')');
         }
@@ -259,7 +276,7 @@ fn fields(tt: &TableType, depth: u32) -> Vec<(String, Type)> {
     out
 }
 
-fn write_table(out: &mut String, tt: &TableType, depth: u32, names: bool) {
+fn write_table(out: &mut String, tt: &TableType, depth: u32, cx: &mut Cx) {
     let fields = fields(tt, depth);
     match (&fields[..], &tt.indexer) {
         ([], None) => {
@@ -268,7 +285,7 @@ fn write_table(out: &mut String, tt: &TableType, depth: u32, names: bool) {
         }
         ([], Some((Type::Number, v))) => {
             out.push('{');
-            write_type(out, v, depth + 1, names);
+            write_type(out, v, depth + 1, cx);
             out.push('}');
             return;
         }
@@ -290,16 +307,16 @@ fn write_table(out: &mut String, tt: &TableType, depth: u32, names: bool) {
             out.push(']');
         }
         out.push_str(": ");
-        write_type(out, t, depth + 1, names);
+        write_type(out, t, depth + 1, cx);
     }
     if let Some((k, v)) = &tt.indexer {
         if !first {
             out.push_str(", ");
         }
         out.push('[');
-        write_type(out, k, depth + 1, names);
+        write_type(out, k, depth + 1, cx);
         out.push_str("]: ");
-        write_type(out, v, depth + 1, names);
+        write_type(out, v, depth + 1, cx);
     }
     out.push_str(" }");
 }
