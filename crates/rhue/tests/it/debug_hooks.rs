@@ -167,8 +167,66 @@ fn hooks_see_coroutines_and_metamethods() {
         ),
         _ => None,
     });
-    // a coroutine's stack is its own, the metamethod runs as a frame on it
-    assert_eq!(seen, ["<anonymous><<anonymous>", "<anonymous>"]);
+    // the metamethod runs as a frame on the coroutine, and the code that
+    // resumed it is under that
+    assert_eq!(
+        seen,
+        ["<anonymous><<anonymous><<main>", "<anonymous><<main>"]
+    );
+}
+
+#[test]
+fn the_stack_goes_through_the_code_that_resumed_a_coroutine() {
+    let mut e = Engine::new();
+    let src = "local function body(n)\n  local inner = n * 2\n  coroutine.yield(inner)\nend\nlocal function run()\n  local outer = 'hi'\n  local co = coroutine.create(body)\n  coroutine.resume(co, 5)\nend\nrun()";
+    let mut seen = trace(&mut e, LINES, src, |dbg, ev| {
+        (ev == DebugEvent::Line(3)).then(|| {
+            let frames: Vec<_> = dbg
+                .stack()
+                .iter()
+                .map(|f| format!("{}:{}", f.function, f.line))
+                .collect();
+            let locals = |dbg: &mut rhue::Debugger<'_, '_>, level| {
+                dbg.locals(level)
+                    .into_iter()
+                    .map(|(n, v)| format!("{n}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let outer = dbg.eval(1, "outer .. '!'").unwrap()[0].to_string();
+            format!(
+                "{} | {} | {} | {outer}",
+                frames.join("<"),
+                locals(dbg, 0),
+                locals(dbg, 1)
+            )
+        })
+    });
+    let seen = seen.pop().unwrap();
+    assert!(
+        seen.starts_with("body:3<run:8<<main>:10 | n=5,inner=10 | outer=hi,co=thread"),
+        "{seen}"
+    );
+    assert!(seen.ends_with(" | hi!"), "{seen}");
+
+    // a task's stack stops at the task, the host resumed it
+    let stacks = Rc::new(RefCell::new(Vec::new()));
+    let log = stacks.clone();
+    e.set_debug_hook(LINES, move |dbg, ev| {
+        if ev == DebugEvent::Line(2) {
+            log.borrow_mut().push(dbg.stack().len());
+        }
+        Ok(())
+    });
+    let src = "local co = coroutine.wrap(function()\n  local x = 1\nend)\nco()";
+    e.spawn("t.rhue", src).unwrap();
+    let env = e.create_environment();
+    let chunk = e.compile_in(&env, "t.rhue", src).unwrap();
+    let mut cx = e.context();
+    let f = cx.load_in(&env, &chunk).unwrap();
+    let co = cx.create_thread(&f);
+    cx.resume::<()>(&co, ()).unwrap();
+    assert_eq!(*stacks.borrow(), [2, 2]);
 }
 
 #[test]

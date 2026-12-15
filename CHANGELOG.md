@@ -6,6 +6,12 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.11.1] - 2026-12-15
+
+A debugger stopped in a coroutine sees the code that resumed it now.
+
+- Fix: A debug hook's stack goes through the code that resumed a coroutine, instead of stopping at the coroutine's first frame. Locals and `eval` work on those frames too, and stepping out of a coroutine in `rhue-dap` stops back where it was resumed.
+
 ## [3.11.0] - 2026-12-14
 
 Breakpoints work inside coroutines now, plus a few things debuggers tripped on.

@@ -510,3 +510,46 @@ fn edited_modules_reload_mid_session() {
     assert_eq!(outputs.last().unwrap(), "total\t18\n");
     c.event("terminated");
 }
+
+#[test]
+fn coroutines_show_who_resumed_them() {
+    const SRC: &str = "local function body()
+  coroutine.yield(1)
+  return 2
+end
+local co = coroutine.wrap(body)
+co()
+co()
+";
+    let dir = script("co", &[("main.rhue", SRC)]);
+    let main = dir.join("main.rhue");
+    let mut c = Client::start();
+    c.request("initialize", json!({ "adapterID": "rhue" }));
+    c.event("initialized");
+    c.request("launch", json!({ "program": main }));
+    c.request(
+        "setBreakpoints",
+        json!({ "source": { "path": main }, "breakpoints": [{ "line": 2 }] }),
+    );
+    c.request("configurationDone", json!({}));
+    assert_eq!(c.event("stopped")["body"]["reason"], "breakpoint");
+
+    let lines = |c: &mut Client| {
+        let st = c.request("stackTrace", json!({ "threadId": 1 }));
+        (st["body"]["stackFrames"].as_array().unwrap().iter())
+            .map(|f| format!("{}:{}", f["name"].as_str().unwrap(), f["line"]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&mut c), ["body:2", "<main>:6"]);
+
+    // stepping out of the coroutine lands back in the code that resumed it
+    c.request("stepOut", json!({ "threadId": 1 }));
+    assert_eq!(c.event("stopped")["body"]["reason"], "step");
+    assert_eq!(lines(&mut c), ["<main>:7"]);
+
+    c.request("continue", json!({ "threadId": 1 }));
+    c.event("terminated");
+    c.request("disconnect", json!({}));
+    c.finish();
+    let _ = std::fs::remove_dir_all(&dir);
+}
