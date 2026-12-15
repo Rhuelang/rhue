@@ -138,8 +138,13 @@ fn serve(
     options: Option<serde_json::Value>,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     let mut docs = Docs::default();
-    if let Some(files) = options.and_then(|o| rhue_lsp::definitions_setting(&o, &roots)) {
-        docs.definitions = files;
+    if let Some(o) = &options {
+        if let Some(files) = rhue_lsp::definitions_setting(o, &roots) {
+            docs.definitions = files;
+        }
+        if let Some(lints) = rhue_lsp::nolint_setting(o) {
+            docs.nolint = lints;
+        }
     }
     docs.roots = roots;
     for msg in &connection.receiver {
@@ -231,10 +236,14 @@ fn handle_notification(docs: &mut Docs, n: Notification) -> Vec<Uri> {
             else {
                 return Vec::new();
             };
-            match rhue_lsp::definitions_setting(&p.settings, &docs.roots) {
+            let mut changed = match rhue_lsp::definitions_setting(&p.settings, &docs.roots) {
                 Some(files) => docs.set_definitions(files),
                 None => Vec::new(),
+            };
+            if let Some(lints) = rhue_lsp::nolint_setting(&p.settings) {
+                changed = docs.set_nolint(lints);
             }
+            changed
         }
         _ => Vec::new(),
     }

@@ -24,9 +24,10 @@ use std::rc::Rc;
 
 use crate::uri::UriExt;
 use lsp_types::{
-    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, Hover, HoverContents,
-    Location, MarkupContent, MarkupKind, ParameterInformation, ParameterLabel, Position, Range,
-    SignatureHelp, SignatureInformation, TextEdit, Uri, WorkspaceEdit,
+    CompletionItem, CompletionItemKind, Diagnostic, DiagnosticSeverity, DiagnosticTag, Hover,
+    HoverContents, Location, MarkupContent, MarkupKind, NumberOrString, ParameterInformation,
+    ParameterLabel, Position, Range, SignatureHelp, SignatureInformation, TextEdit, Uri,
+    WorkspaceEdit,
 };
 use rhue::{Analysis, Engine, Outline, Span, TypeMode};
 
@@ -116,6 +117,8 @@ pub struct Docs {
     /// `rhue.definitions` setting (see [`definitions_setting`]). Empty means
     /// the `*.d.rhue` files at the top of each workspace folder.
     pub definitions: Vec<PathBuf>,
+    /// Lints the `rhue.nolint` setting turns off (see [`nolint_setting`]).
+    pub nolint: Vec<rhue::Lint>,
     stats: Rc<Stats>,
 }
 
@@ -221,6 +224,13 @@ impl Docs {
     /// changed). Returns the open documents, which all get checked again.
     pub fn set_definitions(&mut self, files: Vec<PathBuf>) -> Vec<Uri> {
         self.definitions = files;
+        self.forget_all()
+    }
+
+    /// Turns off these lints from now on (the setting changed). Returns the
+    /// open documents, which all get checked again.
+    pub fn set_nolint(&mut self, lints: Vec<rhue::Lint>) -> Vec<Uri> {
+        self.nolint = lints;
         self.forget_all()
     }
 
@@ -363,6 +373,9 @@ impl Docs {
     fn new_engine(&self, uri: &Uri) -> (Engine, Deps) {
         let mut engine = Engine::new();
         engine.set_default_type_mode(TypeMode::NonStrict);
+        for lint in &self.nolint {
+            engine.set_lint(*lint, false);
+        }
         // a broken one gets reported when it's open, the rest still count
         for path in self.definition_files() {
             if let Some(text) = self.text_at(&path) {
@@ -452,6 +465,27 @@ pub fn definitions_setting(
     )
 }
 
+/// The lints a client's settings turn off for the whole project, `{ "rhue":
+/// { "nolint": ["unused", ...] } }` (or just `{ "nolint": ... }`), by code.
+/// `None` if the settings don't say.
+pub fn nolint_setting(settings: &serde_json::Value) -> Option<Vec<rhue::Lint>> {
+    let v = settings
+        .get("rhue")
+        .and_then(|r| r.get("nolint"))
+        .or_else(|| settings.get("nolint"))?;
+    let codes: Vec<&str> = match v {
+        serde_json::Value::String(s) => vec![s.as_str()],
+        serde_json::Value::Array(a) => a.iter().filter_map(|c| c.as_str()).collect(),
+        _ => return None,
+    };
+    Some(
+        codes
+            .into_iter()
+            .filter_map(rhue::Lint::from_code)
+            .collect(),
+    )
+}
+
 fn to_lsp(idx: &LineIndex<'_>, d: &rhue::Diagnostic) -> Diagnostic {
     let mut message = d.message.clone();
     for note in d.notes.iter().chain(&d.help) {
@@ -465,8 +499,17 @@ fn to_lsp(idx: &LineIndex<'_>, d: &rhue::Diagnostic) -> Diagnostic {
             rhue::Severity::Warning => DiagnosticSeverity::WARNING,
             _ => DiagnosticSeverity::INFORMATION,
         }),
+        code: d.code.map(|c| NumberOrString::String(c.to_string())),
         source: Some("rhue".into()),
         message,
+        // editors fade unused code and strike through deprecated names
+        tags: match d.code {
+            Some("unused" | "unused-parameter" | "unreachable") => {
+                Some(vec![DiagnosticTag::UNNECESSARY])
+            }
+            Some("deprecated") => Some(vec![DiagnosticTag::DEPRECATED]),
+            _ => None,
+        },
         ..Diagnostic::default()
     }
 }

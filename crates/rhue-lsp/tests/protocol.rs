@@ -142,7 +142,8 @@ fn a_session() {
     );
 
     // fix it, the diagnostics clear
-    let fixed = "--!strict\nlocal greeting = 'hi'\nlocal n: number = #greeting\nprint(greeting)\n";
+    let fixed =
+        "--!strict\nlocal greeting = 'hi'\nlocal n: number = #greeting\nprint(greeting, n)\n";
     c.notify(
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "text": fixed }] }),
@@ -242,7 +243,7 @@ fn a_session() {
     c.diagnostics();
     c.notify(
         "textDocument/didOpen",
-        json!({ "textDocument": { "uri": app, "languageId": "luau", "version": 1, "text": "--!strict\nlocal lib = require('lib')\nlocal s: string = lib.n\n" } }),
+        json!({ "textDocument": { "uri": app, "languageId": "luau", "version": 1, "text": "--!strict\nlocal lib = require('lib')\nlocal s: string = lib.n\nprint(s)\n" } }),
     );
     let d = c.diagnostics();
     assert_eq!(d["uri"], app);

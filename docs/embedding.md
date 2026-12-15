@@ -235,6 +235,19 @@ engine.declare_global_class_param("Instance.new", 0)?;
 
 Then a string literal there means that class to the checker. `world:FindFirstChildOfClass("Box")` is a `Box?`, `Instance.new("Box")` is a `Box`, and `if n:IsA("Box") then` makes `n` a `Box` inside. In a file a global one is `@class(name) declare function Instance.new(name: string): Node`, and a dotted name adds a field to that global table. A literal that isn't a class is an error in strict scripts, and a string that isn't a literal just gets the declared type.
 
+Something you'd rather scripts stopped using gets `@deprecated`, with what to use instead if there's a replacement. It goes on a global, a `declare function` or a class member:
+
+```lua
+@deprecated("task.wait") declare function wait(n: number?): number
+
+declare class Node
+    function Destroy(self): ()
+    @deprecated("Destroy") function Remove(self): ()
+end
+```
+
+Scripts still get to use it, they just get a `deprecated` [lint](#lints) with a fix that swaps the name.
+
 ## Tasks
 
 A native can pause a script by returning `ScriptError::yield_with(values)`. The host gets the values, and whatever it passes to `resume` becomes the call's result. Scripts stay straight-line code and the host decides when they move on (a dialog waiting on the player, a request waiting on the network).
@@ -402,7 +415,39 @@ engine.set_path_type_resolver(|chunk, path| type_at(chunk, path)); // ["script",
 
 Same paths as the require one, plus the global itself (`["script"]`). What you return replaces the declared type, so `script.Parent.Anchored = true` works in `--!strict` without an `IsA`, and a typo in it is an error. `None` keeps the declared type. You only get asked where an object could be, once per path.
 
+If you can tell a child isn't there (the parent's in your tree and has nothing by that name), `set_path_lookup` is the same thing with a third answer:
+
+```rust
+engine.set_path_lookup(|chunk, path| match lookup(chunk, path) {
+    Found(class) => PathType::Type(class),
+    NoChild(siblings) => PathType::Missing(siblings), // the parent's children's names
+    _ => PathType::Unknown,
+});
+```
+
+`script.Parent.Doorr` then gets an `unknown-child` lint, with the closest child or member as the fix. The declared type stays, so it's not an error. Say `Unknown` for anything you're not sure of.
+
 It's only as good as your tree is while checking. Once the script assigns `script.Parent` the declared type's back, and if it asks `IsA("Model")` it gets a `Model`, but it can't see something else moving the object. Editors want `analyze_named` instead of `analyze`, so you know whose `script` it is.
+
+## Lints
+
+Code that runs fine but probably isn't what was meant gets a warning with a code, and a fix where there's an obvious one:
+
+- `unused`: a local that's never read. Fix: rename it to `_name`, which also keeps it quiet.
+- `unused-parameter`: same for a parameter (not `self`), as `Severity::Information`.
+- `shadowed-global`: `local workspace = ...` hides the global.
+- `unreachable`: code after a `break`, `continue`, `error(...)` or `do return end` in the same block.
+- `deprecated`: something your definitions mark [`@deprecated`](#definitions-files).
+- `unknown-child`: a path [`set_path_lookup`](#whats-at-a-path) says isn't there.
+
+```rust
+for warning in engine.lint("door", source) {
+    eprint!("{}", warning.render("door", source, true));
+}
+engine.set_lint(Lint::Unused, false); // off for this engine
+```
+
+A script turns them off with a `--!nolint` line before the code, all of them, or just some with `--!nolint unused shadowed-global`. `analyze` has them after the errors. They don't depend on the type mode. The last two come from the checker, which infers types for them even in a `--!nocheck` script.
 
 ## Your own require
 

@@ -102,6 +102,8 @@ impl Env {
         let aliases = scope.borrow().clone();
 
         let mut changes = Vec::new();
+        // (class, or "" for a global; name; whether it's deprecated)
+        let mut deprecations: Vec<(Rc<str>, Rc<str>, Option<crate::env::Instead>)> = Vec::new();
         {
             let mut c = Checker::for_declarations(&env);
             check_aliases(&mut c, &aliases);
@@ -115,7 +117,13 @@ impl Env {
                         ty,
                         class_param,
                         span,
+                        deprecated,
                     } => {
+                        deprecations.push((
+                            Rc::from(""),
+                            name.clone(),
+                            deprecated.as_ref().map(|d| d.instead.clone()),
+                        ));
                         let t = resolve(&mut c, ty);
                         let arg = match class_param {
                             Some((p, span)) => match class_arg(&t, ty, p, false) {
@@ -138,7 +146,13 @@ impl Env {
                                     span,
                                     ty,
                                     access,
+                                    deprecated,
                                 } => {
+                                    deprecations.push((
+                                        name.clone(),
+                                        prop.clone(),
+                                        deprecated.as_ref().map(|d| d.instead.clone()),
+                                    ));
                                     if *access == Access::Write {
                                         c.errors.push(Diagnostic::error(
                                             "a class property can be `read`, not `write`",
@@ -158,8 +172,14 @@ impl Env {
                                     name: m,
                                     ty,
                                     class_param,
+                                    deprecated,
                                     ..
                                 } => {
+                                    deprecations.push((
+                                        name.clone(),
+                                        m.clone(),
+                                        deprecated.as_ref().map(|d| d.instead.clone()),
+                                    ));
                                     let t = resolve(&mut c, ty);
                                     let arg = match class_param {
                                         Some((p, span)) => match class_arg(&t, ty, p, true) {
@@ -265,6 +285,12 @@ impl Env {
                 None => env.global_class_params.remove(&name),
             };
         }
+        for (class, name, d) in deprecations {
+            match d {
+                Some(instead) => env.deprecated.insert((class, name), instead),
+                None => env.deprecated.remove(&(class, name)),
+            };
+        }
         env.aliases.extend(aliases);
         env.alias_text.extend(texts);
         env.imported.push(scope);
@@ -301,22 +327,28 @@ impl Env {
             .collect();
         globals.sort_by(|a, b| a.0.cmp(b.0));
         for (name, t) in globals {
-            let class = |path: &str| match self.global_class_param(path) {
-                Some(i) => format!("@class(arg{}) ", i + 1),
-                None => String::new(),
+            let class = |path: &str| {
+                let class = match self.global_class_param(path) {
+                    Some(i) => format!("@class(arg{}) ", i + 1),
+                    None => String::new(),
+                };
+                format!("{}{class}", self.deprecated_attr("", path))
+            };
+            let goes_apart = |path: &str| {
+                self.global_class_param(path).is_some() || self.deprecated_global(path).is_some()
             };
             // a table's functions that take a class name get written apart
             if let Type::Table(tt) = t
                 && tt
                     .props
                     .iter()
-                    .any(|(f, _)| self.global_class_param(&format!("{name}.{f}")).is_some())
+                    .any(|(f, _)| goes_apart(&format!("{name}.{f}")))
             {
                 let mut rest = (**tt).clone();
                 let mut apart: Vec<_> = Vec::new();
                 rest.props.retain(|(f, ft)| {
                     let path = format!("{name}.{f}");
-                    let keep = self.global_class_param(&path).is_none() || functions(ft).is_none();
+                    let keep = !goes_apart(&path) || functions(ft).is_none();
                     if !keep {
                         apart.push((path, ft.clone()));
                     }
@@ -344,7 +376,8 @@ impl Env {
                     }
                 }
                 None => {
-                    let _ = writeln!(out, "declare {name}: {}", with_names(t));
+                    let d = self.deprecated_attr("", name);
+                    let _ = writeln!(out, "{d}declare {name}: {}", with_names(t));
                 }
             }
         }
@@ -352,6 +385,16 @@ impl Env {
             out.pop();
         }
         out
+    }
+
+    /// `@deprecated("...") ` if `name` (of `class`, `""` for globals) is, or
+    /// nothing.
+    fn deprecated_attr(&self, class: &str, name: &str) -> String {
+        match self.deprecated.get(&(Rc::from(class), Rc::from(name))) {
+            Some(Some(i)) => format!("@deprecated({i:?}) "),
+            Some(None) => "@deprecated ".to_string(),
+            None => String::new(),
+        }
     }
 
     /// Whether global `name` isn't in `base`, or has another type there.
@@ -409,7 +452,8 @@ impl Env {
         props.sort_by(|a, b| a.0.cmp(&b.0));
         for (n, t, writable) in props {
             let read = if *writable { "" } else { "read " };
-            let _ = writeln!(out, "    {read}{n}: {}", with_names(t));
+            let d = self.deprecated_attr(name, n);
+            let _ = writeln!(out, "    {d}{read}{n}: {}", with_names(t));
         }
         let mut methods: Vec<_> = c.methods.iter().collect();
         methods.sort_by(|a, b| a.0.cmp(&b.0));
@@ -419,6 +463,7 @@ impl Env {
                 Some((_, i)) => format!("@class(arg{}) ", i + 1),
                 None => String::new(),
             };
+            let class = format!("{}{class}", self.deprecated_attr(name, n));
             match fs {
                 Some(fs) => {
                     for f in fs {

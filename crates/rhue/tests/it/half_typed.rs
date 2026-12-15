@@ -86,7 +86,7 @@ fn type_errors_wait_for_the_syntax() {
             .starts_with("expected an expression")
     );
     // fixed, the type error shows up
-    let a = Engine::new().analyze("--!strict\nlocal n: number = 'one'\n", None);
+    let a = Engine::new().analyze("--!strict\nlocal _n: number = 'one'\n", None);
     assert_eq!(a.diagnostics.len(), 1);
     assert!(!a.diagnostics[0].message.starts_with("expected"));
 }

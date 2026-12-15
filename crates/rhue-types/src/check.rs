@@ -84,6 +84,8 @@ pub(crate) struct Checker<'a> {
     pub res: Option<&'a Resolution>,
     pub strict: bool,
     pub errors: Vec<Diagnostic>,
+    /// `deprecated` and `unknown-child` lints, see [`CheckOutput::lints`].
+    pub lints: Vec<Diagnostic>,
     pub locals: HashMap<LocalId, Type>,
     pub layers: Vec<Layer>,
     pub alias_scopes: Vec<HashMap<Rc<str>, Rc<AliasDef>>>,
@@ -201,6 +203,11 @@ pub struct CheckOutput {
     /// `globals` and `returns` as type syntax with the aliases they need,
     /// nothing unrolled (what a module exports, see [`Env::import`]).
     pub export: crate::Exported,
+    /// Lints the checker found whatever the mode: uses of what definitions
+    /// mark `@deprecated` (`deprecated`), and names the host says aren't
+    /// there (`unknown-child`). Only `--!strict` sees through unannotated
+    /// locals, [`analyze_chunk`] always does.
+    pub lints: Vec<Diagnostic>,
 }
 
 /// What editor tooling wants out of a check (see [`analyze_chunk`]).
@@ -241,7 +248,10 @@ pub fn analyze_chunk(
     let out = if mode == TypeMode::Strict {
         strict
     } else {
-        check_chunk(chunk, res, mode, env)
+        CheckOutput {
+            lints: strict.lints,
+            ..check_chunk(chunk, res, mode, env)
+        }
     };
     let types = c.types.take().unwrap_or_default();
     let members = members_at.map(|at| {
@@ -288,6 +298,7 @@ fn check_inner(
             requires: Vec::new(),
             require_paths: Vec::new(),
             export: Default::default(),
+            lints: Vec::new(),
         };
     }
     c.strict = mode == TypeMode::Strict;
@@ -388,6 +399,13 @@ fn check_inner(
         requires: std::mem::take(&mut c.requires),
         require_paths: std::mem::take(&mut c.require_paths),
         export,
+        lints: {
+            // an expression can get checked more than once
+            let mut lints = std::mem::take(&mut c.lints);
+            lints.sort_by_key(|d| (d.primary.span.start, d.primary.span.end));
+            lints.dedup_by(|a, b| a.primary.span == b.primary.span && a.code == b.code);
+            lints
+        },
     }
 }
 
@@ -413,6 +431,7 @@ impl<'a> Checker<'a> {
             res,
             strict,
             errors: Vec::new(),
+            lints: Vec::new(),
             locals: HashMap::default(),
             layers: Vec::new(),
             alias_scopes: vec![HashMap::default()],

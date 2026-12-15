@@ -164,6 +164,7 @@ mod editor;
 mod environment;
 // compiled either way, `expression_type` is built on the analysis
 mod hints;
+mod lint;
 mod modules;
 mod native;
 mod operators;
@@ -196,6 +197,7 @@ pub use editor::{Completion, CompletionKind, RenameError, Signature, SignatureHe
 pub use environment::Environment;
 #[cfg(feature = "tooling")]
 pub use hints::{HintKind, InlayHint};
+pub use lint::Lint;
 #[cfg(feature = "tooling")]
 pub use modules::Analysis;
 pub use modules::Reloaded;
@@ -207,6 +209,27 @@ pub use outline::{
     outline,
 };
 pub use rhue_bytecode::is_chunk;
+
+/// What a host says is at a path of names, for
+/// [`Engine::set_path_lookup`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathType {
+    /// Something of this type (`"Part"`).
+    Type(String),
+    /// Nothing: the parent's there and has no child by that name. These are
+    /// its children's names, for a "did you mean".
+    Missing(Vec<String>),
+    /// The host can't tell, the declared type stays.
+    Unknown,
+}
+
+impl From<Option<String>> for PathType {
+    /// `Some` is a type, `None` can't tell.
+    fn from(t: Option<String>) -> Self {
+        t.map_or(Self::Unknown, Self::Type)
+    }
+}
 pub use rhue_common::{Diagnostic, Severity, SourceFile, Span};
 pub use rhue_compiler::CompileOptions;
 pub use rhue_derive::UserData;
@@ -754,6 +777,8 @@ impl Engine {
     /// it and everything under it, and a script that does `IsA("Model")` on
     /// what you said is a `Part` gets a `Model` in there. Locals that are `any`
     /// stay `any`, which is every local without an annotation in nonstrict.
+    /// [`set_path_lookup`](Self::set_path_lookup) can also say a child isn't
+    /// there.
     ///
     /// ```
     /// let mut engine = rhue::Engine::new();
@@ -777,7 +802,73 @@ impl Engine {
         &mut self,
         resolver: impl Fn(&str, &[&str]) -> Option<String> + 'static,
     ) {
-        modules::host(&mut self.vm).path_type_resolver = Some(Rc::new(resolver));
+        self.set_path_lookup(move |chunk, path| resolver(chunk, path).into());
+    }
+
+    /// [`set_path_type_resolver`](Self::set_path_type_resolver), where the
+    /// host can also say there's nothing at a path: the parent's there and
+    /// has no child by that name. That's the `unknown-child` lint, with the
+    /// closest of the children you give (or of the parent's members) as the
+    /// fix. The declared type stays, like for [`PathType::Unknown`], which is
+    /// for paths you can't tell about.
+    ///
+    /// ```
+    /// use rhue::{Engine, PathType};
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.load_definitions("tree.d.rhue", "
+    ///     declare class Node
+    ///         Parent: Node?
+    ///         [string]: Node
+    ///     end
+    ///     declare script: Node
+    /// ")?;
+    /// engine.set_path_lookup(|_chunk, path| match path {
+    ///     ["script", "Parent"] => PathType::Type("Node".into()),
+    ///     ["script", "Parent", "Door"] => PathType::Type("Node".into()),
+    ///     ["script", "Parent", _] => PathType::Missing(vec!["Door".into()]),
+    ///     _ => PathType::Unknown,
+    /// });
+    /// let lints = engine.lint("door", "local d = script.Parent.Doorr\nprint(d)");
+    /// assert_eq!(lints[0].code, Some("unknown-child"));
+    /// # Ok::<(), rhue::Error>(())
+    /// ```
+    pub fn set_path_lookup(&mut self, resolver: impl Fn(&str, &[&str]) -> PathType + 'static) {
+        modules::host(&mut self.vm).path_type_resolver =
+            Some(Rc::new(move |chunk, path| match resolver(chunk, path) {
+                PathType::Type(t) => rhue_types::PathAnswer::Type(t),
+                PathType::Missing(children) => rhue_types::PathAnswer::Missing(children),
+                PathType::Unknown => rhue_types::PathAnswer::Unknown,
+            }));
+    }
+
+    /// The lints in `source` (see [`Lint`]): warnings with a
+    /// [`code`](Diagnostic::code), and fixes where there's an obvious one.
+    /// Nothing for a chunk that doesn't compile, [`check`](Self::check) has
+    /// its errors. Lints don't depend on the chunk's type mode, but only
+    /// what the checker can see is `deprecated` or `unknown-child`. A
+    /// `--!nolint` line before the code turns them all off, `--!nolint
+    /// unused` just that one.
+    pub fn lint(&mut self, name: &str, source: &str) -> Vec<Diagnostic> {
+        let (chunk, syntax) = rhue_parser::parse_chunk_partial(source);
+        let (res, unresolved) = rhue_compiler::resolve::resolve_partial(&chunk);
+        if !syntax.is_empty() || !unresolved.is_empty() {
+            return Vec::new();
+        }
+        let out = modules::check(&mut self.vm, name, &chunk, &res, TypeMode::Strict);
+        let host = modules::host(&mut self.vm);
+        lint::lints(source, &res, &host.env, out.lints, &host.disabled_lints)
+    }
+
+    /// Turns a lint on or off for everything this engine lints. They're all
+    /// on to start with.
+    pub fn set_lint(&mut self, lint: Lint, on: bool) {
+        let disabled = &mut modules::host(&mut self.vm).disabled_lints;
+        if on {
+            disabled.remove(&lint);
+        } else {
+            disabled.insert(lint);
+        }
     }
 
     /// Sets what the built-in `require` does with a value that isn't a

@@ -7,6 +7,7 @@
 //!     Name: string
 //!     read Parent: Node?
 //!     function Destroy(self): ()
+//!     @deprecated("Destroy") function Remove(self): ()
 //!     @class(name) function IsA(self, name: string): boolean
 //!     [string]: Node
 //! end
@@ -18,6 +19,7 @@
 //! declare world: Node
 //! declare function spawn(f: () -> ()): ()
 //! @class(name) declare function Instance.new(name: string): Node
+//! @deprecated("task.wait") declare function wait(n: number?): number
 //! ```
 
 use std::rc::Rc;
@@ -27,6 +29,13 @@ use rhue_lexer::Token;
 
 use super::{BoxedDiagnosticExt, PResult, Parser, error};
 use crate::ast::*;
+
+/// What came before a declaration, see `attributes`.
+#[derive(Default)]
+struct Attributes {
+    class: Option<(Rc<str>, Span)>,
+    deprecated: Option<(Deprecated, Span)>,
+}
 
 /// Parses a definitions file. On failure you get every error it found (up to
 /// [`MAX_ERRORS`](crate::MAX_ERRORS)), it skips to the next `declare` or
@@ -68,30 +77,46 @@ impl Parser<'_> {
         }
     }
 
-    /// `@class(param)`, if that's next.
-    fn class_attr(&mut self) -> PResult<Option<(Rc<str>, Span)>> {
-        if self.eat(Token::At).is_none() {
-            return Ok(None);
+    /// The attributes before a declaration: `@class(param)` and
+    /// `@deprecated`, or `@deprecated("Replacement")`.
+    fn attributes(&mut self) -> PResult<Attributes> {
+        let mut out = Attributes::default();
+        while let Some(at) = self.eat(Token::At) {
+            if self.at_word("deprecated") {
+                self.bump();
+                let mut instead = None;
+                if let Some(open) = self.eat(Token::LParen) {
+                    let s = self.expect(Token::String, "for what to use instead")?;
+                    let text = self.text(s.span);
+                    instead = Some(Rc::from(&text[1..text.len() - 1]));
+                    self.expect_closer(Token::RParen, open, "(")?;
+                }
+                out.deprecated = Some((Deprecated { instead }, at.span));
+                continue;
+            }
+            if !self.at_word("class") {
+                return Err(error(
+                    format!(
+                        "expected `class` or `deprecated` after `@`, found {}",
+                        self.peek().token.describe()
+                    ),
+                    self.peek().span,
+                )
+                .with_label_boxed("the attributes are `@class(param)` and `@deprecated`"));
+            }
+            self.bump();
+            self.expect(Token::LParen, "after `@class`")?;
+            let p = self.expect(Token::Ident, "for the parameter that names a class")?;
+            self.expect(Token::RParen, "to close `@class(`")?;
+            out.class = Some((Rc::from(self.text(p.span)), p.span));
         }
-        if !self.at_word("class") {
-            return Err(error(
-                format!(
-                    "expected `class` after `@`, found {}",
-                    self.peek().token.describe()
-                ),
-                self.peek().span,
-            )
-            .with_label_boxed("the only attribute is `@class(param)`"));
-        }
-        self.bump();
-        self.expect(Token::LParen, "after `@class`")?;
-        let p = self.expect(Token::Ident, "for the parameter that names a class")?;
-        self.expect(Token::RParen, "to close `@class(`")?;
-        Ok(Some((Rc::from(self.text(p.span)), p.span)))
+        Ok(out)
     }
 
     fn declaration(&mut self) -> PResult<Declaration> {
-        let class_param = self.class_attr()?;
+        let attrs = self.attributes()?;
+        let class_param = attrs.class;
+        let deprecated = attrs.deprecated.as_ref().map(|(d, _)| d.clone());
         if class_param.is_some()
             && !(self.at_word("declare") && self.peek_nth(1).token == Token::Function)
         {
@@ -100,6 +125,12 @@ impl Parser<'_> {
                 self.peek().span,
             )
             .with_label_boxed("expected `declare function`"));
+        }
+        if let Some((_, span)) = &attrs.deprecated
+            && !self.at_word("declare")
+        {
+            return Err(error("`@deprecated` goes before a `declare`", *span)
+                .with_label_boxed("expected `declare` after this"));
         }
         if self.type_alias_starts() {
             let stmt = self.type_alias()?;
@@ -118,6 +149,12 @@ impl Parser<'_> {
         }
         let start = self.bump().span;
         if self.at_word("class") && self.peek_nth(1).token == Token::Ident {
+            if let Some((_, span)) = attrs.deprecated {
+                return Err(
+                    error("a class can't be `@deprecated`, its members can", span)
+                        .with_label_boxed("put it on the members"),
+                );
+            }
             let opener = self.bump();
             return self.class_decl(start, opener).map(Declaration::Class);
         }
@@ -136,6 +173,7 @@ impl Parser<'_> {
                 span: start.to(ty.span),
                 ty,
                 class_param,
+                deprecated,
             });
         }
         let name = self.expect(Token::Ident, "after `declare`")?;
@@ -146,6 +184,7 @@ impl Parser<'_> {
             span: start.to(ty.span),
             ty,
             class_param: None,
+            deprecated,
         })
     }
 
@@ -177,7 +216,9 @@ impl Parser<'_> {
 
     fn class_item(&mut self, class: Span) -> PResult<ClassItem> {
         let start = self.peek().span;
-        let class_param = self.class_attr()?;
+        let attrs = self.attributes()?;
+        let class_param = attrs.class;
+        let deprecated = attrs.deprecated.map(|(d, _)| d);
         if class_param.is_some() && !self.at(Token::Function) {
             return Err(error("`@class` goes before a method", self.peek().span)
                 .with_label_boxed("expected `function`"));
@@ -192,7 +233,12 @@ impl Parser<'_> {
                 span: start.to(ty.span),
                 ty,
                 class_param,
+                deprecated,
             });
+        }
+        if self.at(Token::LBracket) && deprecated.is_some() {
+            return Err(error("an indexer can't be `@deprecated`", self.peek().span)
+                .with_label_boxed("expected a property or `function`"));
         }
         if self.eat(Token::LBracket).is_some() {
             let key = self.type_expr()?;
@@ -236,6 +282,7 @@ impl Parser<'_> {
             span: start.to(ty.span),
             ty,
             access,
+            deprecated,
         })
     }
 

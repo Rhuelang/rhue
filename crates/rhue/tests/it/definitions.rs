@@ -534,7 +534,7 @@ fn class_param_mistakes() {
         load_err("declare class A @native function X(self): () end"),
         (
             ErrorKind::Syntax,
-            "expected `class` after `@`, found identifier".into()
+            "expected `class` or `deprecated` after `@`, found identifier".into()
         )
     );
     assert_eq!(

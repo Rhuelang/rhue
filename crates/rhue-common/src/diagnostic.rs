@@ -9,6 +9,8 @@ use crate::Span;
 pub enum Severity {
     Error,
     Warning,
+    /// Softer than a warning, for lints like an unused parameter.
+    Information,
 }
 
 /// A labelled span inside a [`Diagnostic`].
@@ -34,6 +36,8 @@ pub struct Diagnostic {
     pub help: Option<String>,
     /// Edits that would fix it, for editors (the CLI only shows `help`).
     pub fixes: Vec<Fix>,
+    /// The lint's code (`unused`, `deprecated`...), `None` for errors.
+    pub code: Option<&'static str>,
 }
 
 /// A suggested change: swap each span for its text.
@@ -58,7 +62,22 @@ impl Diagnostic {
             notes: Vec::new(),
             help: None,
             fixes: Vec::new(),
+            code: None,
         }
+    }
+
+    /// A lint: a warning with a code.
+    pub fn lint(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            severity: Severity::Warning,
+            code: Some(code),
+            ..Self::error(message, span)
+        }
+    }
+
+    pub fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
     }
 
     /// Sets the text shown next to the primary span.
@@ -104,6 +123,7 @@ impl Diagnostic {
         let kind = match self.severity {
             Severity::Error => ReportKind::Error,
             Severity::Warning => ReportKind::Warning,
+            Severity::Information => ReportKind::Advice,
         };
         let clamp = |s: Span| {
             let len = source.len();
@@ -130,6 +150,9 @@ impl Diagnostic {
             .with_config(config)
             .with_message(&self.message)
             .with_label(primary);
+        if let Some(code) = self.code {
+            report = report.with_code(code);
+        }
         for label in &self.secondary {
             let mut l = ALabel::new((source_name, clamp(label.span))).with_message(&label.message);
             if color {

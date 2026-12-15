@@ -49,6 +49,24 @@ pub struct LocalInfo {
     /// The function it was declared with (`local f = function` or `local
     /// function f`), by its body's span.
     pub init: Option<FunctionKey>,
+    /// How it was declared.
+    pub kind: LocalKind,
+    /// Set when anything reads it (an assignment to it isn't a read, `x += 1`
+    /// is).
+    pub read: bool,
+}
+
+/// How a local got declared, for lints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalKind {
+    /// `local x`
+    Local,
+    /// `local function f`
+    Function,
+    /// A function's parameter (`self` too).
+    Param,
+    /// A `for` loop's variable.
+    Loop,
 }
 
 /// A function body, by its span (no two start and end in the same place).
@@ -66,6 +84,11 @@ pub struct Resolution {
     pub locals: Vec<LocalInfo>,
     /// Functions whose closures can be shared, see [`is_shared`](Self::is_shared).
     pub shared: HashSet<FunctionKey>,
+    /// Every name that uses a local after its declaration, and which local.
+    pub uses: Vec<(LocalId, Span)>,
+    /// Statements that can't run, after a `break`, `continue`, `error(...)`
+    /// or `do return end` in the same block. One span per block.
+    pub unreachable: Vec<Span>,
 }
 
 impl Resolution {
@@ -118,6 +141,8 @@ pub fn resolve_partial(chunk: &Chunk) -> (Resolution, Vec<Diagnostic>) {
             names: vec![Binding::Global; chunk.name_count as usize],
             locals: Vec::new(),
             shared: HashSet::new(),
+            uses: Vec::new(),
+            unreachable: Vec::new(),
         },
         captures: HashMap::new(),
         functions_seen: Vec::new(),
@@ -131,6 +156,7 @@ pub fn resolve_partial(chunk: &Chunk) -> (Resolution, Vec<Diagnostic>) {
         next_function: 1,
         errors: Vec::new(),
         in_type: 0,
+        writing: false,
     };
     r.block_body(&chunk.body);
     r.find_shared();
@@ -165,6 +191,8 @@ struct Resolver {
     /// Inside `typeof(...)` in a type. Names get bound but never evaluated, so
     /// they don't make a local captured.
     in_type: u32,
+    /// Resolving an assignment's target name, which isn't a read.
+    writing: bool,
 }
 
 impl Resolver {
@@ -174,11 +202,11 @@ impl Resolver {
             .expect("the main chunk is always on the stack")
     }
 
-    fn declare(&mut self, name: &Name) {
-        self.declare_with(name, None);
+    fn declare(&mut self, name: &Name, kind: LocalKind) {
+        self.declare_with(name, None, kind);
     }
 
-    fn declare_with(&mut self, name: &Name, init: Option<&FunctionBody>) {
+    fn declare_with(&mut self, name: &Name, init: Option<&FunctionBody>, kind: LocalKind) {
         let id = offset(self.out.locals.len());
         let (function, top_level) = {
             let f = self.func();
@@ -192,6 +220,8 @@ impl Resolver {
             assigned: false,
             top_level,
             init: init.map(key),
+            kind,
+            read: false,
         });
         self.out.names[name.id as usize] = Binding::Local(id);
         self.scopes
@@ -212,9 +242,12 @@ impl Resolver {
     fn use_name(&mut self, name: &Name) {
         if let Some(id) = self.lookup(&name.text) {
             self.out.names[name.id as usize] = Binding::Local(id);
+            self.out.uses.push((id, name.span));
             let current = self.func().id;
             let in_type = self.in_type > 0;
+            let reading = !self.writing;
             let local = &mut self.out.locals[id as usize];
+            local.read |= reading;
             if local.function != current && !in_type {
                 local.captured = true;
                 // every function between here and the declaring one captures it
@@ -236,7 +269,9 @@ impl Resolver {
 
     /// An assignment target, marking a local it names as assigned.
     fn target(&mut self, t: &Expr) {
+        self.writing = matches!(t.kind, ExprKind::Name(_));
         self.expr(t);
+        self.writing = false;
         if let ExprKind::Name(n) = &t.kind
             && let Binding::Local(id) = self.out.names[n.id as usize]
         {
@@ -282,13 +317,47 @@ impl Resolver {
 
     /// A block's statements, in the current scope.
     fn block_body(&mut self, block: &Block) {
-        for stmt in &block.stmts {
+        let mut dead = None;
+        for (i, stmt) in block.stmts.iter().enumerate() {
             self.stmt(stmt);
+            if dead.is_none() && self.ends_block(stmt) {
+                dead = Some(i + 1);
+            }
+        }
+        if let Some(i) = dead {
+            let start = block.stmts.get(i).map(|s| s.span.start);
+            let start = start.or_else(|| block.ret.as_ref().map(|r| r.span.start));
+            let end = block.ret.as_ref().map_or_else(
+                || block.stmts.last().map(|s| s.span.end),
+                |r| Some(r.span.end),
+            );
+            if let (Some(start), Some(end)) = (start, end) {
+                self.out.unreachable.push(Span::new(start, end));
+            }
         }
         if let Some(ret) = &block.ret {
             for v in &ret.values {
                 self.expr(v);
             }
+        }
+    }
+
+    /// Whether nothing after `stmt` in its block runs: `break`, `continue`,
+    /// a call to the global `error`, or `do return end`.
+    fn ends_block(&self, stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Do(b) => {
+                b.ret.is_some() || b.stmts.last().is_some_and(|s| self.ends_block(s))
+            }
+            StmtKind::Call(call) => match &call.kind {
+                ExprKind::Call { callee, .. } => matches!(
+                    &callee.kind,
+                    ExprKind::Name(n) if &*n.text == "error" && self.out.binding(n) == Binding::Global
+                ),
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -304,7 +373,7 @@ impl Resolver {
         });
         self.scoped(|r| {
             for p in &func.params {
-                r.declare(p);
+                r.declare(p, LocalKind::Param);
             }
             // annotations can see the parameters (`typeof(a)` in a later one)
             for t in func.param_types.iter().flatten().chain(&func.vararg_type) {
@@ -392,7 +461,7 @@ impl Resolver {
                         Some(ExprKind::Function(f)) => Some(&**f),
                         _ => None,
                     };
-                    self.declare_with(n, init);
+                    self.declare_with(n, init, LocalKind::Local);
                 }
             }
             StmtKind::Assign { targets, values } => {
@@ -405,6 +474,8 @@ impl Resolver {
             }
             StmtKind::CompoundAssign { target, value, .. } => {
                 self.expr(value);
+                // `x += 1` reads `x`
+                self.expr(target);
                 self.target(target);
             }
             StmtKind::Call(call) => self.expr(call),
@@ -414,7 +485,7 @@ impl Resolver {
             }
             StmtKind::LocalFunction { name, func } => {
                 // declared first so the body can call itself
-                self.declare_with(name, Some(func));
+                self.declare_with(name, Some(func), LocalKind::Function);
                 self.function(func);
                 // the body captured it before the closure got stored in it
                 let Binding::Local(id) = self.out.names[name.id as usize] else {
@@ -467,7 +538,7 @@ impl Resolver {
                 }
                 self.scoped(|r| {
                     for n in names {
-                        r.declare(n);
+                        r.declare(n, LocalKind::Loop);
                     }
                     r.in_loop(false, |r| r.block(body));
                 });
@@ -489,7 +560,7 @@ impl Resolver {
                     self.expr(s);
                 }
                 self.scoped(|r| {
-                    r.declare(var);
+                    r.declare(var, LocalKind::Loop);
                     r.in_loop(false, |r| r.block(body));
                 });
             }

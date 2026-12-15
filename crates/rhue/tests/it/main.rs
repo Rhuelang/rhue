@@ -22,6 +22,7 @@ mod functions;
 mod half_typed;
 mod hot_reload;
 mod instance_paths;
+mod lints;
 mod metatables;
 mod miri;
 mod native_budget;

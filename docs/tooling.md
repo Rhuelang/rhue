@@ -68,6 +68,8 @@ vim.lsp.config("rhue", { cmd = { "rhue-lsp" }, filetypes = { "luau" }, root_mark
 vim.lsp.enable("rhue")
 ```
 
+It lints too: unused locals and parameters, locals that hide globals, unreachable code, and with definitions, `@deprecated` things (see [embedding](embedding.md#lints)). Unused and unreachable code shows faded, deprecated names struck through. `--!nolint` at the top of a script turns lints off for it (`--!nolint unused` for one), and `{ "rhue": { "nolint": ["unused-parameter"] } }` in the settings does it for the whole project. `rhue --check` prints them as warnings, which don't fail the check.
+
 Scripts written for a host get checked against its definitions files (see [embedding](embedding.md#definitions-files)), every `*.d.rhue` at the top of the workspace, or whatever the `rhue.definitions` setting says (a path or a list, relative to the workspace). The setting goes in the client's initialization options or settings, `{ "rhue": { "definitions": "types/host.d.rhue" } }`. From the command line it's `rhue --check --definitions host.d.rhue FILE`, and the flag can be given more than once.
 
 Building your own editor on an `Engine` (with the `tooling` feature) gets the same features `rhue-lsp` has, by byte offset: `completions`, `signature_help` and `rename` on the engine, and `type_at`, `declaration_at` and `references` on what `analyze` gives back. `rhue::outline` has each file's symbols, tokens and requires without checking anything, `require(script.Parent.Util)` comes back as the path.

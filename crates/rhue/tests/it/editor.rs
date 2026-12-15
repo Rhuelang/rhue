@@ -155,3 +155,14 @@ fn rename_gives_edits_or_why_not() {
         Err(RenameError::NotALocal)
     );
 }
+
+#[test]
+fn analysis_has_the_lints_after_the_errors() {
+    let mut e = Engine::new();
+    let a = e.analyze("--!strict\nlocal n: number = 'x'\nlocal unused = 1", None);
+    let codes: Vec<Option<&str>> = a.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [None, Some("unused"), Some("unused")]);
+    e.set_lint(rhue::Lint::Unused, false);
+    let a = e.analyze("--!strict\nlocal n: number = 'x'", None);
+    assert_eq!(a.diagnostics.len(), 1);
+}

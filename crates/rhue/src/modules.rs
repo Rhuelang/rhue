@@ -43,7 +43,7 @@ pub(crate) type Loader = Rc<dyn Fn(&str) -> Option<String>>;
 pub(crate) type PathResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
 
 /// Maps a path of names in a chunk (named first) to the type of what's there.
-pub(crate) type PathTypeResolver = Rc<dyn Fn(&str, &[&str]) -> Option<String>>;
+pub(crate) type PathTypeResolver = Rc<dyn Fn(&str, &[&str]) -> rhue_types::PathAnswer>;
 
 /// Maps a value passed to `require` (that isn't a string) to a module name.
 pub(crate) type ValueResolver = Rc<dyn Fn(&Value) -> Option<String>>;
@@ -75,6 +75,8 @@ pub(crate) struct HostState {
     pub environments: Vec<(rhue_vm::TableRef, std::rc::Weak<crate::environment::Shared>)>,
     /// Each class's overloads for each operator, see [`crate::Operator`].
     pub operators: HashMap<(u32, &'static str), crate::operators::Overloads>,
+    /// Lints turned off with [`crate::Engine::set_lint`].
+    pub disabled_lints: HashSet<crate::Lint>,
 }
 
 impl HostState {
@@ -95,6 +97,7 @@ impl HostState {
             checking: HashSet::new(),
             environments: Vec::new(),
             operators: HashMap::new(),
+            disabled_lints: HashSet::new(),
         }
     }
 
@@ -365,10 +368,19 @@ pub(crate) fn analyze(
         }
     }
     let hints = crate::hints::hints(&chunk.body, source, &an.types);
+    let state = host(vm);
     Analysis {
         hints,
         diagnostics: if broken.is_empty() {
-            out.errors
+            let mut d = out.errors;
+            d.extend(crate::lint::lints(
+                source,
+                &res,
+                &state.env,
+                out.lints,
+                &state.disabled_lints,
+            ));
+            d
         } else {
             broken
         },

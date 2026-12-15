@@ -60,11 +60,18 @@ fn line_index_speaks_utf16() {
     assert_eq!(idx.offset(Position::new(9, 0)), text.len());
 }
 
+/// Just the errors, not the lints.
+fn errors(d: Vec<lsp_types::Diagnostic>) -> Vec<lsp_types::Diagnostic> {
+    d.into_iter()
+        .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+        .collect()
+}
+
 #[test]
 fn diagnostics_follow_the_directive() {
     let docs = Docs::default();
     let strict = "--!strict\nlocal x: number = 'a'\nlocal y = nope";
-    let d = rhue_lsp::diagnostics(&docs, &uri(), strict);
+    let d = errors(rhue_lsp::diagnostics(&docs, &uri(), strict));
     let msgs: Vec<&str> = d.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(
         msgs,
@@ -76,11 +83,18 @@ fn diagnostics_follow_the_directive() {
     assert_eq!(d[0].range.start, Position::new(1, 18));
     // without a directive files are checked non-strictly: annotations count
     let loose = "local x: number = 'a'\nlocal y = nope";
-    let d = rhue_lsp::diagnostics(&docs, &uri(), loose);
+    let d = errors(rhue_lsp::diagnostics(&docs, &uri(), loose));
     assert_eq!(d.len(), 1);
-    let syntax = rhue_lsp::diagnostics(&docs, &uri(), "local = 1");
+    let syntax = errors(rhue_lsp::diagnostics(&docs, &uri(), "local = 1"));
     assert!(syntax[0].message.contains("expected"), "{:?}", syntax);
-    assert!(rhue_lsp::diagnostics(&docs, &uri(), "--!nocheck\nlocal x: number = 'a'").is_empty());
+    assert!(
+        errors(rhue_lsp::diagnostics(
+            &docs,
+            &uri(),
+            "--!nocheck\nlocal x: number = 'a'"
+        ))
+        .is_empty()
+    );
 }
 
 #[test]
@@ -96,7 +110,7 @@ fn scripts_get_checked_against_definitions_files() {
     let main = file("main.rhue");
     let script = "--!strict\nlocal n: number = world.Name";
     let messages = |docs: &Docs| -> Vec<String> {
-        rhue_lsp::diagnostics(docs, &main, script)
+        errors(rhue_lsp::diagnostics(docs, &main, script))
             .into_iter()
             .map(|d| d.message)
             .collect()
@@ -120,7 +134,11 @@ fn scripts_get_checked_against_definitions_files() {
     );
     assert_eq!(changed, std::slice::from_ref(&main));
     assert!(messages(&docs).is_empty());
-    let bad = rhue_lsp::diagnostics(&docs, &defs, "declare class Node\n    Name: Nope\nend");
+    let bad = errors(rhue_lsp::diagnostics(
+        &docs,
+        &defs,
+        "declare class Node\n    Name: Nope\nend",
+    ));
     assert_eq!(bad.len(), 1);
     assert_eq!(bad[0].message, "Unknown type 'Nope'");
     assert_eq!(bad[0].range.start, Position::new(1, 10));
@@ -203,7 +221,7 @@ fn definition_of_a_required_module() {
         def.uri.as_str()
     );
     // the module's types reach the requiring file
-    let d = rhue_lsp::diagnostics(&docs, &main, &text);
+    let d = errors(rhue_lsp::diagnostics(&docs, &main, &text));
     assert_eq!(d.len(), 1);
     assert_eq!(
         d[0].message,
@@ -216,7 +234,7 @@ fn definition_of_a_required_module() {
         module,
         "--!strict\nreturn { shout = function(s: string): number return #s end }".into(),
     );
-    assert!(rhue_lsp::diagnostics(&docs, &main, &text).is_empty());
+    assert!(errors(rhue_lsp::diagnostics(&docs, &main, &text)).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -460,7 +478,7 @@ fn requests_share_an_analysis_and_imports_are_checked_once() {
     let stats = |d: &Docs| (d.stats().analyses.get(), d.stats().module_loads.get());
 
     let text = docs.open[&main].clone();
-    assert!(rhue_lsp::diagnostics(&docs, &main, &text).is_empty());
+    assert!(errors(rhue_lsp::diagnostics(&docs, &main, &text)).is_empty());
     let (a0, m0) = stats(&docs);
     assert_eq!((a0, m0), (1, 1));
     // hover, definition and references after the same keystroke reuse it
@@ -478,30 +496,55 @@ fn requests_share_an_analysis_and_imports_are_checked_once() {
     );
     assert!(others.is_empty());
     let text = docs.open[&main].clone();
-    assert!(rhue_lsp::diagnostics(&docs, &main, &text).is_empty());
+    assert!(errors(rhue_lsp::diagnostics(&docs, &main, &text)).is_empty());
     assert_eq!(stats(&docs), (2, 1));
 
     // opening util with a different type: main depends on it, other doesn't
-    rhue_lsp::diagnostics(&docs, &other, "print(1)\n");
+    errors(rhue_lsp::diagnostics(&docs, &other, "print(1)\n"));
     let affected = docs.set_text(
         &util,
         "--!strict\nreturn { twice = function(n: number): string return 'x' end }".into(),
     );
     assert_eq!(affected, std::slice::from_ref(&main));
-    let d = rhue_lsp::diagnostics(&docs, &main, &text);
+    let d = errors(rhue_lsp::diagnostics(&docs, &main, &text));
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(stats(&docs).1, 2);
     // `other` kept its analysis
     let before = stats(&docs).0;
-    rhue_lsp::diagnostics(&docs, &other, "print(1)\n");
+    errors(rhue_lsp::diagnostics(&docs, &other, "print(1)\n"));
     assert_eq!(stats(&docs).0, before);
 
     // closing util goes back to the file on disk
     assert_eq!(docs.close(&util), std::slice::from_ref(&main));
-    assert!(rhue_lsp::diagnostics(&docs, &main, &text).is_empty());
+    assert!(errors(rhue_lsp::diagnostics(&docs, &main, &text)).is_empty());
     // a file changing on disk affects documents that read modules
     std::fs::write(dir.join("util.rhue"), "return 5").unwrap();
     assert_eq!(docs.files_changed(), std::slice::from_ref(&main));
-    assert_eq!(rhue_lsp::diagnostics(&docs, &main, &text).len(), 1);
+    assert_eq!(errors(rhue_lsp::diagnostics(&docs, &main, &text)).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lints_have_codes_tags_and_a_setting() {
+    use lsp_types::{DiagnosticSeverity, DiagnosticTag, NumberOrString};
+    let src = "local unused = 1\nlocal function f(p) end\nf()";
+    let mut docs = Docs::default();
+    let d = rhue_lsp::diagnostics(&docs, &uri(), src);
+    let codes: Vec<_> = d.iter().map(|d| d.code.clone()).collect();
+    assert_eq!(
+        codes,
+        [
+            Some(NumberOrString::String("unused".into())),
+            Some(NumberOrString::String("unused-parameter".into())),
+        ]
+    );
+    assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
+    assert_eq!(d[1].severity, Some(DiagnosticSeverity::INFORMATION));
+    assert_eq!(d[0].tags, Some(vec![DiagnosticTag::UNNECESSARY]));
+
+    let settings = serde_json::json!({ "rhue": { "nolint": ["unused-parameter", "nope"] } });
+    let lints = rhue_lsp::nolint_setting(&settings).unwrap();
+    assert_eq!(lints, [rhue::Lint::UnusedParameter]);
+    docs.set_nolint(lints);
+    assert_eq!(rhue_lsp::diagnostics(&docs, &uri(), src).len(), 1);
 }
