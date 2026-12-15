@@ -248,13 +248,29 @@ impl DebugCtx<'_> {
         Ok(())
     }
 
-    /// Lua frames on the running thread's stack, innermost first.
-    fn frames(&self) -> impl Iterator<Item = &Frame> {
-        self.vm
-            .frames
-            .iter()
-            .rev()
-            .filter(|f| !Rc::ptr_eq(&f.cl, &self.vm.placeholder))
+    /// Lua frames, innermost first, each with the value stack it lives on.
+    /// Past the running thread's own frames come the ones of whatever resumed
+    /// it with `coroutine.resume` or `wrap`, out to the thread the host resumed
+    /// (or the main thread), same as what [`park`](Self::park) stops.
+    fn frames(&self) -> impl Iterator<Item = (&Frame, &[Value])> {
+        let vm = &*self.vm;
+        let mut outer = vm.resumers.iter().rev();
+        let mut t = vm.current;
+        let mut threads = vec![(vm.frames.as_slice(), vm.stack.as_slice())];
+        loop {
+            let th = vm.heap.thread(t);
+            if th.by_host || t == vm.main_thread {
+                break;
+            }
+            let Some(&prev) = outer.next() else { break };
+            let st = &vm.heap.thread(prev).state;
+            threads.push((st.frames.as_slice(), st.stack.as_slice()));
+            t = prev;
+        }
+        threads
+            .into_iter()
+            .flat_map(|(frames, stack)| frames.iter().rev().map(move |f| (f, stack)))
+            .filter(|(f, _)| !Rc::ptr_eq(&f.cl, &vm.placeholder))
     }
 
     /// How many Lua frames are on the stack.
@@ -264,7 +280,7 @@ impl DebugCtx<'_> {
 
     /// Frame `level` (0 = the one executing).
     pub fn frame(&self, level: usize) -> Option<FrameInfo> {
-        let f = self.frames().nth(level)?;
+        let (f, _) = self.frames().nth(level)?;
         let pc = f.pc().saturating_sub(1);
         let span = f.cl.proto.spans.get(pc).copied().unwrap_or_default();
         Some(FrameInfo {
@@ -285,7 +301,7 @@ impl DebugCtx<'_> {
         reason = "pcs stay far under u32, code is capped"
     )]
     pub fn locals(&self, level: usize) -> Vec<(Rc<str>, Value)> {
-        let Some(f) = self.frames().nth(level) else {
+        let Some((f, stack)) = self.frames().nth(level) else {
             return Vec::new();
         };
         let pc = f.pc().saturating_sub(1) as u32;
@@ -299,9 +315,7 @@ impl DebugCtx<'_> {
             .enumerate()
             .filter(|(i, l)| !live[i + 1..].iter().any(|m| m.name == l.name))
             .map(|(_, l)| {
-                let v = self
-                    .vm
-                    .stack
+                let v = stack
                     .get(f.base() + l.reg as usize)
                     .copied()
                     .unwrap_or(Value::Nil);
@@ -312,7 +326,7 @@ impl DebugCtx<'_> {
 
     /// The upvalues of frame `level`'s function, by name.
     pub fn upvalues(&self, level: usize) -> Vec<(Rc<str>, Value)> {
-        let Some(f) = self.frames().nth(level) else {
+        let Some((f, _)) = self.frames().nth(level) else {
             return Vec::new();
         };
         f.cl.proto

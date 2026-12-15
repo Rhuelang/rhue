@@ -60,6 +60,9 @@ pub struct Debugger<'a, 'b> {
 
 impl Debugger<'_, '_> {
     /// How many script frames are on the stack (frame 0 is the one running).
+    /// In a coroutine a script resumed, the frames of the code that resumed it
+    /// count too, out to the task (or the main thread), so stepping out of a
+    /// coroutine lands back where it was resumed.
     pub fn depth(&self) -> usize {
         self.ctx.depth()
     }
@@ -73,7 +76,8 @@ impl Debugger<'_, '_> {
         })
     }
 
-    /// Every frame, innermost first.
+    /// Every frame, innermost first. Goes through the code that resumed a
+    /// coroutine, see [`depth`](Self::depth).
     pub fn stack(&self) -> Vec<StackFrame> {
         (0..self.depth()).filter_map(|l| self.frame(l)).collect()
     }

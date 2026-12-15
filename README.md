@@ -59,7 +59,7 @@ heap after churn: 82 KB
 
 ## ✨ Status
 
-3.11.0 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop, 3.7 and 3.8 let a host write its own `require`, 3.9 says where errors in resumed threads and shared chunks came from, 3.10 lets a host say what its objects are, 3.11 stops at breakpoints inside coroutines). What's in it:
+3.11.1 is out, 26 milestones in (2.0 was a quick API cleanup right after 1.0, 3.0 is the class model, 3.1 and 3.2 made it faster, 3.3 is what a big host needed, 3.4 is the rest of Luau's math, 3.5 makes strings bytes, 3.6 is a faster opt-in dispatch loop, 3.7 and 3.8 let a host write its own `require`, 3.9 says where errors in resumed threads and shared chunks came from, 3.10 lets a host say what its objects are, 3.11 stops at breakpoints inside coroutines). What's in it:
 
 - **Language** — Luau syntax, string interpolation, metatables and `setmetatable` classes, tail calls, coroutines, generic `for` with `__iter`, vectors
 - **Types** — gradual typing with `--!strict` and `--!nonstrict`, generics and type packs, narrowing and flow typing, read-only and write-only properties
@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 5.5 | 3.0 | 41.4 | 1.8× faster | 7.5× slower |
-| `callbacks` | 11.4 | 4.5 | 88.5 | 2.5× faster | 7.8× slower |
-| `classes` | 275 | 138 | 1785 | 2.0× faster | 6.5× slower |
-| `closures` | 47.6 | 21.4 | 439 | 2.2× faster | 9.2× slower |
-| `coroutines` | 69.4 | 38.3 | 297 | 1.8× faster | 4.3× slower |
-| `fib` | 29.2 | 11.8 | 307 | 2.5× faster | 11× slower |
-| `instances` | 48.4 | 66.5 | 189 | 1.4× slower | 3.9× slower |
-| `loops` | 75.0 | 67.2 | 1423 | 1.1× faster | 19× slower |
-| `methods` | 155 | 71.4 | 665 | 2.2× faster | 4.3× slower |
-| `patterns` | 147 | 100 | 3315 | 1.5× faster | 23× slower |
-| `strings` | 57.4 | 45.1 | 420 | 1.3× faster | 7.3× slower |
-| `tables` | 54.8 | 31.8 | 386 | 1.7× faster | 7.0× slower |
+| `arrays` | 7.4 | 3.7 | 50.0 | 2.0× faster | 6.8× slower |
+| `callbacks` | 14.4 | 5.8 | 115 | 2.5× faster | 8.0× slower |
+| `classes` | 344 | 171 | 2301 | 2.0× faster | 6.7× slower |
+| `closures` | 64.8 | 26.7 | 544 | 2.4× faster | 8.4× slower |
+| `coroutines` | 83.3 | 43.3 | 385 | 1.9× faster | 4.6× slower |
+| `fib` | 40.7 | 15.9 | 376 | 2.6× faster | 9.2× slower |
+| `instances` | 55.7 | 76.0 | 253 | 1.4× slower | 4.5× slower |
+| `loops` | 111 | 80.6 | 1711 | 1.4× faster | 15× slower |
+| `methods` | 203 | 80.4 | 844 | 2.5× faster | 4.2× slower |
+| `patterns` | 169 | 123 | 4115 | 1.4× faster | 24× slower |
+| `strings` | 52.9 | 44.3 | 542 | 1.2× faster | 10× slower |
+| `tables` | 66.6 | 37.0 | 463 | 1.8× faster | 7.0× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.
@@ -173,7 +173,7 @@ Measured on every release build. Luau's had years of tuning and it shows, though
 ## 🛠️ Development
 
 ```bash
-cargo test             # 858 tests, 864 with --all-features
+cargo test             # 860 tests, 866 with --all-features
 cargo clippy --all-targets
 cargo run --release -p rhue --example bench
 cargo run -p rhue-cli  # REPL

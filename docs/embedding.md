@@ -312,7 +312,7 @@ while gen.state() == TaskState::Paused {
 }
 ```
 
-A debug hook can do the same with `dbg.park()`, which is how a debugger stops on a breakpoint without blocking the host. The task stops right where the hook fired, and resuming it carries on without calling the hook for that spot again. Inside a `coroutine.wrap` or `coroutine.resume` the whole task stops, and you still resume the task, not the coroutine. `park` returns `Err` saying why when it can't (outside a task, or inside a native's callback).
+A debug hook can do the same with `dbg.park()`, which is how a debugger stops on a breakpoint without blocking the host. The task stops right where the hook fired, and resuming it carries on without calling the hook for that spot again. Inside a `coroutine.wrap` or `coroutine.resume` the whole task stops, and you still resume the task, not the coroutine. `dbg.stack()` there has the coroutine's frames and then the ones that resumed it, all the way out to the task. `park` returns `Err` saying why when it can't (outside a task, or inside a native's callback).
 
 ## Async hosts
 
