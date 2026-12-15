@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.12.0] - 2026-12-15
+
+The language server's features work from any engine now, Rhue has a linter, and hard-to-check scripts can't hang or crash the host anymore.
 
 - Fix: Nested calls don't crash the host anymore. Around 900 of them inside each other (`f(f(f(...)))`) ran the checker out of stack, in nonstrict too, and that takes the whole process down. Types nested that deep did the same.
 - Fix: Types that hold the same thing more than once check quickly. Every `{ a = t, b = t }` around the last one doubled the time, so under 30 lines of `--!strict` could hang the engine. Aliases that mention each other had it too, and so did big tables of methods (2,000 took 10 seconds, now it's under one).
