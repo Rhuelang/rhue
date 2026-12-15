@@ -504,11 +504,10 @@ impl<'a> Context<'a> {
     fn table_handle(&self, r: rhue_vm::TableRef) -> Table {
         Table {
             r,
-            pin: Rc::new(
-                self.vm_ref()
-                    .pin(rhue_vm::Value::Table(r))
-                    .expect("tables can be pinned"),
-            ),
+            pin: self
+                .vm_ref()
+                .pin(rhue_vm::Value::Table(r))
+                .expect("tables can be pinned"),
         }
     }
 
@@ -547,7 +546,7 @@ impl<'a> Context<'a> {
     /// VM value → host value (copying strings, pinning heap objects).
     #[inline]
     pub(crate) fn lift(&self, v: rhue_vm::Value) -> Value {
-        let pin = || Rc::new(self.vm_ref().pin(v).expect("heap objects can be pinned"));
+        let pin = || self.vm_ref().pin(v).expect("heap objects can be pinned");
         match v {
             rhue_vm::Value::Nil => Value::Nil,
             rhue_vm::Value::Bool(b) => Value::Bool(b),

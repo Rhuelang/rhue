@@ -53,7 +53,7 @@ pub enum Value {
 #[derive(Clone, Debug)]
 pub struct Buffer {
     pub(crate) r: rhue_vm::BufRef,
-    pub(crate) pin: Rc<rhue_vm::Pin>,
+    pub(crate) pin: rhue_vm::Pin,
 }
 
 impl PartialEq for Buffer {
@@ -67,7 +67,7 @@ impl PartialEq for Buffer {
 #[derive(Clone, Debug)]
 pub struct Function {
     pub(crate) r: rhue_vm::FnRef,
-    pub(crate) pin: Rc<rhue_vm::Pin>,
+    pub(crate) pin: rhue_vm::Pin,
 }
 
 impl PartialEq for Function {
@@ -81,7 +81,7 @@ impl PartialEq for Function {
 #[derive(Clone, Debug)]
 pub struct Table {
     pub(crate) r: rhue_vm::TableRef,
-    pub(crate) pin: Rc<rhue_vm::Pin>,
+    pub(crate) pin: rhue_vm::Pin,
 }
 
 impl PartialEq for Table {
@@ -96,7 +96,7 @@ impl PartialEq for Table {
 #[derive(Clone, Debug)]
 pub struct Thread {
     pub(crate) r: rhue_vm::ThreadRef,
-    pub(crate) pin: Rc<rhue_vm::Pin>,
+    pub(crate) pin: rhue_vm::Pin,
 }
 
 impl PartialEq for Thread {
@@ -122,7 +122,7 @@ pub struct AnyUserData {
     pub(crate) r: rhue_vm::UdRef,
     pub(crate) data: Rc<dyn Any>,
     pub(crate) type_name: Rc<str>,
-    pub(crate) pin: Rc<rhue_vm::Pin>,
+    pub(crate) pin: rhue_vm::Pin,
 }
 
 impl AnyUserData {
