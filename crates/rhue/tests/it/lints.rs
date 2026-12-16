@@ -268,3 +268,91 @@ fn written_definitions_keep_deprecated() {
     again.load_definitions("again.d.rhue", &text).unwrap();
     assert_eq!(again.definitions(), text);
 }
+
+// ─ Deprecated From Rust ──────────────────────────────────────────────────────
+
+struct Part;
+
+fn parts(e: &mut Engine) {
+    let base = e
+        .define_class::<Part>("Base")
+        .getter("Name", |_: &Part| "part")
+        .getter("name", |_: &Part| "part")
+        .deprecated("name", Some("Name"))
+        .finish();
+    e.define_class::<Part>("Body")
+        .parent(&base)
+        .property("MaxTorque", |_: &Part| 1.0, |_: &Part, _: f64| {})
+        .property("maxTorque", |_: &Part| 1.0, |_: &Part, _: f64| {})
+        .method("Spin", |_: &Part| {})
+        .method("spin", |_: &Part| {})
+        .deprecated("maxTorque", Some("MaxTorque"))
+        .deprecated("spin", None)
+        .finish();
+    e.load_definitions("world.d.rhue", "declare body: Body")
+        .unwrap();
+}
+
+#[test]
+fn deprecated_members_from_class_builders() {
+    let mut e = Engine::new();
+    parts(&mut e);
+    let src = "body.maxTorque = 5
+print(body.MaxTorque, body.name, body.Name)
+body:spin()
+body:Spin()
+";
+    assert_eq!(
+        lints(&mut e, src),
+        [
+            "deprecated: maxTorque",
+            "deprecated: name",
+            "deprecated: spin"
+        ]
+    );
+    let ds = e.lint("test", src);
+    assert_eq!(
+        ds[0].message,
+        "'maxTorque' is deprecated, use 'MaxTorque' instead"
+    );
+    assert_eq!(ds[0].fixes[0].edits[0].1, "MaxTorque");
+    assert!(ds[2].fixes.is_empty());
+    // and the definitions file says so
+    let text = e.definitions();
+    for line in [
+        "@deprecated(\"Name\") read name: string",
+        "@deprecated(\"MaxTorque\") maxTorque: number",
+        "@deprecated function spin(self): ()",
+    ] {
+        assert!(text.contains(line), "{line} in\n{text}");
+    }
+}
+
+#[test]
+fn deprecated_globals_and_registered_types_from_rust() {
+    #[derive(rhue::UserData, Clone)]
+    struct Gauge {
+        level: f64,
+    }
+    let mut e = Engine::new();
+    e.register("wait", |_: f64| 0.0);
+    e.deprecate_global("wait", Some("task.wait"));
+    e.register_type::<Gauge>()
+        .method("read", |g: &Gauge| g.level)
+        .method("Read", |g: &Gauge| g.level)
+        .deprecated("read", Some("Read"));
+    e.load_definitions("g.d.rhue", "declare gauge: Gauge")
+        .unwrap();
+    assert_eq!(
+        lints(&mut e, "wait(1)\nprint(gauge:read(), gauge:Read())"),
+        ["deprecated: wait", "deprecated: read"]
+    );
+}
+
+#[test]
+#[should_panic(expected = "Body has no member 'maxTorque' to deprecate")]
+fn deprecating_a_member_that_isnt_there() {
+    let mut e = Engine::new();
+    e.define_class::<Part>("Body")
+        .deprecated("maxTorque", Some("MaxTorque"));
+}
