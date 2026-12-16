@@ -246,7 +246,20 @@ declare class Node
 end
 ```
 
-Scripts still get to use it, they just get a `deprecated` [lint](#lints) with a fix that swaps the name.
+Scripts still get to use it, they just get a `deprecated` [lint](#lints) with a fix that swaps the name. Reading and writing a property both count.
+
+Classes declared from Rust do it on the builder, after the member's there:
+
+```rust
+engine
+    .define_class::<Part>("BodyGyro")
+    .property("MaxTorque", get_torque, set_torque)
+    .property("maxTorque", get_torque, set_torque)
+    .deprecated("maxTorque", Some("MaxTorque"));
+engine.deprecate_global("wait", Some("task.wait"));
+```
+
+`register_type` builders have `deprecated` too. A parent's deprecated member is deprecated on its children, and `engine.definitions()` writes all of it out as `@deprecated`.
 
 ## Tasks
 

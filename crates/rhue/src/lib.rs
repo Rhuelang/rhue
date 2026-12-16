@@ -1086,6 +1086,13 @@ impl Engine {
         self.vm.set_output(output);
     }
 
+    /// Marks a global (or a field of a global table, `"Table.f"`) deprecated
+    /// for the `deprecated` lint, with what to use instead if there's a
+    /// replacement. Same as `@deprecated` in a definitions file.
+    pub fn deprecate_global(&mut self, name: &str, instead: Option<&str>) {
+        type_env(&mut self.vm).deprecate_global(name, instead);
+    }
+
     /// A [`Context`] for working with tables, functions and userdata directly.
     pub fn context(&mut self) -> Context<'_> {
         Context::new(&mut self.vm)

@@ -282,6 +282,20 @@ impl<T: UserData> TypeBuilder<'_, T> {
         self
     }
 
+    /// Marks the property or method `name` deprecated for the `deprecated`
+    /// lint, with what to use instead if there's a replacement. Scripts can
+    /// still use it.
+    ///
+    /// # Panics
+    ///
+    /// If there's no member by that name yet, add it first.
+    pub fn deprecated(&mut self, name: &str, instead: Option<&str>) -> &mut Self {
+        if let Err(m) = crate::type_env(self.vm).deprecate_member(T::NAME, name, instead) {
+            panic!("{m}");
+        }
+        self
+    }
+
     /// A read-only property: `obj.name` returns `get(&obj)`.
     pub fn getter<V: IntoValue>(
         &mut self,
@@ -1052,6 +1066,34 @@ impl<H: 'static> ClassBuilder<'_, H> {
             })
         });
         self.vm.set_index_hook(ty, native);
+        self
+    }
+
+    /// Marks the property or method `name` deprecated for the `deprecated`
+    /// lint, with what to use instead if there's a replacement. Scripts can
+    /// still use it, they get a warning and a fix that swaps the name.
+    ///
+    /// ```
+    /// # struct Part;
+    /// let mut engine = rhue::Engine::new();
+    /// engine
+    ///     .define_class::<Part>("Part")
+    ///     .getter("Name", |_: &Part| "part")
+    ///     .getter("name", |_: &Part| "part")
+    ///     .deprecated("name", Some("Name"));
+    /// ```
+    ///
+    /// A parent's member is deprecated for its children too.
+    ///
+    /// # Panics
+    ///
+    /// If neither the class nor a parent has a member by that name yet, add
+    /// it first.
+    pub fn deprecated(&mut self, name: &str, instead: Option<&str>) -> &mut Self {
+        self.id();
+        if let Err(m) = crate::type_env(self.vm).deprecate_member(&self.name, name, instead) {
+            panic!("{m}");
+        }
         self
     }
 

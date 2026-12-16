@@ -1,0 +1,2 @@
+- Feat: Classes declared from Rust can mark members deprecated, `ClassBuilder::deprecated("maxTorque", Some("MaxTorque"))` (on `register_type` builders too), and `Engine::deprecate_global` does globals. It's the same as `@deprecated` in a definitions file, and `definitions()` writes it out.
+- Fix: Writing a deprecated property gets the `deprecated` lint too, not just reading it.

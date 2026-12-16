@@ -1329,6 +1329,8 @@ impl<'a> Checker<'a> {
                         self.assign_prop(object, &ot, s, value, span);
                         self.suggest_member(from, &ot, s, key.span);
                         self.suggest_assert(from, span, object.span);
+                        // writing a deprecated property is using it too
+                        self.lint_deprecated_member(object, &ot, s, target.span, key.span);
                     }
                     _ => {
                         let kt = self.expr(key);

@@ -655,6 +655,38 @@ impl Env {
         None
     }
 
+    /// Marks global `name` (or a `Table.f` field) deprecated, the way
+    /// `@deprecated` does in a definitions file.
+    pub fn deprecate_global(&mut self, name: &str, instead: Option<&str>) {
+        self.deprecated
+            .insert((Rc::from(""), Rc::from(name)), instead.map(Rc::from));
+    }
+
+    /// Marks `class`'s member `name` deprecated, the way `@deprecated` does
+    /// in a definitions file. It goes on the class that has the member, so
+    /// a parent's member is deprecated for its children too. Errors if no
+    /// class up the chain has it (yet).
+    pub fn deprecate_member(
+        &mut self,
+        class: &str,
+        name: &str,
+        instead: Option<&str>,
+    ) -> Result<(), String> {
+        let mut c = Some(Rc::<str>::from(class));
+        while let Some(owner) = c {
+            let Some(info) = self.classes.get(&owner) else {
+                break;
+            };
+            if info.prop(name).is_some() || info.method(name).is_some() {
+                self.deprecated
+                    .insert((owner, Rc::from(name)), instead.map(Rc::from));
+                return Ok(());
+            }
+            c = info.parent.clone();
+        }
+        Err(format!("{class} has no member '{name}' to deprecate"))
+    }
+
     /// Declares a host type (fine to call twice). Its name can then be used in
     /// types: `(Player) -> number`. With a parent it's a subtype of it and has
     /// its members. A later call with a parent sets it, one without leaves it
