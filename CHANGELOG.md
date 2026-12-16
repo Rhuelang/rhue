@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.13.0] - 2026-12-15
+
+A host can mark its own classes and globals deprecated from Rust now.
 
 - Feat: Classes declared from Rust can mark members deprecated, `ClassBuilder::deprecated("maxTorque", Some("MaxTorque"))` (on `register_type` builders too), and `Engine::deprecate_global` does globals. It's the same as `@deprecated` in a definitions file, and `definitions()` writes it out.
 - Fix: Writing a deprecated property gets the `deprecated` lint too, not just reading it.
