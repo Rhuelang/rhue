@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 5.4 | 3.0 | 41.1 | 1.8× faster | 7.6× slower |
-| `callbacks` | 11.0 | 4.5 | 87.9 | 2.4× faster | 8.0× slower |
-| `classes` | 271 | 144 | 1828 | 1.9× faster | 6.7× slower |
-| `closures` | 47.9 | 21.3 | 447 | 2.2× faster | 9.3× slower |
-| `coroutines` | 78.2 | 37.3 | 312 | 2.1× faster | 4.0× slower |
-| `fib` | 29.2 | 11.9 | 321 | 2.5× faster | 11× slower |
-| `instances` | 49.4 | 66.4 | 192 | 1.3× slower | 3.9× slower |
-| `loops` | 75.1 | 67.2 | 1494 | 1.1× faster | 20× slower |
-| `methods` | 155 | 70.3 | 648 | 2.2× faster | 4.2× slower |
-| `patterns` | 126 | 91.5 | 3372 | 1.4× faster | 27× slower |
-| `strings` | 39.9 | 37.0 | 416 | 1.1× faster | 10× slower |
-| `tables` | 54.0 | 30.3 | 387 | 1.8× faster | 7.2× slower |
+| `arrays` | 5.2 | 2.9 | 34.3 | 1.8× faster | 6.6× slower |
+| `callbacks` | 9.6 | 4.3 | 81.0 | 2.2× faster | 8.4× slower |
+| `classes` | 236 | 127 | 1560 | 1.9× faster | 6.6× slower |
+| `closures` | 45.8 | 20.5 | 382 | 2.2× faster | 8.3× slower |
+| `coroutines` | 62.1 | 31.5 | 260 | 2.0× faster | 4.2× slower |
+| `fib` | 22.0 | 12.0 | 251 | 1.8× faster | 11× slower |
+| `instances` | 38.3 | 48.4 | 154 | 1.3× slower | 4.0× slower |
+| `loops` | 77.6 | 75.0 | 1233 | 1.0× faster | 16× slower |
+| `methods` | 132 | 63.8 | 566 | 2.1× faster | 4.3× slower |
+| `patterns` | 124 | 95.8 | 2807 | 1.3× faster | 23× slower |
+| `strings` | 44.2 | 39.4 | 369 | 1.1× faster | 8.3× slower |
+| `tables` | 51.2 | 30.6 | 338 | 1.7× faster | 6.6× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.
