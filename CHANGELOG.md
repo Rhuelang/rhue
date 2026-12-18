@@ -6,6 +6,12 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.13.1] - 2026-12-18
+
+An intersection reads the same either way round.
+
+- Fix: `A & B` and `B & A` give the same type when you read a name off them. Every side gets asked now, and one that names the key beats one that only has an indexer for it, so `(x :: Workspace & { Baseplate: Part }).Baseplate` is `Part` instead of whatever the class's indexer says.
+
 ## [3.13.0] - 2026-12-15
 
 A host can mark its own classes and globals deprecated from Rust now.

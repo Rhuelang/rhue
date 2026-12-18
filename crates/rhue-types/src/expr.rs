@@ -803,23 +803,80 @@ impl Checker<'_> {
                 Type::Error
             }),
             u @ Type::Union(_) => self.index_union(&u, span, |c, m| c.index_name(m, name, span)),
+            // every side gets asked, so `A & B` is `B & A`. A side that
+            // names the key beats one that only has an indexer for it, and
+            // two that name it give both types
             Type::Intersection(ms) => {
+                let (mut named, mut indexed) = (Vec::new(), Vec::new());
                 for m in ms.iter() {
                     let before = self.errors.len();
                     let t = self.index_name(m, name, span);
-                    if self.errors.len() == before {
-                        return t;
+                    if self.errors.len() != before {
+                        self.errors.truncate(before);
+                    } else if self.names_key(m, name) {
+                        named.push(t);
+                    } else {
+                        indexed.push(t);
                     }
-                    self.errors.truncate(before);
                 }
-                self.error(span, format!("Key '{name}' not found in '{ot}'"));
-                Type::Error
+                let found = if named.is_empty() { indexed } else { named };
+                if found.is_empty() {
+                    self.error(span, format!("Key '{name}' not found in '{ot}'"));
+                    return Type::Error;
+                }
+                self.narrowest(found)
             }
             other => {
                 self.error(span, format!("Type '{other}' does not have key '{name}'"));
                 Type::Error
             }
         }
+    }
+
+    /// Whether `t` has `name` as a member of its own, not just through an
+    /// indexer or an open table.
+    fn names_key(&mut self, t: &Type, name: &str) -> bool {
+        match self.expand(t) {
+            Type::Table(t) => t.prop(name).is_some(),
+            Type::Class(c) => self.env.class_member(&c, name, false).is_some(),
+            Type::String | Type::StrLit(_) => self.env.string_method(name).is_some(),
+            Type::Intersection(ms) => ms.iter().any(|m| self.names_key(m, name)),
+            // each member answered on its own already
+            Type::Union(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The intersection of `types` without the ones another already is a
+    /// subtype of (`Part & Instance` is `Part`).
+    fn narrowest(&mut self, types: Vec<Type>) -> Type {
+        let mut keep: Vec<Type> = Vec::new();
+        for t in types {
+            if keep.iter().any(|k| k.same(&t)) {
+                continue;
+            }
+            let mut wider = false;
+            for k in keep.clone() {
+                if self.sub(&k, &t) {
+                    wider = true;
+                    break;
+                }
+            }
+            if wider {
+                continue;
+            }
+            let mut narrower = Vec::new();
+            for (i, k) in keep.clone().iter().enumerate() {
+                if self.sub(&t, k) {
+                    narrower.push(i);
+                }
+            }
+            for i in narrower.into_iter().rev() {
+                keep.remove(i);
+            }
+            keep.push(t);
+        }
+        intersection(keep)
     }
 
     pub fn index_key(&mut self, ot: &Type, kt: &Type, key_span: Span, span: Span) -> Type {
