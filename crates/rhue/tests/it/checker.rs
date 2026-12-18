@@ -411,6 +411,62 @@ fn a_typed_program() {
 }
 
 #[test]
+fn an_intersection_reads_the_same_either_way_round() {
+    let mut e = Engine::new();
+    e.load_definitions(
+        "defs.d.rhue",
+        "declare class Instance
+    Name: string
+    Parent: Instance
+    [string]: Instance
+end
+declare class Part extends Instance
+    Anchored: boolean
+end
+declare class Workspace extends Instance
+end
+declare workspace: Workspace",
+    )
+    .unwrap();
+    // the class's indexer answers any name, the table names this one
+    for (expr, ty) in [
+        (
+            "(workspace :: Workspace & { Baseplate: Part }).Baseplate",
+            "Part",
+        ),
+        (
+            "(workspace :: { Baseplate: Part } & Workspace).Baseplate",
+            "Part",
+        ),
+        // both name it, the narrower one wins
+        ("(workspace :: Workspace & { Parent: Part }).Parent", "Part"),
+        ("(workspace :: { Parent: Part } & Workspace).Parent", "Part"),
+        // only an indexer has it
+        (
+            "(workspace :: Workspace & { Size: number }).Thing",
+            "Instance",
+        ),
+    ] {
+        assert_eq!(e.expression_type(expr).unwrap(), ty, "{expr}");
+    }
+    for order in [
+        "Workspace & { Baseplate: Part }",
+        "{ Baseplate: Part } & Workspace",
+    ] {
+        let src = format!("--!strict\nlocal w = workspace :: {order}\nw.Baseplate.Anchored = true");
+        assert_eq!(type_errors(&mut e, &src), Vec::<String>::new(), "{order}");
+    }
+    // nothing on any side
+    assert_eq!(
+        type_errors(
+            &mut e,
+            "--!strict\nlocal t = {} :: { a: number } & { b: string }\nprint(t.c)"
+        ),
+        ["Key 'c' not found in '{ a: number } & { b: string }'"]
+    );
+}
+
+#[test]
 fn an_intersection_fits_itself() {
     let mut e = Engine::new();
     e.eval_as::<()>("task = { cancel = function() end }")
