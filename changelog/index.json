@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.13.1.md",
+      "tag": "3.13.1",
+      "title": "Intersections either way round",
+      "version": "3.13.1",
+      "date": "2026-12-18"
+    },
+    {
       "file": "v3.13.0.md",
       "tag": "3.13.0",
       "title": "Deprecated from Rust",
