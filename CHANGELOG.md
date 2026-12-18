@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.13.2] - 2026-12-18
+
+Huge whole numbers don't overflow the standard library anymore.
 
 - Fix: `string.format("%d", -2^63)` prints `-9223372036854775808`. It used to panic in a debug build (which takes the host down with it) and print `--9223372036854775808` in release.
 - Fix: `string.format`'s `%d %i %u %c %x %X %o` error with "number has no integer representation" for a whole number past 64 bits, like they do for a fraction, instead of printing the nearest one that fits.
