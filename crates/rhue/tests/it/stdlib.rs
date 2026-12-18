@@ -569,3 +569,32 @@ return next(t)"
     e.check("t.rhue", "--!strict\nlocal s: string = table.concat({'a'})")
         .unwrap();
 }
+
+#[test]
+fn huge_whole_numbers_dont_overflow() {
+    // each of these turned ±2^63 into an i64 and then did arithmetic with it,
+    // which panics in a debug build
+    assert_eq!(
+        run(
+            "return bit32.rshift(1, -2^63), bit32.arshift(0x80000000, -2^63), bit32.lshift(1, 2^63)"
+        ),
+        "0, 0, 0"
+    );
+    assert_eq!(
+        error("table.move({1, 2, 3}, -2^63, 2^63, 1)"),
+        "invalid argument #3 to 'move' (too many elements to move)"
+    );
+    assert!(error("buffer.fill(buffer.create(8), -2^63, 0)").contains("out of bounds"));
+    assert!(
+        error("local b = buffer.create(8) buffer.copy(b, 0, b, -2^63)").contains("out of bounds")
+    );
+    assert_eq!(run("local f = ipairs({}) return f({}, 1e300)"), "nil");
+    assert_eq!(
+        run("return string.find('abc', 'a', -2^63), string.match('abc', 'c', -2^63)"),
+        "1, c"
+    );
+    assert_eq!(
+        error("bit32.extract(1, 2^62, 2^62)"),
+        "trying to access non-existent bits"
+    );
+}

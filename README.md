@@ -173,7 +173,7 @@ Measured on every release build. Luau's had years of tuning and it shows, though
 ## 🛠️ Development
 
 ```bash
-cargo test             # 887 tests, 893 with --all-features
+cargo test             # 888 tests, 894 with --all-features
 cargo clippy --all-targets
 cargo run --release -p rhue --example bench
 cargo run -p rhue-cli  # REPL

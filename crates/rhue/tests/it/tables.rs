@@ -239,6 +239,28 @@ fn string_methods() {
         "\" 3.14|7   |005|ff|nil|\\\"a\\\\\\\"b\\\"\""
     );
     assert_eq!(one("return ('%d items'):format(3)"), "\"3 items\"");
+    // the ends of 64 bits, and a whole number past them errors like a fraction
+    assert_eq!(
+        one("return string.format('%d|%5.3d|%x|%X|%o', -2^63, -7, 2^63 - 1024, -1, 8)"),
+        "\"-9223372036854775808| -007|7ffffffffffffc00|FFFFFFFFFFFFFFFF|10\""
+    );
+    for arg in [
+        "2^63",
+        "-2^63 - 2048",
+        "1e300",
+        "-1e300",
+        "1/0",
+        "0/0",
+        "1.5",
+    ] {
+        for conv in ["%d", "%i", "%x", "%o", "%c"] {
+            let e = err(&format!("return string.format('{conv}', {arg})")).to_string();
+            assert!(
+                e.contains("number has no integer representation"),
+                "{conv} {arg}: {e}"
+            );
+        }
+    }
     // (Patterns arrived in milestone 10.)
     assert_eq!(one("return ('xa.b'):find('a.b')"), "2");
     assert_eq!(

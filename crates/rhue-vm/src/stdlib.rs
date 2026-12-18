@@ -706,7 +706,7 @@ fn next(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn ipairs_iter(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "ipairs")?;
-    let i = num(args, 1, "ipairs")? as usize + 1;
+    let i = (num(args, 1, "ipairs")? as usize).saturating_add(1);
     match ctx.heap().table(t).get_int(i) {
         Value::Nil => Ok(smallvec![Value::Nil]),
         v => Ok(smallvec![Value::Number(i as f64), v]),
@@ -1017,7 +1017,8 @@ fn table_move(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         return Err("attempt to modify a readonly table".into());
     }
     if e >= f {
-        if e - f >= MAX_MOVE {
+        // the ends can be ±2^63, so `e - f` can overflow
+        if e.checked_sub(f).is_none_or(|n| n >= MAX_MOVE) {
             return Err("invalid argument #3 to 'move' (too many elements to move)".into());
         }
         let count = (e - f + 1) as usize;
@@ -1289,6 +1290,21 @@ fn split_bytes<'a>(s: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
     parts
 }
 
+/// A `%d`-style argument. A whole number past what fits in 64 bits errors like
+/// a fraction does, rather than printing as the nearest one that fits.
+fn format_int(args: &[Value], i: usize) -> Result<i64, NativeError> {
+    let n = num(args, i, "format")?;
+    // -2^63 fits, 2^63 doesn't (both exact as floats)
+    let two_63 = -(i64::MIN as f64);
+    if !rhue_bytecode::is_integer(n) || !(-two_63..two_63).contains(&n) {
+        return Err(NativeError::Message(format!(
+            "invalid argument #{} to 'format' (number has no integer representation)",
+            i + 1
+        )));
+    }
+    Ok(n as i64)
+}
+
 /// `string.format` with `%d %i %u %c %x %X %o %e %E %f %g %G %q %s %%`,
 /// flags `-+ #0`, width and precision. Works in bytes, so strings that aren't
 /// UTF-8 go through as they are. Widths and `%.Ns` count characters for text
@@ -1338,26 +1354,19 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         argn += 1;
         let body: Vec<u8> = match conv {
             'd' | 'i' | 'u' => {
-                let n = num(args, i, "format")?;
-                if !rhue_bytecode::is_integer(n) {
-                    return Err(format!(
-                        "invalid argument #{} to 'format' (number has no integer representation)",
-                        i + 1
-                    )
-                    .into());
-                }
-                let mut s = (n as i64).abs().to_string();
+                let n = format_int(args, i)?;
+                let mut s = n.unsigned_abs().to_string();
                 if let Some(p) = precision {
                     while s.len() < p {
                         s.insert(0, '0');
                     }
                 }
-                (sign(n < 0.0, &flags) + &s).into_bytes()
+                (sign(n < 0, &flags) + &s).into_bytes()
             }
             // a byte, like C's
-            'c' => vec![int(args, i, "format")? as u8],
+            'c' => vec![format_int(args, i)? as u8],
             'x' | 'X' | 'o' => {
-                let n = int(args, i, "format")?;
+                let n = format_int(args, i)?;
                 let s = match conv {
                     'x' => format!("{:x}", n),
                     'X' => format!("{:X}", n),

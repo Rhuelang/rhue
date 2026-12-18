@@ -245,7 +245,7 @@ pub(crate) fn ipairs_iter(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
         return None;
     };
     // same conversion as the full native's
-    let i = i as usize + 1;
+    let i = (i as usize).saturating_add(1);
     match vm.heap.table(t).get_int(i) {
         Value::Nil => Some(Fast::One(Value::Nil)),
         v => Some(Fast::Two(Value::Number(i as f64), v)),

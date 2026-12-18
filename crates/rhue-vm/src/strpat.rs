@@ -39,7 +39,7 @@ fn start_index(len: usize, init: i64) -> Option<usize> {
     let len = len as i64;
     let i = if init > 0 {
         init
-    } else if init == 0 || -init > len {
+    } else if init == 0 || init < -len {
         1
     } else {
         len + init + 1

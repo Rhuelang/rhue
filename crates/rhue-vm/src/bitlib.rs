@@ -39,6 +39,12 @@ fn fold(args: &[Value], f: &str, init: u32, op: fn(u32, u32) -> u32) -> Result<u
 }
 
 /// Shifts left by `d` (right when it's negative), 0 past 31 bits.
+/// A shift amount. Anything past 32 either way shifts everything out, so it's
+/// held to ±64 here, which keeps `-d` from overflowing on -2^63.
+fn amount(args: &[Value], i: usize, f: &str) -> Result<i64, NativeError> {
+    Ok((num(args, i, f)? as i64).clamp(-64, 64))
+}
+
 fn shift(x: u32, d: i64) -> u32 {
     match d {
         0 => x,
@@ -67,7 +73,7 @@ fn field(args: &[Value], fi: usize, f: &str) -> Result<(u32, u32), NativeError> 
             fi + 2
         )));
     }
-    if fld + width > 32 {
+    if fld.saturating_add(width) > 32 {
         return Err(NativeError::Message(
             "trying to access non-existent bits".into(),
         ));
@@ -104,17 +110,17 @@ pub(crate) fn install(vm: &mut Vm) {
         ("bnot", Rc::new(|_, a| ret(!u(a, 0, "bnot")?))),
         (
             "lshift",
-            Rc::new(|_, a| ret(shift(u(a, 0, "lshift")?, num(a, 1, "lshift")? as i64))),
+            Rc::new(|_, a| ret(shift(u(a, 0, "lshift")?, amount(a, 1, "lshift")?))),
         ),
         (
             "rshift",
-            Rc::new(|_, a| ret(shift(u(a, 0, "rshift")?, -(num(a, 1, "rshift")? as i64)))),
+            Rc::new(|_, a| ret(shift(u(a, 0, "rshift")?, -amount(a, 1, "rshift")?))),
         ),
         (
             "arshift",
             Rc::new(|_, a| {
                 let x = u(a, 0, "arshift")?;
-                let d = num(a, 1, "arshift")? as i64;
+                let d = amount(a, 1, "arshift")?;
                 if d < 0 || x & 0x8000_0000 == 0 {
                     return ret(shift(x, -d));
                 }

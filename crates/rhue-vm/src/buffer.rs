@@ -175,7 +175,7 @@ fn copy(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let source = buf(a, 2, "copy")?;
     let s_off = opt_int(a, 3, "copy")?.unwrap_or(0);
     let s_len = ctx.heap().buffer(source).len();
-    let count = opt_int(a, 4, "copy")?.unwrap_or(s_len as i64 - s_off);
+    let count = opt_int(a, 4, "copy")?.unwrap_or((s_len as i64).saturating_sub(s_off));
     let from = range(s_len, s_off, count)?;
     let to = range(ctx.heap().buffer(target).len(), t_off, count)?;
     if target == source {
@@ -194,7 +194,7 @@ fn fill(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let offset = int(a, 1, "fill")?;
     let value = num(a, 2, "fill")?.trunc() as i64 as u8;
     let len = ctx.heap().buffer(b).len();
-    let count = opt_int(a, 3, "fill")?.unwrap_or(len as i64 - offset);
+    let count = opt_int(a, 3, "fill")?.unwrap_or((len as i64).saturating_sub(offset));
     let r = range(len, offset, count)?;
     ctx.heap_mut().buffer_mut(b)[r].fill(value);
     Ok(smallvec![])
