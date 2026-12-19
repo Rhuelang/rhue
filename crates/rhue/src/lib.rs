@@ -240,7 +240,7 @@ pub use value::{AnyUserData, Buffer, Function, Table, Thread, Value};
 pub use vector::VectorBuilder;
 
 /// Memory statistics; see [`Engine::heap_stats`].
-pub use rhue_vm::{Deprecated, HeapStats, ThreadEnd};
+pub use rhue_vm::{Deprecated, HeapStats, Pause, ThreadEnd};
 
 /// Where `require(name)` looks for a module under `dir`, in order: `a.b` is
 /// `dir/a/b.rhue`, then `dir/a/b/init.rhue`. The CLI, the language server and
@@ -926,9 +926,10 @@ impl Engine {
     /// runs out pauses instead of dying, as [`TaskState::Paused`], and picks
     /// up with a fresh budget on its next resume (or [`step`](Self::step)).
     /// Good for spreading a long script over frames. It works in coroutines the
-    /// task resumed too. Only a task can pause, and not while a native's
-    /// callback is running (a `table.sort` comparator, say), so running out
-    /// there still kills it, same as code outside a task.
+    /// task resumed too. Only a task can pause, or a thread resumed with
+    /// [`Context::resume`] (see [`Context::thread_paused`]), and not while a
+    /// native's callback is running (a `table.sort` comparator, say), so
+    /// running out there still kills it, same as code outside one.
     pub fn set_pause_on_budget(&mut self, on: bool) {
         self.vm.set_pause_on_budget(on);
     }

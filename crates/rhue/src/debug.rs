@@ -101,7 +101,8 @@ impl Debugger<'_, '_> {
     /// [`TaskState::Paused`](crate::TaskState::Paused), and the next resume
     /// picks up at the same spot without calling the hook for it again. In a
     /// coroutine the task resumed, the whole task stops and picks up again
-    /// inside the coroutine, and the script can't tell. Only works in a task,
+    /// inside the coroutine, and the script can't tell. Only works in a task
+    /// (or a thread resumed with [`Context::resume`](crate::Context::resume)),
     /// and not inside a native's callback (a `table.sort` comparator, say),
     /// otherwise it's `Err` saying why and nothing happens.
     pub fn park(&mut self) -> Result<(), String> {
