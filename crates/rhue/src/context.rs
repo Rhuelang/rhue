@@ -8,7 +8,7 @@ use rhue_vm::NativeError;
 
 use crate::convert::{ArgError, ConversionError, FromValue, FromValues, IntoValue, IntoValues};
 use crate::userdata::{Ud, UserData};
-use crate::{AnyUserData, Buffer, Function, Table, Thread, Value};
+use crate::{AnyUserData, Buffer, Function, Pause, Table, Thread, Value};
 
 /// A view of an engine's VM. Call functions, read and write tables and globals,
 /// make userdata.
@@ -191,6 +191,15 @@ impl<'a> Context<'a> {
     /// `"suspended"`, `"running"`, `"normal"` or `"dead"`.
     pub fn thread_status(&self, co: &Thread) -> &'static str {
         self.vm_ref().thread_status(co.r).name()
+    }
+
+    /// Why a suspended thread stopped somewhere that isn't a `yield`: out of
+    /// instructions (with [`set_pause_on_budget`](crate::Engine::set_pause_on_budget)),
+    /// or parked by a debug hook. `None` if it yielded, or isn't suspended.
+    /// Resuming a paused one picks up where it stopped, and what it's resumed
+    /// with gets dropped.
+    pub fn thread_paused(&self, co: &Thread) -> Option<Pause> {
+        self.vm_ref().thread_paused(co.r)
     }
 
     /// Hangs `data` on a thread, replacing what was there, so a native can

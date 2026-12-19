@@ -6,6 +6,11 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: `Context::thread_paused` says why a thread resumed with `Context::resume` came back suspended somewhere that isn't a `yield`, `Pause::Budget` for out of instructions or `Pause::Hook` for parked by a debug hook. `Pause` is exported from `rhue` now. Before this only `Task`s could tell, so a host driving its own threads couldn't tell a `while true do end` from a `coroutine.yield()`.
+- Fix: The docs for `set_pause_on_budget` and `DebugCtx::park` said only a task can pause. A thread the host resumes through `Context::resume` can too, and always could.
+
 ## [3.13.2] - 2026-12-18
 
 Huge whole numbers don't overflow the standard library anymore.

@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rhue::{DebugEvent, Engine, HookMask, Task, TaskState, Value};
+use rhue::{DebugEvent, Engine, HookMask, Pause, Task, TaskState, Value};
 
 fn s(text: &str) -> Value {
     Value::String(text.into())
@@ -519,4 +519,68 @@ fn a_native_further_out_still_gets_in_the_way() {
     assert!(why[0].contains("'sort' called this"), "{}", why[0]);
     let last = why.last().unwrap();
     assert!(last.contains("main thread"), "{last}");
+}
+
+#[test]
+fn a_host_resumed_thread_says_why_it_stopped() {
+    let mut e = pausing(1_000);
+    let src = "
+        local n = 0
+        for i = 1, 5000 do n += 1 end
+        coroutine.yield('done counting')
+        return n
+    ";
+    let env = e.create_environment();
+    let chunk = e.compile_in(&env, "t.rhue", src).unwrap();
+    let mut cx = e.context();
+    let f = cx.load_in(&env, &chunk).unwrap();
+    let co = cx.create_thread(&f);
+    assert_eq!(cx.thread_paused(&co), None);
+
+    // out of instructions, over and over, then a yield of its own
+    let mut pauses = 0;
+    let first = loop {
+        let out: Option<String> = cx.resume(&co, ()).unwrap();
+        assert_eq!(cx.thread_status(&co), "suspended");
+        match cx.thread_paused(&co) {
+            Some(Pause::Budget) => {
+                assert_eq!(out, None);
+                pauses += 1;
+            }
+            None => break out,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(pauses > 3, "only paused {pauses} times");
+    assert_eq!(first.as_deref(), Some("done counting"));
+
+    let n: f64 = cx.resume(&co, ()).unwrap();
+    assert_eq!(n, 5000.0);
+    assert_eq!(cx.thread_status(&co), "dead");
+    assert_eq!(cx.thread_paused(&co), None);
+}
+
+#[test]
+fn a_host_resumed_thread_parked_by_a_hook_says_so() {
+    let mut e = Engine::new();
+    let parked = Rc::new(RefCell::new(false));
+    let once = parked.clone();
+    e.set_debug_hook(HookMask::new().line(true), move |dbg, ev| {
+        if ev == DebugEvent::Line(3) && !*once.borrow() {
+            *once.borrow_mut() = true;
+            dbg.park()?;
+        }
+        Ok(())
+    });
+    let env = e.create_environment();
+    let src = "local a = 1\nlocal b = 2\nreturn a + b";
+    let chunk = e.compile_in(&env, "t.rhue", src).unwrap();
+    let mut cx = e.context();
+    let f = cx.load_in(&env, &chunk).unwrap();
+    let co = cx.create_thread(&f);
+    cx.resume::<()>(&co, ()).unwrap();
+    assert_eq!(cx.thread_paused(&co), Some(Pause::Hook));
+    let sum: f64 = cx.resume(&co, ()).unwrap();
+    assert_eq!(sum, 3.0);
+    assert_eq!(cx.thread_paused(&co), None);
 }
