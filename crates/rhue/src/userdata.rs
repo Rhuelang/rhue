@@ -749,7 +749,8 @@ impl<H: 'static> ClassBuilder<'_, H> {
     fn install_setter(
         &mut self,
         name: &str,
-        set: impl Fn(&mut Context<'_>, &H, &mut Args, &str, &str) -> Result<(), ScriptError> + 'static,
+        set: impl Fn(&mut Context<'_>, &H, &mut Args<'_>, &str, &str) -> Result<(), ScriptError>
+        + 'static,
         plain: Option<rhue_vm::FieldSet>,
     ) {
         let ty = self.id();

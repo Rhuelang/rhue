@@ -667,21 +667,22 @@ pub struct ArgError {
 }
 
 /// The arguments (or results) being converted, in order.
-pub struct Args {
-    source: ArgSource,
+pub struct Args<'a> {
+    source: ArgSource<'a>,
     /// 1-based index of the next value.
     next: usize,
 }
 
-enum ArgSource {
+enum ArgSource<'a> {
     /// Values already converted (results of a call from Rust).
     Lifted(std::vec::IntoIter<Value>),
     /// A native's arguments straight from the VM, converted one at a time as
-    /// parameters take them (no list gets built for the common case).
-    Raw(rhue_vm::SmallVec<[rhue_vm::Value; 8]>, usize),
+    /// parameters take them (no list gets built for the common case). Borrowed,
+    /// every native call goes through here and a copy shows up in `bench/host`.
+    Raw(&'a [rhue_vm::Value], usize),
 }
 
-impl Args {
+impl<'a> Args<'a> {
     pub(crate) fn new(values: Vec<Value>, first_index: usize) -> Self {
         Args {
             source: ArgSource::Lifted(values.into_iter()),
@@ -689,9 +690,10 @@ impl Args {
         }
     }
 
-    pub(crate) fn raw(values: &[rhue_vm::Value], first_index: usize) -> Self {
+    #[inline]
+    pub(crate) fn raw(values: &'a [rhue_vm::Value], first_index: usize) -> Self {
         Args {
-            source: ArgSource::Raw(rhue_vm::SmallVec::from_slice(values), 0),
+            source: ArgSource::Raw(values, 0),
             next: first_index,
         }
     }
@@ -729,7 +731,7 @@ impl Args {
 /// takes one (`nil` if missing), [`Variadic`] takes the rest.
 pub trait FromArg: Sized {
     /// Takes this parameter's value (or values) from the arguments.
-    fn from_arg(args: &mut Args, cx: &mut Context<'_>) -> Result<Self, ArgError>;
+    fn from_arg(args: &mut Args<'_>, cx: &mut Context<'_>) -> Result<Self, ArgError>;
 
     /// The parameter's type in a Luau signature (`"number"`, `"...string"`).
     fn param_type() -> String;
@@ -740,7 +742,7 @@ pub trait FromArg: Sized {
 
 impl<T: FromValue> FromArg for T {
     #[inline]
-    fn from_arg(args: &mut Args, cx: &mut Context<'_>) -> Result<Self, ArgError> {
+    fn from_arg(args: &mut Args<'_>, cx: &mut Context<'_>) -> Result<Self, ArgError> {
         // numbers and such come straight off the VM's values
         if let ArgSource::Raw(values, at) = &mut args.source
             && let Some(v) = T::from_raw(values.get(*at).copied().unwrap_or(rhue_vm::Value::Nil))
@@ -771,7 +773,7 @@ impl<T: FromValue> FromArg for T {
 }
 
 impl<T: FromValue> FromArg for Variadic<T> {
-    fn from_arg(args: &mut Args, cx: &mut Context<'_>) -> Result<Self, ArgError> {
+    fn from_arg(args: &mut Args<'_>, cx: &mut Context<'_>) -> Result<Self, ArgError> {
         let mut out = Vec::new();
         loop {
             let index = args.next;
