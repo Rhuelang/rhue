@@ -1,5 +1,3 @@
-Calling into a script from Rust costs less than half of what it did, and hot reload looks after code that's still running.
-
 - Fix: `Context::call` and `Context::call_value` skip work that was already done, like wiping the whole register stack before and after every call. Calling a script function from Rust takes about 59% less time, and a native calling back into a script about 47% less.
 - Fix: Passing a table, function or object to a native is 14 to 21% faster, keeping it alive doesn't go through a hash map anymore.
 - Fix: With `unsafe-dispatch`, a chunk gets verified the first time an engine runs it instead of every time. Rerunning one with 300 functions is about 3.4x faster. `Rc::get_mut` won't give you a prototype that's been loaded anymore (only matters if you use `rhue-vm` directly).

@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "rhue"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "rhue-bytecode",
  "rhue-common",
@@ -561,14 +561,14 @@ dependencies = [
 
 [[package]]
 name = "rhue-bytecode"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "rhue-common",
 ]
 
 [[package]]
 name = "rhue-common"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "ariadne",
 ]
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-compiler"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "rhue-bytecode",
  "rhue-common",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-derive"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-lexer"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "logos",
  "rhue-common",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-parser"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "rhue-common",
  "rhue-lexer",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-types"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "foldhash",
  "rhue-common",
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-vm"
-version = "3.14.2"
+version = "3.14.1"
 dependencies = [
  "foldhash",
  "hashbrown",
