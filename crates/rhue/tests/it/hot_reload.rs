@@ -335,3 +335,175 @@ fn a_module_cant_reload_itself_mid_load() {
     let err = e.eval("return require('self')").unwrap_err();
     assert!(err.to_string().contains("still loading"), "{err}");
 }
+
+#[test]
+fn one_function_in_two_fields_can_split_up() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "local function f() return 'old' end return { a = f, b = f }",
+        );
+        run(e, "m = require('m') held = m.a");
+        let r = e
+            .reload_module(
+                "m",
+                "return { a = function() return 'a' end, b = function() return 'b' end }",
+            )
+            .unwrap();
+        assert_eq!(r.functions, 1);
+        assert_eq!(run(e, "return m.a(), m.b()"), "a b");
+        // whoever kept the old one gets one of the two
+        assert_eq!(run(e, "return held() ~= 'old', m.a == m.b"), "true false");
+        // and they're separate from here on
+        e.reload_module(
+            "m",
+            "return { a = function() return 'a2' end, b = function() return 'b2' end }",
+        )
+        .unwrap();
+        assert_eq!(run(e, "return m.a(), m.b()"), "a2 b2");
+    });
+}
+
+#[test]
+fn a_split_functions_new_half_keeps_the_state() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "local count = 0
+             local function f() count += 1 return count end
+             return { a = f, b = f }",
+        );
+        run(e, "m = require('m') m.a() m.b()");
+        e.reload_module(
+            "m",
+            "local count = 0
+             return { a = function() count += 10 return count end, b = function() count += 100 return count end }",
+        )
+        .unwrap();
+        assert_eq!(run(e, "return m.a(), m.b(), m.a()"), "12 112 122");
+    });
+}
+
+#[test]
+fn two_functions_can_become_one() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "return { a = function() return 'a' end, b = function() return 'b' end }",
+        );
+        run(e, "m = require('m') a, b = m.a, m.b");
+        let r = e
+            .reload_module(
+                "m",
+                "local M = {}
+                 function M.mk() return function() return 'new' end end
+                 M.a = M.mk()
+                 M.b = M.a
+                 return M",
+            )
+            .unwrap();
+        assert_eq!(r.functions, 2);
+        assert_eq!(
+            run(
+                e,
+                "return a(), b(), m.a(), m.b(), m.a == m.b, m.mk() == m.a"
+            ),
+            "new new new new true true"
+        );
+    });
+}
+
+// everything the old code uses besides its registers: a captured table, a
+// string constant and a nested function's
+const WAITS: &str = "
+    local tag = { 'boxed' }
+    local M = {}
+    function M.talk(wait)
+        wait(1)
+        local function inner() return 'only the old code says this' end
+        return tag[1], 'so does this', inner()
+    end
+    return M";
+
+const WAITED: &str = "boxed so does this only the old code says this";
+
+fn churn(e: &mut Engine) {
+    run(
+        e,
+        "for i = 1, 300 do local t = { 'x' .. i } end collectgarbage()",
+    );
+}
+
+#[test]
+fn a_waiting_calls_old_code_survives_the_collector() {
+    for incremental in [false, true] {
+        both(|e| {
+            e.set_incremental_gc(incremental);
+            e.open_tasks();
+            e.add_module("npc", WAITS);
+            let t = e
+                .spawn("main", "return require('npc').talk(task.wait)")
+                .unwrap();
+            e.reload_module("npc", "return { talk = function() return 'new' end }")
+                .unwrap();
+            churn(e);
+            let errors = e.step(1.0);
+            assert!(errors.is_empty(), "{}", errors[0].render(false));
+            let TaskState::Finished(v) = t.state() else {
+                panic!("{:?}", t.state())
+            };
+            assert_eq!(text(&v), WAITED);
+        });
+    }
+}
+
+// a reload in the middle of a cycle, after marking went over some of it
+#[test]
+fn a_reload_between_collection_steps_keeps_the_old_code() {
+    for before in 0..40 {
+        let mut e = Engine::new();
+        e.set_auto_gc(false);
+        e.set_incremental_gc(true);
+        e.open_tasks();
+        e.add_module("npc", WAITS);
+        let t = e
+            .spawn("main", "return require('npc').talk(task.wait)")
+            .unwrap();
+        for _ in 0..before {
+            e.gc_step(1);
+        }
+        e.reload_module("npc", "return { talk = function() return 'new' end }")
+            .unwrap();
+        for _ in 0..2 {
+            while !e.gc_step(1) {}
+        }
+        churn(&mut e);
+        assert!(e.step(1.0).is_empty());
+        let TaskState::Finished(v) = t.state() else {
+            panic!("{:?}", t.state())
+        };
+        assert_eq!(text(&v), WAITED, "{before} steps in");
+    }
+}
+
+// the same without a task: the call's still on the running stack
+#[test]
+fn a_running_calls_old_code_survives_the_collector() {
+    both(|e| {
+        e.add_module("npc", WAITS);
+        e.register("swap", |cx: &mut Context, _: f64| -> Result<(), String> {
+            cx.reload_module("npc", "return { talk = function() return 'new' end }")
+                .map_err(|e| e.to_string())?;
+            let churn: Function = cx.global("churn").map_err(|e| e.to_string())?;
+            cx.call(&churn, ()).map_err(|e| e.to_string())
+        });
+        assert_eq!(
+            run(
+                e,
+                "function churn() for i = 1, 300 do local t = { 'x' .. i } end collectgarbage() end
+                 return require('npc').talk(swap)"
+            ),
+            WAITED
+        );
+    });
+}

@@ -15,6 +15,10 @@
 //!   have, keeps its own values for everything else (that's the state), and
 //!   loses functions the new code doesn't have anymore
 //!
+//! One function can sit in several spots. If the new code has different ones
+//! there, the old handle runs the first and the other spots get theirs as new
+//! functions. The other way round, every old handle runs the one new function.
+//!
 //! Closures the old code made at runtime (a callback built inside a function)
 //! aren't reachable from the module, so they keep their code until something
 //! makes them again.
@@ -40,6 +44,10 @@ pub struct SwapStats {
 struct Pairs {
     /// new → old
     functions: HashMap<FnRef, FnRef>,
+    /// (new, old) for the rest of the old functions a new one replaces
+    more: Vec<(FnRef, FnRef)>,
+    /// old functions that already got a new one
+    taken: HashSet<FnRef>,
     tables: HashMap<TableRef, TableRef>,
     /// new cell (by address) → old cell
     cells: HashMap<*const (), (UpvalRef, UpvalRef)>,
@@ -76,7 +84,7 @@ impl Vm {
             _ => false,
         };
         let stats = SwapStats {
-            functions: pairs.functions.len(),
+            functions: pairs.functions.len() + pairs.more.len(),
             tables: pairs.tables.len(),
             upvalues: pairs.cells.len(),
         };
@@ -101,8 +109,16 @@ impl Vm {
         for &t in &fresh_tables {
             self.translate_table(t, &pairs);
         }
+        for &(new_f, old_f) in &pairs.more {
+            let cl = self.remapped(new_f, &pairs);
+            self.heap.replace_closure(old_f, cl);
+        }
         for (&new_f, &old_f) in &pairs.functions {
             let cl = self.remapped(new_f, &pairs);
+            // so `CLOSURE` hands out the old handle too if this one's shared
+            if cl.tree.last_closure.get() == Some(new_f) {
+                cl.tree.last_closure.set(Some(old_f));
+            }
             self.heap.replace_closure(old_f, cl);
         }
         for &f in &fresh_fns {
@@ -121,7 +137,7 @@ impl Vm {
         }
         match (old, new) {
             (Value::Function(o), Value::Function(n)) => {
-                if pairs.functions.contains_key(&n) {
+                if pairs.functions.get(&n) == Some(&o) {
                     return;
                 }
                 let (Function::Lua(oc), Function::Lua(nc)) =
@@ -130,7 +146,18 @@ impl Vm {
                     return;
                 };
                 let (oc, nc) = (oc.clone(), nc.clone());
-                pairs.functions.insert(n, o);
+                // an old slot only holds one new function, the first one gets it
+                // and the rest stay new
+                let free = pairs.taken.insert(o);
+                if pairs.functions.contains_key(&n) {
+                    if free {
+                        pairs.more.push((n, o));
+                    }
+                    return;
+                }
+                if free {
+                    pairs.functions.insert(n, o);
+                }
                 for (i, desc) in nc.proto.upvalues.iter().enumerate() {
                     let Some(j) = oc.proto.upvalues.iter().position(|d| d.name == desc.name) else {
                         continue;

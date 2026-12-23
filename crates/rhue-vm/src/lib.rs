@@ -1700,6 +1700,9 @@ impl Vm {
             .collect();
         for frame in self.frames.iter().chain(current) {
             frame.for_each_root(|v| roots.push(GcRoot::Value(v)));
+            if self.heap.swapped_out(frame) {
+                roots.push(GcRoot::Closure(frame.cl.clone()));
+            }
         }
         // the running thread and every thread waiting on a resume
         roots.push(GcRoot::Value(Value::Thread(self.main_thread)));
