@@ -806,30 +806,38 @@ impl<T: FromArg> FromValues for T {
     }
 }
 
-/// Arguments on their way into a script, still pinned (inline for up to 3).
+/// Values on their way into a script, still pinned (inline for up to 3).
 #[doc(hidden)]
 pub type HostValues = smallvec::SmallVec<[Value; 3]>;
+
+/// Converting a value can run a script and collect, so with more than one they
+/// all stay pinned until the last one's done.
+fn lower_pinned(values: impl IntoValues, cx: &mut Context<'_>, out: &mut rhue_vm::Rets) {
+    let mut pinned = HostValues::new();
+    values.push_into(cx, &mut pinned);
+    for v in pinned {
+        let v = cx.lower(v);
+        out.push(v);
+    }
+}
 
 /// Rust values → a script argument or result list.
 pub trait IntoValues {
     /// Converts `self` into the values a call returns.
     fn into_values(self, cx: &mut Context<'_>) -> Vec<Value>;
 
-    /// Appends the values, converted for the VM, to `out` (what natives return.
-    /// overridden so a single value doesn't build a list).
+    /// Appends the values, converted for the VM, to `out` (what natives return
+    /// and calls pass. overridden where there's only one, it has nothing to keep).
     #[doc(hidden)]
     fn lower_into(self, cx: &mut Context<'_>, out: &mut rhue_vm::Rets)
     where
         Self: Sized,
     {
-        for v in self.into_values(cx) {
-            let v = cx.lower(v);
-            out.push(v);
-        }
+        lower_pinned(self, cx, out);
     }
 
-    /// Appends the values to `out` (what calls into scripts use, overridden so
-    /// a short list doesn't allocate).
+    /// Appends the values to `out`, still pinned (overridden so a short list
+    /// doesn't allocate).
     #[doc(hidden)]
     fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues)
     where
@@ -925,6 +933,10 @@ macro_rules! tuples {
 
             #[allow(non_snake_case, unused_variables)]
             fn lower_into(self, cx: &mut Context<'_>, out: &mut rhue_vm::Rets) {
+                const NAMES: &[&str] = &[$(stringify!($A)),*];
+                if NAMES.len() > 1 {
+                    return lower_pinned(self, cx, out);
+                }
                 let ($($A,)*) = self;
                 $($A.lower_into(cx, out);)*
             }

@@ -477,6 +477,31 @@ fn arguments_survive_a_later_one_collecting() {
 }
 
 #[test]
+fn returned_values_survive_a_later_one_collecting() {
+    let mut e = Engine::unfrozen();
+    e.set_gc_stress(true);
+    e.eval("function busy() local n = 0 for i = 1, 50 do n += #{ i } end return n end")
+        .unwrap();
+    let table = |cx: &mut Context<'_>| {
+        let t = cx.new_table();
+        cx.set(&t, "x", 1.0).unwrap();
+        t
+    };
+    e.register("two", move |cx: &mut Context<'_>| (table(cx), Collects));
+    e.register("nested", move |cx: &mut Context<'_>| {
+        ((table(cx), Collects), (table(cx), Collects))
+    });
+    let n: f64 = e
+        .eval_as(
+            "local t, a = two()
+local u, b, v, c = nested()
+return t.x + a + u.x + b + v.x + c",
+        )
+        .unwrap();
+    assert_eq!(n, 153.0);
+}
+
+#[test]
 fn host_calls_dont_see_the_last_ones_registers() {
     let mut e = Engine::new();
     e.set_gc_stress(true);

@@ -6,9 +6,7 @@ use std::rc::Rc;
 
 use rhue_vm::NativeError;
 
-use crate::convert::{
-    ArgError, ConversionError, FromValue, FromValues, HostValues, IntoValue, IntoValues,
-};
+use crate::convert::{ArgError, ConversionError, FromValue, FromValues, IntoValue, IntoValues};
 use crate::userdata::{Ud, UserData};
 use crate::{AnyUserData, Buffer, Function, Pause, Table, Thread, Value};
 
@@ -94,17 +92,11 @@ impl<'a> Context<'a> {
         f: rhue_vm::Value,
         args: impl IntoValues,
     ) -> Result<R, ScriptError> {
-        // converting an argument can run a script and collect, so they all stay
-        // pinned until the last one's done
-        let mut pinned = HostValues::new();
-        args.push_into(self, &mut pinned);
-        let mut args = rhue_vm::Rets::new();
-        for v in pinned {
-            args.push(self.lower(v));
-        }
+        let mut low = rhue_vm::Rets::new();
+        args.lower_into(self, &mut low);
         let results = self
             .vm()
-            .try_call_rets(f, &args)
+            .try_call_rets(f, &low)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
         R::from_values(results, self).map_err(ScriptError::result)
