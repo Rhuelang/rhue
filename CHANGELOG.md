@@ -6,6 +6,15 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: `Context::call` and `Context::call_value` skip work that was already done, like wiping the whole register stack before and after every call. Calling a script function from Rust takes about 59% less time, and a native calling back into a script about 47% less.
+- Fix: Passing a table, function or object to a native is 14 to 21% faster, keeping it alive doesn't go through a hash map anymore.
+- Fix: With `unsafe-dispatch`, a chunk gets verified the first time an engine runs it instead of every time. Rerunning one with 300 functions is about 3.4x faster. `Rc::get_mut` won't give you a prototype that's been loaded anymore (only matters if you use `rhue-vm` directly).
+- Fix: A native returning a new table next to a value whose `IntoValue` runs a script doesn't panic with "stale table handle" anymore. The collector could take the table while the other one was still converting.
+- Fix: A call that was still going when its module got reloaded keeps everything its old code uses until it's done. The collector could take some of it before.
+- Fix: Reloading a module that had one function in two fields gives each field its own new function when the new code has different ones. Both used to get the same one. The other way round, two old functions that became one both run it.
+
 ## [3.14.1] - 2026-12-23
 
 What a host hangs on an environment stays as long as the environment does.

@@ -4,7 +4,7 @@
 //! in-place coroutine switches. None of it should be visible, so these tests
 //! compare against the slow paths and poke at the edges.
 
-use rhue::{Engine, Value};
+use rhue::{Context, Engine, Function, IntoValue, Table, Value};
 
 // unfrozen so the tests can swap a builtin out from under its fast path
 fn run(src: &str) -> String {
@@ -437,5 +437,88 @@ return a",
                 "{src} (gc stress {stress})"
             );
         }
+    }
+}
+
+/// Runs a script and a full collection while it's being converted.
+struct Collects;
+
+impl IntoValue for Collects {
+    fn into_value(self, cx: &mut Context<'_>) -> Value {
+        let f: Function = cx.global("busy").unwrap();
+        let n: f64 = cx.call(&f, ()).unwrap();
+        Value::Number(n)
+    }
+
+    fn luau_type() -> std::borrow::Cow<'static, str> {
+        "number".into()
+    }
+}
+
+#[test]
+fn arguments_survive_a_later_one_collecting() {
+    let mut e = Engine::unfrozen();
+    e.set_gc_stress(true);
+    e.eval("function busy() local n = 0 for i = 1, 50 do n += #{ i } end return n end")
+        .unwrap();
+    let f: Function = e
+        .eval_as("return function(t, n, u) return t.x + n + u.x end")
+        .unwrap();
+    let mut cx = e.context();
+    let table = |cx: &mut Context<'_>, x: f64| {
+        let t: Table = cx.new_table();
+        cx.set(&t, "x", x).unwrap();
+        t
+    };
+    let (t, u) = (table(&mut cx, 1.0), table(&mut cx, 2.0));
+    // moved in, so nothing else keeps them
+    let n: f64 = cx.call(&f, (t, Collects, u)).unwrap();
+    assert_eq!(n, 53.0);
+}
+
+#[test]
+fn returned_values_survive_a_later_one_collecting() {
+    let mut e = Engine::unfrozen();
+    e.set_gc_stress(true);
+    e.eval("function busy() local n = 0 for i = 1, 50 do n += #{ i } end return n end")
+        .unwrap();
+    let table = |cx: &mut Context<'_>| {
+        let t = cx.new_table();
+        cx.set(&t, "x", 1.0).unwrap();
+        t
+    };
+    e.register("two", move |cx: &mut Context<'_>| (table(cx), Collects));
+    e.register("nested", move |cx: &mut Context<'_>| {
+        ((table(cx), Collects), (table(cx), Collects))
+    });
+    let n: f64 = e
+        .eval_as(
+            "local t, a = two()
+local u, b, v, c = nested()
+return t.x + a + u.x + b + v.x + c",
+        )
+        .unwrap();
+    assert_eq!(n, 153.0);
+}
+
+#[test]
+fn host_calls_dont_see_the_last_ones_registers() {
+    let mut e = Engine::new();
+    e.set_gc_stress(true);
+    let deep: Function = e
+        .eval_as(
+            "local function deep(n) local a, b, c = {}, { n }, tostring(n)
+    if n == 0 then return 0 end
+    return deep(n - 1) + #b + #a + (if c then 0 else 1) end
+return deep",
+        )
+        .unwrap();
+    let holes: Function = e
+        .eval_as("return function(a, b, ...) local c, d local n = select('#', ...) return a == nil and b == nil and c == nil and d == nil and n == 0 end")
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(e.call::<f64>(&deep, 60.0).unwrap(), 60.0);
+        e.gc();
+        assert!(e.call::<bool>(&holes, ()).unwrap());
     }
 }

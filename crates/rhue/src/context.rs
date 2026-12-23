@@ -72,7 +72,8 @@ impl<'a> Context<'a> {
         func: &Function,
         args: impl IntoValues,
     ) -> Result<R, ScriptError> {
-        self.call_value(&Value::Function(func.clone()), args)
+        self.check_owner(&func.pin);
+        self.call_raw(rhue_vm::Value::Function(func.r), args)
     }
 
     /// Calls anything callable, a function or a table whose metatable has
@@ -83,14 +84,19 @@ impl<'a> Context<'a> {
         args: impl IntoValues,
     ) -> Result<R, ScriptError> {
         let f = self.lower(func.clone());
-        let args: Vec<rhue_vm::Value> = args
-            .into_values(self)
-            .into_iter()
-            .map(|v| self.lower(v))
-            .collect();
+        self.call_raw(f, args)
+    }
+
+    fn call_raw<R: FromValues>(
+        &mut self,
+        f: rhue_vm::Value,
+        args: impl IntoValues,
+    ) -> Result<R, ScriptError> {
+        let mut low = rhue_vm::Rets::new();
+        args.lower_into(self, &mut low);
         let results = self
             .vm()
-            .try_call(f, &args)
+            .try_call_rets(f, &low)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
         R::from_values(results, self).map_err(ScriptError::result)

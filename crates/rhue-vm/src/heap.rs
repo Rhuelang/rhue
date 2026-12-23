@@ -289,6 +289,23 @@ pub struct LuaClosure {
     pub main: bool,
 }
 
+impl LuaClosure {
+    fn mark(&self, epoch: u64, marks: &mut Marks) {
+        for u in self.upvalues.iter() {
+            match u.get() {
+                Upvalue::Closed(v) => marks.value(v),
+                // an open upvalue's value lives on its thread's stack, so the
+                // thread stays alive with it (the running one's a root)
+                Upvalue::Open { thread, .. } => marks.value(Value::Thread(thread)),
+            }
+        }
+        self.tree.mark(epoch, marks);
+        if let Some(env) = self.env {
+            marks.value(Value::Table(env));
+        }
+    }
+}
+
 /// A prototype's constants as runtime values, and (in the same order as
 /// [`Proto::protos`]) its nested prototypes'. Built once when a chunk loads and
 /// shared by every closure made from it, so making a closure doesn't convert or
@@ -998,6 +1015,12 @@ impl Heap {
         self.bytes = (self.bytes + after).saturating_sub(before);
     }
 
+    /// Whether `frame` runs code a hot reload already swapped out, so marking
+    /// its function doesn't get to it.
+    pub(crate) fn swapped_out(&self, frame: &crate::Frame) -> bool {
+        matches!(self.function(frame.closure), Function::Lua(c) if !Rc::ptr_eq(c, &frame.cl))
+    }
+
     /// Gives native `r` a fast path.
     pub(crate) fn set_fast(&mut self, r: FnRef, fast: FastFn) {
         if let Function::Native(n) = self.functions.get_mut(r.index, r.generation, "function") {
@@ -1271,10 +1294,10 @@ impl Heap {
         marks.again_tables.clear();
         marks.again_functions.clear();
         marks.again_threads.clear();
-        for root in roots {
-            marks.push(root);
-        }
         self.epoch += 1;
+        for root in roots {
+            marks.push(root, self.epoch);
+        }
         self.phase = Phase::Mark;
         self.marking = true;
         self.full_wanted = false;
@@ -1347,19 +1370,7 @@ impl Heap {
             }
             Work::Function(r) => match self.function(r) {
                 Function::Lua(c) => {
-                    for u in c.upvalues.iter() {
-                        match u.get() {
-                            Upvalue::Closed(v) => marks.value(v),
-                            // an open upvalue's value lives on its thread's
-                            // stack, so the thread stays alive with it (the
-                            // running one's a root)
-                            Upvalue::Open { thread, .. } => marks.value(Value::Thread(thread)),
-                        }
-                    }
-                    c.tree.mark(epoch, marks);
-                    if let Some(env) = c.env {
-                        marks.value(Value::Table(env));
-                    }
+                    c.mark(epoch, marks);
                     FUNCTION_BYTES + closure_bytes(c)
                 }
                 Function::Native(n) => {
@@ -1381,6 +1392,9 @@ impl Heap {
                 }
                 for frame in &st.frames {
                     frame.for_each_root(|v| marks.value(v));
+                    if self.swapped_out(frame) {
+                        frame.cl.mark(epoch, marks);
+                    }
                 }
                 if let Some(inside) = &t.inside {
                     marks.value(Value::Thread(inside.co));
@@ -1396,7 +1410,7 @@ impl Heap {
     pub fn finish_mark(&mut self, roots: impl IntoIterator<Item = GcRoot>) {
         let marks = &mut self.marks;
         for root in roots {
-            marks.push(root);
+            marks.push(root, self.epoch);
         }
         marks.work.append(&mut marks.again);
         self.propagate::<false>(&mut 0);
@@ -1566,9 +1580,12 @@ fn closure_bytes(c: &LuaClosure) -> usize {
 }
 
 /// Something the collector has to keep alive (and everything it references).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum GcRoot {
     Value(Value),
+    /// Code a call is still running after a hot reload took it out of its
+    /// function's slot.
+    Closure(Rc<LuaClosure>),
 }
 
 #[derive(Debug)]
@@ -1624,9 +1641,10 @@ impl Marks {
         }
     }
 
-    fn push(&mut self, root: GcRoot) {
+    fn push(&mut self, root: GcRoot, epoch: u64) {
         match root {
             GcRoot::Value(v) => self.value(v),
+            GcRoot::Closure(c) => c.mark(epoch, self),
         }
     }
 

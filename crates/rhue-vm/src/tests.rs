@@ -201,26 +201,30 @@ fn pins_are_shared_and_their_allocations_reused() {
     let mut vm = Vm::new();
     let t = vm.heap.alloc_table(Table::default());
     let u = vm.heap.alloc_table(Table::default());
-    let count = |vm: &Vm, k| vm.pins.borrow().counts.get(&PinKey::Table(k)).copied();
+    let count = |vm: &Vm, k| {
+        let pins = vm.pins.borrow();
+        let k = Some(PinKey::Table(k));
+        pins.keys.iter().filter(|&&p| p == k).count()
+    };
     let spare = |vm: &Vm| vm.pins.borrow().spare.len();
 
     let a = vm.pin(Value::Table(t)).unwrap();
     let b = a.clone();
     let c = vm.pin(Value::Table(t)).unwrap();
-    assert_eq!(count(&vm, t), Some(2));
+    assert_eq!(count(&vm, t), 2);
     // b still holds what a did
     drop(a);
-    assert_eq!((count(&vm, t), spare(&vm)), (Some(2), 0));
+    assert_eq!((count(&vm, t), spare(&vm)), (2, 0));
     drop(b);
-    assert_eq!((count(&vm, t), spare(&vm)), (Some(1), 1));
+    assert_eq!((count(&vm, t), spare(&vm)), (1, 1));
 
     // the spare one comes back for another key
     let d = vm.pin(Value::Table(u)).unwrap();
-    assert_eq!((count(&vm, u), spare(&vm)), (Some(1), 0));
+    assert_eq!((count(&vm, u), spare(&vm)), (1, 0));
     assert_eq!(format!("{d:?}"), format!("Pin({:?})", PinKey::Table(u)));
     drop(c);
     drop(d);
-    assert_eq!((count(&vm, t), count(&vm, u), spare(&vm)), (None, None, 2));
+    assert_eq!((count(&vm, t), count(&vm, u), spare(&vm)), (0, 0, 2));
 
     // unpinned, so the collector takes them
     let before = vm.heap_stats().tables;
@@ -236,4 +240,72 @@ fn pins_outlive_their_vm() {
     drop(vm);
     assert!(pin.vm_id() > 0);
     drop(pin);
+}
+
+#[test]
+fn pin_slots_get_reused() {
+    let mut vm = Vm::new();
+    let t = vm.heap.alloc_table(Table::default());
+    let n = SPARE_PINS + 40;
+    // more than the spares can hold, so the rest give their slots back
+    for _ in 0..3 {
+        let pins: Vec<_> = (0..n).map(|_| vm.pin(Value::Table(t)).unwrap()).collect();
+        assert_eq!(vm.pins.borrow().keys.iter().flatten().count(), n);
+        drop(pins);
+        let pins = vm.pins.borrow();
+        assert_eq!(pins.keys.iter().flatten().count(), 0);
+        assert_eq!((pins.keys.len(), pins.spare.len()), (n, SPARE_PINS));
+        assert_eq!(pins.free.len(), n - SPARE_PINS);
+    }
+}
+
+#[cfg(feature = "unsafe-dispatch")]
+fn returns_one() -> Rc<Proto> {
+    let code = vec![
+        Instr::asbx(Op::LoadN, 0, 1),
+        Instr::abc(Op::Return, 0, 1, 0),
+    ];
+    proto(code, vec![], 1)
+}
+
+#[cfg(feature = "unsafe-dispatch")]
+#[test]
+fn a_checked_chunk_cant_be_edited_in_place() {
+    let mut p = returns_one();
+    assert!(Rc::get_mut(&mut p).is_some());
+    let mut vm = Vm::new();
+    vm.execute(&p).unwrap();
+    vm.execute(&p).unwrap();
+    assert_eq!(vm.checked.len(), 1);
+    vm.collect_garbage();
+    // only the VM's weak reference is left
+    assert_eq!(Rc::strong_count(&p), 1);
+    assert!(Rc::get_mut(&mut p).is_none());
+}
+
+// `make_mut` moves it when only a `Weak` is in the way, `verified` flag and all
+#[cfg(feature = "unsafe-dispatch")]
+#[test]
+#[should_panic(expected = "invalid opcode")]
+fn an_edited_chunk_gets_checked_again() {
+    let mut p = returns_one();
+    rhue_bytecode::verify_once(&p).unwrap();
+    let mut vm = Vm::new();
+    vm.execute(&p).unwrap();
+    vm.collect_garbage();
+    assert_eq!(Rc::strong_count(&p), 1);
+    Rc::make_mut(&mut p).code[0] = Instr(0xff);
+    assert!(p.verified.get());
+    let _ = vm.execute(&p);
+}
+
+#[cfg(feature = "unsafe-dispatch")]
+#[test]
+fn dropped_chunks_get_forgotten() {
+    let mut vm = Vm::new();
+    for _ in 0..1000 {
+        vm.execute(&returns_one()).unwrap();
+        vm.collect_garbage();
+    }
+    assert!(vm.checked.len() <= 65, "{}", vm.checked.len());
 }

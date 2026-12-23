@@ -241,6 +241,7 @@ dependencies = [
  "rhue-parser",
  "rhue-types",
  "rhue-vm",
+ "smallvec",
 ]
 
 [[package]]
