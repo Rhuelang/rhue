@@ -17,7 +17,8 @@ use std::rc::Rc;
 use crate::modules;
 use crate::{Context, Engine, Error, Function, ScriptError, Table, Task, Value};
 
-/// What an environment's clones share.
+/// What an environment's clones share. The VM holds one too, for as long as the
+/// globals table is alive, so it can't have a handle to that table in it.
 #[derive(Default)]
 pub(crate) struct Shared {
     /// The globals chunks run here have defined, as the checker sees them.
@@ -91,6 +92,16 @@ impl Environment {
     /// to, its permissions), replacing what was there. Every clone sees it,
     /// and a native finds it through
     /// [`Context::caller_environment`](crate::Context::caller_environment).
+    ///
+    /// It stays for as long as anything uses the environment, not just this
+    /// handle. A function defined in it still finds the data after the host
+    /// dropped every `Environment`. Once nothing does, the next collection
+    /// drops it.
+    ///
+    /// Careful with data that holds a [`Value`] or an `Environment` leading
+    /// back to this same environment (one of its functions, say). They keep
+    /// each other alive, so neither gets freed until you replace the data,
+    /// `env.set_data(())` will do.
     pub fn set_data<T: Any>(&self, data: T) {
         *self.shared.data.borrow_mut() = Some(Rc::new(data));
     }
@@ -101,13 +112,9 @@ impl Environment {
     }
 }
 
-/// The environment whose globals are `table`, if it's still around.
+/// The environment whose globals are `table`.
 pub(crate) fn find(cx: &mut Context<'_>, table: rhue_vm::TableRef) -> Option<Environment> {
-    let shared = modules::host(cx.vm())
-        .environments
-        .iter()
-        .find(|(t, _)| *t == table)
-        .and_then(|(_, s)| s.upgrade())?;
+    let shared = cx.vm().env_data(table)?.downcast().ok()?;
     let Value::Table(table) = cx.lift(rhue_vm::Value::Table(table)) else {
         unreachable!("lifting a table gives a table")
     };
@@ -123,10 +130,7 @@ impl Context<'_> {
         };
         let table = self.table_ref_of(&env.table);
         self.vm().name_env(table, env.shared.name.clone());
-        let list = &mut modules::host(self.vm()).environments;
-        // forget the ones nobody holds any more
-        list.retain(|(_, s)| s.strong_count() > 0);
-        list.push((table, Rc::downgrade(&env.shared)));
+        self.vm().set_env_data(table, env.shared.clone());
         env
     }
 

@@ -514,6 +514,8 @@ for door in doors {
 
 A native can tell who's calling it. `env.set_data(...)` hangs anything on an environment and `cx.caller_environment()` finds the one the calling function runs in (the one it was defined in, wherever it's called from). Threads get the same with `cx.set_thread_data` and `cx.thread_data`, and a `Thread` works as a map key if you'd rather keep your own table.
 
+An environment's data stays as long as anything uses the environment, so an event handler still has it after you've dropped your `Environment`. Just don't put one of the environment's own functions in there (or the `Environment` itself), they'd keep each other alive.
+
 ```rust
 plugin_a.set_data(Permissions::Trusted);
 engine.register("delete_save", |cx: &mut Context<'_>| -> Result<(), ScriptError> {

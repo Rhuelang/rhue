@@ -70,9 +70,6 @@ pub(crate) struct HostState {
     /// Modules being type-checked for another chunk (a cycle there just makes
     /// the type `any`).
     pub checking: HashSet<String>,
-    /// Every environment's globals table, to find the environment a native's
-    /// caller runs in. Weak, so dropping an environment still frees it.
-    pub environments: Vec<(rhue_vm::TableRef, std::rc::Weak<crate::environment::Shared>)>,
     /// Each class's overloads for each operator, see [`crate::Operator`].
     pub operators: HashMap<(u32, &'static str), crate::operators::Overloads>,
     /// Lints turned off with [`crate::Engine::set_lint`].
@@ -95,7 +92,6 @@ impl HostState {
             loaded: None,
             loading: Vec::new(),
             checking: HashSet::new(),
-            environments: Vec::new(),
             operators: HashMap::new(),
             disabled_lints: HashSet::new(),
         }

@@ -1638,6 +1638,12 @@ impl Vm {
     fn collect(&mut self, current: Option<&Frame>) {
         let roots = self.gc_roots(current);
         self.heap.collect(roots);
+        self.drop_dead_env_data();
+    }
+
+    /// The heap's in one piece again, so whatever the host's `Drop`s do is fine.
+    fn drop_dead_env_data(&mut self) {
+        drop(std::mem::take(&mut self.heap.dead_env_data));
     }
 
     fn step(&mut self, current: Option<&Frame>, work: usize) -> bool {
@@ -1650,6 +1656,7 @@ impl Vm {
         if self.heap.mark_done() {
             let roots = self.gc_roots(current);
             self.heap.finish_mark(roots);
+            self.drop_dead_env_data();
         }
         done
     }

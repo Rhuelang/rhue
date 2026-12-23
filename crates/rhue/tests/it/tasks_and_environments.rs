@@ -1,7 +1,7 @@
 //! Milestone 19: embedding II. Natives that suspend scripts, tasks the host
 //! drives, the `task` library, environments, and serde.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rhue::{Context, Engine, Function, ScriptError, TaskState, Value, Variadic};
@@ -634,6 +634,125 @@ fn a_native_knows_its_callers_environment() {
     let c = e.create_environment();
     assert_eq!(e.eval_in(&c, "return owner()").unwrap(), [s("unnamed")]);
     assert!(a != b && a == a.clone());
+}
+
+/// `owner()` gives what's hung on the caller's environment.
+fn with_owner(e: &mut Engine) {
+    e.register("owner", |cx: &mut rhue::Context<'_>| -> Option<String> {
+        let data = cx.caller_environment()?.data::<Owner>()?;
+        Some(data.name.clone())
+    });
+}
+
+/// Says when it's dropped, and lets go of a value it holds then.
+struct Owner {
+    name: String,
+    gone: Rc<Cell<bool>>,
+    _holds: Option<Value>,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.gone.set(true);
+    }
+}
+
+#[test]
+fn environment_data_outlives_the_handle() {
+    let mut e = waiter();
+    with_owner(&mut e);
+    e.eval("shared = {}").unwrap();
+    let gone = Rc::new(Cell::new(false));
+    let env = e.create_environment();
+    env.set_data(Owner {
+        name: "Door".into(),
+        gone: gone.clone(),
+        _holds: None,
+    });
+    // a handler, and a script that's still waiting
+    let mut task = e
+        .spawn_in(
+            &env,
+            "Door",
+            "shared.f = function() return owner() end\npause()\nreturn owner()",
+        )
+        .unwrap();
+    drop(env);
+    e.gc();
+    // making more doesn't sweep it out either
+    let other = e.create_environment();
+    assert_eq!(e.eval("return shared.f()").unwrap(), [s("Door")]);
+    assert_eq!(e.eval_in(&other, "return owner()").unwrap(), [Value::Nil]);
+    e.resume(&mut task, vec![]).unwrap();
+    assert_eq!(task.state(), TaskState::Finished(vec![s("Door")]));
+
+    // the same environment as before, going by a handle from a native
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let log = found.clone();
+    e.register("look", move |cx: &mut rhue::Context<'_>| {
+        log.borrow_mut().extend(cx.caller_environment());
+    });
+    e.eval_in(&other, "shared.g = function() look() end")
+        .unwrap();
+    drop(other);
+    e.eval("shared.g() shared.g()").unwrap();
+    assert!(found.borrow()[0] == found.borrow()[1]);
+    assert!(!gone.get());
+}
+
+#[test]
+fn environment_data_goes_once_nothing_uses_it() {
+    for incremental in [false, true] {
+        let mut e = Engine::new();
+        with_owner(&mut e);
+        e.set_incremental_gc(incremental);
+        e.eval("shared = {}").unwrap();
+        e.gc();
+        let before = e.heap_stats().tables;
+        let gone = Rc::new(Cell::new(false));
+        let env = e.create_environment();
+        // its own handle to something of the engine's goes while collecting
+        let held = e.eval("return {}").unwrap().remove(0);
+        env.set_data(Owner {
+            name: "Door".into(),
+            gone: gone.clone(),
+            _holds: Some(held),
+        });
+        e.eval_in(&env, "shared.f = function() return owner() end")
+            .unwrap();
+        let collect = |e: &mut Engine| {
+            if incremental {
+                while !e.gc_step(1) {}
+                while !e.gc_step(1) {}
+            } else {
+                e.gc();
+            }
+        };
+        drop(env);
+        collect(&mut e);
+        assert!(!gone.get());
+        assert_eq!(e.eval("return shared.f()").unwrap(), [s("Door")]);
+        e.eval("shared.f = nil").unwrap();
+        collect(&mut e);
+        assert!(gone.get());
+        // and what it held after that
+        collect(&mut e);
+        assert_eq!(e.heap_stats().tables, before);
+    }
+}
+
+#[test]
+fn replacing_environment_data_drops_the_old_right_away() {
+    let mut e = Engine::new();
+    let gone = Rc::new(Cell::new(false));
+    let env = e.create_environment();
+    env.set_data(Owner {
+        name: "Door".into(),
+        gone: gone.clone(),
+        _holds: None,
+    });
+    env.set_data(());
+    assert!(gone.get());
 }
 
 // ─ One Chunk, Many Tasks ─────────────────────────────────────────────────────

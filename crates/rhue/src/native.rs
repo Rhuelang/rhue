@@ -124,7 +124,7 @@ pub(crate) fn run_native(
     ctx: &mut NativeCtx<'_>,
     args: &[rhue_vm::Value],
     first_index: usize,
-    body: impl FnOnce(&mut Context<'_>, &mut Args, &mut rhue_vm::Rets) -> Result<(), ScriptError>,
+    body: impl FnOnce(&mut Context<'_>, &mut Args<'_>, &mut rhue_vm::Rets) -> Result<(), ScriptError>,
 ) -> Result<rhue_vm::Rets, NativeError> {
     let mut cx = Context::native(ctx);
     let mut args = Args::raw(args, first_index);

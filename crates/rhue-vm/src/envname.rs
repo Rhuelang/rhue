@@ -1,4 +1,5 @@
-//! What errors call the code running in an environment.
+//! What errors call the code running in an environment, and what the host hung
+//! on it.
 //!
 //! A chunk's source carries the name it was compiled under, and one chunk can
 //! run in lots of environments. An environment with a name swaps it in wherever
@@ -54,6 +55,19 @@ impl Vm {
     /// [`load_in`](Self::load_in)), for as long as the table's alive.
     pub fn name_env(&mut self, env: TableRef, name: Rc<EnvName>) {
         self.heap.env_names.insert(env, name);
+    }
+
+    /// Hangs a value on the environment whose globals are `env`, replacing what
+    /// was there. It's kept for as long as the table's alive and dropped once
+    /// a collection finds it isn't. A value that pins the table, or something
+    /// that leads to it, keeps both alive.
+    pub fn set_env_data(&mut self, env: TableRef, data: Rc<dyn std::any::Any>) {
+        self.heap.env_data.insert(env, data);
+    }
+
+    /// What [`set_env_data`](Self::set_env_data) hung on `env`.
+    pub fn env_data(&self, env: TableRef) -> Option<Rc<dyn std::any::Any>> {
+        self.heap.env_data.get(&env).cloned()
     }
 
     /// The source `c` came from, under the name its environment goes by.

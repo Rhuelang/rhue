@@ -6,6 +6,14 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [3.14.1] - 2026-12-23
+
+What a host hangs on an environment stays as long as the environment does.
+
+- Fix: `Environment::set_data` lasts as long as anything uses the environment, like its name does. It used to go when the host dropped its last `Environment`, so `caller_environment()` gave `None` for an event handler or a waiting script that was still running in it.
+- Fix: The data gets dropped by the first collection after nothing uses the environment anymore, not right when the last handle goes. Data holding a value that leads back to its own environment keeps both alive now, `set_data(())` breaks that up.
+- Fix: Calling a native registered through the typed API is a bit faster, it borrows the arguments instead of copying the list first.
+
 ## [3.14.0] - 2026-12-19
 
 A host that resumes its own threads can tell a pause from a yield now.
