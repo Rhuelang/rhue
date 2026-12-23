@@ -599,6 +599,11 @@ pub struct Heap {
     /// What environments are called, by their globals table. Holds nothing
     /// alive, a dead table's entry goes once marking's done.
     pub(crate) env_names: FxHashMap<TableRef, Rc<EnvName>>,
+    /// What the host hung on environments, same deal.
+    pub(crate) env_data: FxHashMap<TableRef, Rc<dyn std::any::Any>>,
+    /// Data whose environment just died. It's the host's, so it gets dropped
+    /// after the collector is done with the heap and not halfway through.
+    pub(crate) dead_env_data: Vec<Rc<dyn std::any::Any>>,
     /// The interned `"__mode"`, for weak tables.
     mode_key: Option<StrRef>,
     /// Approximate live bytes (updated on allocation and table growth).
@@ -651,6 +656,8 @@ impl Default for Heap {
             ud_type_names: Vec::new(),
             objects: FxHashMap::default(),
             env_names: FxHashMap::default(),
+            env_data: FxHashMap::default(),
+            dead_env_data: Vec::new(),
             mode_key: None,
             bytes: 0,
             threshold: MIN_THRESHOLD,
@@ -1417,6 +1424,14 @@ impl Heap {
         let marks = &self.marks;
         self.env_names
             .retain(|&env, _| marks.reached(Value::Table(env)));
+        let dead = &mut self.dead_env_data;
+        self.env_data.retain(|&env, data| {
+            let alive = marks.reached(Value::Table(env));
+            if !alive {
+                dead.push(data.clone());
+            }
+            alive
+        });
         self.marking = false;
         self.sweeping = true;
         self.phase = Phase::Sweep { kind: 0, pos: 0 };
@@ -1693,6 +1708,21 @@ mod tests {
         h.env_names.insert(new, Rc::default());
         h.finish_mark([GcRoot::Value(Value::Table(new))]);
         assert_eq!(h.env_names.len(), 2);
+    }
+
+    #[test]
+    fn environment_data_waits_for_the_collector() {
+        let mut h = Heap::new();
+        let kept = h.alloc_table(Table::default());
+        let gone = h.alloc_table(Table::default());
+        let data = Rc::new(1);
+        h.env_data.insert(kept, Rc::new(2));
+        h.env_data.insert(gone, data.clone());
+        h.collect([GcRoot::Value(Value::Table(kept))]);
+        assert_eq!(h.env_data.keys().collect::<Vec<_>>(), [&kept]);
+        // out of the map, dropping it is up to the VM
+        assert_eq!(h.dead_env_data.len(), 1);
+        assert_eq!(Rc::strong_count(&data), 2);
     }
 
     #[test]

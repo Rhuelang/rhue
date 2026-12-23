@@ -1,0 +1,2 @@
+- Fix: `Environment::set_data` lasts as long as anything uses the environment, like its name does. It used to go when the host dropped its last `Environment`, so `caller_environment()` gave `None` for an event handler or a waiting script that was still running in it.
+- Fix: The data gets dropped by the first collection after nothing uses the environment anymore, not right when the last handle goes. Data holding a value that leads back to its own environment keeps both alive now, `set_data(())` breaks that up.
