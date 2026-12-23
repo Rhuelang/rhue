@@ -806,6 +806,10 @@ impl<T: FromArg> FromValues for T {
     }
 }
 
+/// Arguments on their way into a script, still pinned (inline for up to 3).
+#[doc(hidden)]
+pub type HostValues = smallvec::SmallVec<[Value; 3]>;
+
 /// Rust values → a script argument or result list.
 pub trait IntoValues {
     /// Converts `self` into the values a call returns.
@@ -822,6 +826,16 @@ pub trait IntoValues {
             let v = cx.lower(v);
             out.push(v);
         }
+    }
+
+    /// Appends the values to `out` (what calls into scripts use, overridden so
+    /// a short list doesn't allocate).
+    #[doc(hidden)]
+    fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues)
+    where
+        Self: Sized,
+    {
+        out.extend(self.into_values(cx));
     }
 
     /// The list's types as the result of a Luau function type (`"number"`,
@@ -853,6 +867,10 @@ impl<T: IntoValue> IntoValues for T {
         let v = self.into_value(cx);
         let v = cx.lower(v);
         out.push(v);
+    }
+
+    fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues) {
+        out.push(self.into_value(cx));
     }
 
     fn pack_type() -> String {
@@ -909,6 +927,12 @@ macro_rules! tuples {
             fn lower_into(self, cx: &mut Context<'_>, out: &mut rhue_vm::Rets) {
                 let ($($A,)*) = self;
                 $($A.lower_into(cx, out);)*
+            }
+
+            #[allow(non_snake_case, unused_variables)]
+            fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues) {
+                let ($($A,)*) = self;
+                $($A.push_into(cx, out);)*
             }
 
             fn pack_type() -> String {

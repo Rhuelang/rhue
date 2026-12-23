@@ -678,6 +678,7 @@ dependencies = [
  "rhue-types",
  "rhue-vm",
  "serde",
+ "smallvec",
  "tokio",
 ]
 

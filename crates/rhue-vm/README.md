@@ -25,7 +25,7 @@ What's in here:
 
 By default there's no `unsafe` in it, so bad bytecode can't do worse than panic, and the verifier in `rhue-bytecode` stops that too.
 
-The `unsafe-dispatch` feature trades that for speed (1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`). The dispatch loop keeps a pointer to the running frame's registers (`src/regs.rs`) instead of bounds-checking them on every instruction, and fetches instructions without checking `pc` or the opcode, since the verifier already proved both. That only holds for verified code, so with the feature on `Vm::load` verifies every chunk itself and panics on one that fails, and only this crate can make a `LuaClosure`.
+The `unsafe-dispatch` feature trades that for speed (1 to 17% fewer instructions on the benchmarks, up to −16.5% on `loops`). The dispatch loop keeps a pointer to the running frame's registers (`src/regs.rs`) instead of bounds-checking them on every instruction, and fetches instructions without checking `pc` or the opcode, since the verifier already proved both. That only holds for verified code, so with the feature on `Vm::load` verifies every chunk itself the first time it sees it and panics on one that fails, and only this crate can make a `LuaClosure`.
 
 ```rust
 use std::rc::Rc;

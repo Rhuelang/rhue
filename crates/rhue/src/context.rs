@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use rhue_vm::NativeError;
 
-use crate::convert::{ArgError, ConversionError, FromValue, FromValues, IntoValue, IntoValues};
+use crate::convert::{
+    ArgError, ConversionError, FromValue, FromValues, HostValues, IntoValue, IntoValues,
+};
 use crate::userdata::{Ud, UserData};
 use crate::{AnyUserData, Buffer, Function, Pause, Table, Thread, Value};
 
@@ -72,7 +74,8 @@ impl<'a> Context<'a> {
         func: &Function,
         args: impl IntoValues,
     ) -> Result<R, ScriptError> {
-        self.call_value(&Value::Function(func.clone()), args)
+        self.check_owner(&func.pin);
+        self.call_raw(rhue_vm::Value::Function(func.r), args)
     }
 
     /// Calls anything callable, a function or a table whose metatable has
@@ -83,14 +86,25 @@ impl<'a> Context<'a> {
         args: impl IntoValues,
     ) -> Result<R, ScriptError> {
         let f = self.lower(func.clone());
-        let args: Vec<rhue_vm::Value> = args
-            .into_values(self)
-            .into_iter()
-            .map(|v| self.lower(v))
-            .collect();
+        self.call_raw(f, args)
+    }
+
+    fn call_raw<R: FromValues>(
+        &mut self,
+        f: rhue_vm::Value,
+        args: impl IntoValues,
+    ) -> Result<R, ScriptError> {
+        // converting an argument can run a script and collect, so they all stay
+        // pinned until the last one's done
+        let mut pinned = HostValues::new();
+        args.push_into(self, &mut pinned);
+        let mut args = rhue_vm::Rets::new();
+        for v in pinned {
+            args.push(self.lower(v));
+        }
         let results = self
             .vm()
-            .try_call(f, &args)
+            .try_call_rets(f, &args)
             .map_err(|r| ScriptError(Repr::Thrown(Box::new(r))))?;
         let results = results.into_iter().map(|v| self.lift(v)).collect();
         R::from_values(results, self).map_err(ScriptError::result)

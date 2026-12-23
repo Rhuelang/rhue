@@ -30,6 +30,8 @@
 mod bitlib;
 mod buffer;
 mod callthen;
+#[cfg(feature = "unsafe-dispatch")]
+mod checked;
 mod clock;
 mod coroutine;
 mod debug;
@@ -820,10 +822,14 @@ type PinTable = Rc<RefCell<Pins>>;
 /// How many unused pin allocations the table keeps for reuse.
 const SPARE_PINS: usize = 64;
 
-/// What the host has pinned, and how many pins hold each.
+/// What the host has pinned.
 #[derive(Default)]
 struct Pins {
-    counts: FxHashMap<PinKey, usize>,
+    /// One slot per [`PinData`], `None` once its pin's gone. Something pinned
+    /// twice is in here twice.
+    keys: Vec<Option<PinKey>>,
+    /// Slots nothing owns (a spare allocation keeps its own).
+    free: Vec<usize>,
     /// Allocations from dropped pins, so passing a table or object to a
     /// native over and over doesn't malloc every time. Nothing else holds
     /// them (strong count 1, no weak ones), so they can be reused in place.
@@ -1067,6 +1073,8 @@ pub struct Pin(Option<Rc<PinData>>);
 
 struct PinData {
     key: PinKey,
+    /// Where it is in [`Pins::keys`].
+    slot: usize,
     pins: Weak<RefCell<Pins>>,
     vm_id: u64,
 }
@@ -1100,14 +1108,11 @@ impl Drop for Pin {
             return;
         };
         let mut pins = pins.borrow_mut();
-        if let std::collections::hash_map::Entry::Occupied(mut n) = pins.counts.entry(rc.key) {
-            *n.get_mut() -= 1;
-            if *n.get() == 0 {
-                n.remove();
-            }
-        }
+        pins.keys[rc.slot] = None;
         if pins.spare.len() < SPARE_PINS {
             pins.spare.push(rc);
+        } else {
+            pins.free.push(rc.slot);
         }
     }
 }
@@ -1227,6 +1232,8 @@ pub struct Vm {
     /// Stands in for the current frame while it sits in `frames` during a
     /// native call.
     placeholder: Rc<LuaClosure>,
+    #[cfg(feature = "unsafe-dispatch")]
+    checked: checked::Checked,
     ud_types: Vec<Class>,
     ud_type_ids: HashMap<std::any::TypeId, u32>,
     /// What the host put on `vector` past `x`, `y` and `z`.
@@ -1359,6 +1366,8 @@ impl Vm {
                 env: None,
                 main: false,
             }),
+            #[cfg(feature = "unsafe-dispatch")]
+            checked: checked::Checked::default(),
             ud_types: Vec::new(),
             ud_type_ids: HashMap::new(),
             vector_members: FxHashMap::default(),
@@ -1598,16 +1607,22 @@ impl Vm {
             _ => return None,
         };
         let mut pins = self.pins.borrow_mut();
-        *pins.counts.entry(key).or_insert(0) += 1;
-        // a spare one has the same table and VM, only the key changes
+        // a spare one has the same slot, table and VM, only the key changes
         if let Some(mut rc) = pins.spare.pop()
             && let Some(data) = Rc::get_mut(&mut rc)
         {
             data.key = key;
+            pins.keys[data.slot] = Some(key);
             return Some(Pin(Some(rc)));
         }
+        let slot = pins.free.pop().unwrap_or(pins.keys.len());
+        if slot == pins.keys.len() {
+            pins.keys.push(None);
+        }
+        pins.keys[slot] = Some(key);
         Some(Pin(Some(Rc::new(PinData {
             key,
+            slot,
             pins: Rc::downgrade(&self.pins),
             vm_id: self.id,
         }))))
@@ -1698,7 +1713,7 @@ impl Vm {
             roots.push(GcRoot::Value(Value::String(k)));
             roots.push(GcRoot::Value(v));
         }
-        for key in self.pins.borrow().counts.keys() {
+        for key in self.pins.borrow().keys.iter().flatten() {
             roots.push(GcRoot::Value(match *key {
                 PinKey::Table(t) => Value::Table(t),
                 PinKey::Function(f) => Value::Function(f),
@@ -2315,8 +2330,10 @@ impl Vm {
     /// # Panics
     ///
     /// With the `unsafe-dispatch` feature, if `proto` doesn't pass
-    /// [`verify`](rhue_bytecode::verify). It gets checked on every call, since
-    /// that's what makes skipping the checks in the dispatch loop sound.
+    /// [`verify`](rhue_bytecode::verify), since that's what makes skipping the
+    /// checks in the dispatch loop sound. It gets checked the first time this
+    /// VM loads it. The VM keeps a weak reference after that, so `Rc::get_mut`
+    /// won't hand out a loaded prototype anymore (`Rc::make_mut` still works).
     pub fn load(&mut self, proto: &Rc<Proto>) -> Value {
         self.load_with(proto, None)
     }
@@ -2330,13 +2347,9 @@ impl Vm {
     }
 
     fn load_with(&mut self, proto: &Rc<Proto>, env: Option<TableRef>) -> Value {
-        // the unchecked dispatch loop needs verified code, and the cached
-        // `verified` flag can't vouch for it (the code could've changed through
-        // `Rc::get_mut` after it was set), so it gets checked every time
+        // the unchecked dispatch loop needs verified code
         #[cfg(feature = "unsafe-dispatch")]
-        if let Err(e) = rhue_bytecode::verify(proto) {
-            panic!("{e}");
-        }
+        self.checked.check(proto);
         let tree = self.load_constants(proto);
         Value::Function(self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
             proto: proto.clone(),
@@ -2391,6 +2404,12 @@ impl Vm {
             .map_err(Rethrown)
     }
 
+    /// [`try_call`](Self::try_call) without copying the results into a `Vec`.
+    #[doc(hidden)]
+    pub fn try_call_rets(&mut self, func: Value, args: &[Value]) -> Result<Rets, Rethrown> {
+        self.call_top_thrown(func, args).map_err(Rethrown)
+    }
+
     fn call_top(&mut self, func: Value, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         self.call_top_thrown(func, args)
             .map(Rets::into_vec)
@@ -2401,17 +2420,16 @@ impl Vm {
         let outermost = !self.is_running();
         if outermost {
             self.reset_budget();
-            self.stack.clear();
             self.stack_top = 0;
             self.open_upvalues.clear();
             self.boundary = 0;
         }
         let result = self.invoke(func, args);
         if outermost {
-            // drop the registers so they don't keep garbage alive
+            // forget the registers so they don't keep garbage alive. the slots
+            // stay allocated, like in `invoke`
             self.close_upvalues(0);
             self.frames.clear();
-            self.stack.clear();
             self.stack_top = 0;
             self.native_roots.clear();
         }
