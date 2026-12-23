@@ -507,3 +507,144 @@ fn a_running_calls_old_code_survives_the_collector() {
         );
     });
 }
+
+const SHARED: &str = "
+    local t = { hits = 0, deep = { n = 1 }, f = function() return 'old' end }
+    return { a = t, b = t }";
+
+#[test]
+fn one_table_in_two_fields_can_split_up() {
+    both(|e| {
+        e.add_module("m", SHARED);
+        run(
+            e,
+            "m = require('m') held = m.a m.a.hits = 5 m.a.deep.n = 7 m.a.added = 'at runtime'",
+        );
+        let r = e
+            .reload_module(
+                "m",
+                "return {
+                     a = { hits = 0, deep = { n = 1 }, f = function() return 'a' end },
+                     b = { hits = 0, deep = { n = 1 }, f = function() return 'b' end, new = 1 },
+                 }",
+            )
+            .unwrap();
+        assert!(r.was_loaded);
+        assert_eq!(run(e, "return m.a.f(), m.b.f(), m.a == m.b"), "a b false");
+        // both start from the state the one table had
+        assert_eq!(
+            run(
+                e,
+                "return m.a.hits, m.b.hits, m.a.deep.n, m.b.deep.n, m.a.added, m.b.added, m.b.new"
+            ),
+            "5 5 7 7 at runtime at runtime 1"
+        );
+        // whoever kept the old one has one of the two, and they don't share
+        // anything the new code doesn't
+        assert_eq!(
+            run(
+                e,
+                "m.b.hits = 9 return m.a.hits, held == m.a or held == m.b"
+            ),
+            "5 true"
+        );
+    });
+}
+
+#[test]
+fn tables_split_when_the_difference_is_further_in() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "local t = { util = { f = function() return 'old' end } } return { a = t, b = t }",
+        );
+        run(e, "m = require('m')");
+        e.reload_module(
+            "m",
+            "return {
+                 a = { util = { f = function() return 'a' end } },
+                 b = { util = { f = function() return 'b' end } },
+             }",
+        )
+        .unwrap();
+        assert_eq!(run(e, "return m.a.util.f(), m.b.util.f()"), "a b");
+    });
+}
+
+#[test]
+fn classes_split_up_too() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "local C = {} C.__index = C function C:who() return 'old' end
+             local t = setmetatable({ n = 1 }, C)
+             return { a = t, b = t }",
+        );
+        run(e, "m = require('m') m.a.n = 4");
+        e.reload_module(
+            "m",
+            "local A = {} A.__index = A function A:who() return 'A' .. self.n end
+             local B = {} B.__index = B function B:who() return 'B' .. self.n end
+             return { a = setmetatable({ n = 1 }, A), b = setmetatable({ n = 1 }, B) }",
+        )
+        .unwrap();
+        assert_eq!(run(e, "return m.a:who(), m.b:who()"), "A4 B4");
+    });
+}
+
+// the script put one object in two spots while it ran. That's state, the new
+// code making two of them doesn't mean they should come apart
+#[test]
+fn aliases_made_at_runtime_stay_together() {
+    both(|e| {
+        let src = |v: &str| {
+            format!(
+                "local P = {{}} P.__index = P
+                 function P:hp() return '{v}', self.n end
+                 local function new(n) return setmetatable({{ n = n, own = function() return '{v}' end }}, P) end
+                 local none = {{}}
+                 return {{ current = new(0), empty = none, players = {{ bob = new(1) }} }}"
+            )
+        };
+        e.add_module("m", &src("old"));
+        run(
+            e,
+            "m = require('m') m.current = m.players.bob m.empty = m.players.bob m.current.n = 8",
+        );
+        for v in ["new", "newer"] {
+            e.reload_module("m", &src(v)).unwrap();
+            assert_eq!(
+                run(
+                    e,
+                    "return m.current == m.players.bob, m.empty == m.current, m.current:hp()"
+                ),
+                format!("true true {v} 8")
+            );
+            assert_eq!(run(e, "return m.current.own()"), v);
+        }
+    });
+}
+
+#[test]
+fn two_tables_can_become_one() {
+    both(|e| {
+        e.add_module(
+            "m",
+            "return {
+                 a = { n = 0, f = function() return 'a' end },
+                 b = { n = 0, f = function() return 'b' end },
+             }",
+        );
+        run(e, "m = require('m') a, b = m.a, m.b a.n = 1 b.n = 2");
+        e.reload_module(
+            "m",
+            "local t = { n = 0, f = function() return 'new' end } return { a = t, b = t }",
+        )
+        .unwrap();
+        // a handle to either runs the new code and still has its own state
+        assert_eq!(
+            run(e, "return m.a == m.b, a.f(), b.f(), a.n, b.n"),
+            "true new new 1 2"
+        );
+    });
+}
