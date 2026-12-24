@@ -3961,7 +3961,7 @@ impl Vm {
             }
             let base = f.base();
             let code: &[Instr] = &f.cl.proto.code;
-            let cache = &f.cl.proto.cache;
+            let cache = f.cl.proto.cache.slots(code.len());
             let k: &[Value] = &f.cl.constants;
             let mut pc = f.pc();
             // the frame's registers, taken again after anything below that
@@ -4171,7 +4171,7 @@ impl Vm {
                             regs!()[a] = Self::env_get(&self.heap, &self.globals, env, name);
                             continue;
                         }
-                        let hint = cache.slot(at, code.len());
+                        let hint = &cache[at];
                         regs!()[a] = match self.globals.get_index(hint.get() as usize) {
                             Some((&key, &v)) if key == name => v,
                             _ => match self.globals.get_full(&name) {
@@ -4204,7 +4204,7 @@ impl Vm {
                     Op::GetImport => {
                         // `pc` is on the DATA word already
                         let field = k[code[pc].sax() as usize];
-                        let slot = cache.slot(at, code.len()).get();
+                        let slot = cache[at].get();
                         match self.imports.get(slot.wrapping_sub(1) as usize) {
                             Some(import)
                                 if import.epoch == self.globals_epoch
@@ -4468,8 +4468,11 @@ impl Vm {
                         match obj {
                             Value::Table(t) => {
                                 let table = self.heap.table(t);
-                                let v = table.get(key);
-                                if v == Value::Nil && table.meta().is_some() {
+                                let v = match table.element(key) {
+                                    Some(v) => v,
+                                    None => table.get(key),
+                                };
+                                if v.is_nil() && table.meta().is_some() {
                                     index_slow!(obj, key);
                                 }
                                 regs!()[a] = v;
@@ -4479,12 +4482,18 @@ impl Vm {
                     }
                     Op::GetField => {
                         let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
+                        {
+                            regs!()[a] = v;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 let table = self.heap.table(t);
                                 let mut v = table.get_str_hinted(s, hint);
-                                if v == Value::Nil
+                                if v.is_nil()
                                     && let Some(m) = table.meta()
                                 {
                                     match meta::class_lookup(&self.heap, &self.events, m, s) {
@@ -4500,6 +4509,9 @@ impl Vm {
                     Op::SetTable => {
                         let (obj, key, v) = (regs!()[a], regs!()[b], regs!()[c]);
                         match obj {
+                            Value::Table(t)
+                                if self.heap.table(t).meta().is_none()
+                                    && self.heap.table_mut(t).set_element(key, v) => {}
                             Value::Table(t) if self.heap.table(t).meta().is_none() => {
                                 if let Err(e) = self.heap.with_table(t, |tbl| tbl.set(key, v)) {
                                     fail!(at, "{}", e.message());
@@ -4517,9 +4529,17 @@ impl Vm {
                     Op::SetField => {
                         let (obj, key) = (regs!()[a], k[ins.b() as usize]);
                         let v = regs!()[c];
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && !v.is_nil()
+                            && let Some(slot) =
+                                self.heap.table_mut(t).cached_mut(s, cache[at].get())
+                        {
+                            *slot = v;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 if !self.heap.table_mut(t).set_existing_str(s, v, hint) {
                                     if self.heap.table(t).meta().is_some() {
                                         sync!();
@@ -4543,9 +4563,16 @@ impl Vm {
                     }
                     Op::SelfOp => {
                         let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
+                        {
+                            regs!()[a] = v;
+                            regs!()[a + 1] = obj;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 let table = self.heap.table(t);
                                 let mut method = table.get_str_hinted(s, hint);
                                 let class_method = match (method, table.meta()) {
@@ -4567,25 +4594,21 @@ impl Vm {
                                 regs!()[a + 1] = obj;
                             }
                             // a match instead of an `if let` guard, those need a newer Rust than the MSRV
-                            (Value::UserData(u), Value::String(s)) => match ud_method(
-                                &self.heap,
-                                &self.ud_types,
-                                u,
-                                s,
-                                cache.slot(at, code.len()),
-                            ) {
-                                Some(m) => {
-                                    regs!()[a] = m;
-                                    regs!()[a + 1] = obj;
+                            (Value::UserData(u), Value::String(s)) => {
+                                match ud_method(&self.heap, &self.ud_types, u, s, &cache[at]) {
+                                    Some(m) => {
+                                        regs!()[a] = m;
+                                        regs!()[a + 1] = obj;
+                                    }
+                                    None => {
+                                        sync!();
+                                        self.stack[base + a + 1] = obj;
+                                        self.index_meta(f, at, obj, key, base + a)?;
+                                        gc!();
+                                        continue 'frame;
+                                    }
                                 }
-                                None => {
-                                    sync!();
-                                    self.stack[base + a + 1] = obj;
-                                    self.index_meta(f, at, obj, key, base + a)?;
-                                    gc!();
-                                    continue 'frame;
-                                }
-                            },
+                            }
                             _ => {
                                 sync!();
                                 self.stack[base + a + 1] = obj;
@@ -4675,7 +4698,7 @@ impl Vm {
                         }
                     }
                     Op::TForLoop => {
-                        if regs!()[a + 3] != Value::Nil {
+                        if !regs!()[a + 3].is_nil() {
                             charge!(at, ins.sbx().unsigned_abs());
                             regs!()[a + 2] = regs!()[a + 3];
                             pc = offset(pc, ins.sbx() as i32);

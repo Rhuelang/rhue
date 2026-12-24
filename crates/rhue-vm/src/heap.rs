@@ -375,6 +375,13 @@ impl<T> Default for Slab<T> {
     }
 }
 
+/// Out of line, so looking up a handle is one compare in the dispatch loop.
+#[cold]
+#[inline(never)]
+fn stale(what: &str) -> ! {
+    panic!("stale {what} handle (a VM or GC bug)")
+}
+
 impl<T> Slab<T> {
     fn alloc(&mut self, value: T) -> (u32, u32) {
         match self.free.pop() {
@@ -395,12 +402,12 @@ impl<T> Slab<T> {
         }
     }
 
-    fn get(&self, index: u32, generation: u32, what: &str) -> &T {
+    #[inline]
+    fn get(&self, index: u32, generation: u32, what: &'static str) -> &T {
         let slot = &self.slots[index as usize];
-        assert_eq!(
-            slot.generation, generation,
-            "stale {what} handle (a VM or GC bug)"
-        );
+        if slot.generation != generation {
+            stale(what);
+        }
         slot.value.as_ref().expect("live slot")
     }
 
@@ -414,12 +421,12 @@ impl<T> Slab<T> {
         }
     }
 
-    fn get_mut(&mut self, index: u32, generation: u32, what: &str) -> &mut T {
+    #[inline]
+    fn get_mut(&mut self, index: u32, generation: u32, what: &'static str) -> &mut T {
         let slot = &mut self.slots[index as usize];
-        assert_eq!(
-            slot.generation, generation,
-            "stale {what} handle (a VM or GC bug)"
-        );
+        if slot.generation != generation {
+            stale(what);
+        }
         slot.value.as_mut().expect("live slot")
     }
 
@@ -941,6 +948,7 @@ impl Heap {
         TableRef { index, generation }
     }
 
+    #[inline]
     pub fn table(&self, r: TableRef) -> &Table {
         self.tables.get(r.index, r.generation, "table")
     }
@@ -984,6 +992,7 @@ impl Heap {
         FnRef { index, generation }
     }
 
+    #[inline]
     pub fn function(&self, r: FnRef) -> &Function {
         self.functions.get(r.index, r.generation, "function")
     }

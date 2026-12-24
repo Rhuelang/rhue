@@ -147,6 +147,7 @@ fn frozen() -> Result<(), KeyError> {
     clippy::cast_possible_truncation,
     reason = "array indices are checked against the array's length first"
 )]
+#[inline]
 fn array_index(v: Value) -> Option<usize> {
     match v {
         Value::Number(n)
@@ -321,6 +322,65 @@ impl Table {
         }
     }
 
+    /// The value at `hint`, if that's where string key `key` is and it isn't
+    /// nil. Only the cache hit in a small hash part, short enough to go right
+    /// in the dispatch loop.
+    #[inline]
+    pub(crate) fn cached(&self, key: StrRef, hint: u32) -> Option<Value> {
+        if let HashPart::Small(v) = &self.hash
+            && let Some((Key::String(found), v)) = v.get(hint as usize)
+            && *found == key
+            && !v.is_nil()
+        {
+            return Some(*v);
+        }
+        None
+    }
+
+    /// The slot [`cached`](Self::cached) reads, to write a value that isn't nil
+    /// into (so nothing about the table changes besides that).
+    #[inline]
+    pub(crate) fn cached_mut(&mut self, key: StrRef, hint: u32) -> Option<&mut Value> {
+        if !self.frozen
+            && let HashPart::Small(v) = &mut self.hash
+            && let Some((Key::String(found), v)) = v.get_mut(hint as usize)
+            && *found == key
+            && !v.is_nil()
+        {
+            return Some(v);
+        }
+        None
+    }
+
+    /// The array element at `key`, if there is one.
+    #[inline]
+    pub(crate) fn element(&self, key: Value) -> Option<Value> {
+        self.array.get(array_index(key)? - 1).copied()
+    }
+
+    /// Overwrites an array element, or appends one there's room for already.
+    /// Neither changes how many bytes the table counts as. `false` changes
+    /// nothing and means use [`set`](Self::set).
+    #[inline]
+    pub(crate) fn set_element(&mut self, key: Value, value: Value) -> bool {
+        if self.frozen || value.is_nil() {
+            return false;
+        }
+        let Some(i) = array_index(key) else {
+            return false;
+        };
+        if let Some(slot) = self.array.get_mut(i - 1) {
+            *slot = value;
+            return true;
+        }
+        let n = self.array.len();
+        if i == n + 1 && n < self.array.capacity() && self.hash.len() == 0 {
+            self.array.push(value);
+            return true;
+        }
+        false
+    }
+
     /// `t[key] = value` for a string key that's already in the hash part (a
     /// tombstone counts), using and updating `hint`. Returns `false` and
     /// changes nothing when the key isn't there, then the caller does a full
@@ -351,10 +411,10 @@ impl Table {
         };
         let has_meta = self.meta.is_some();
         let (_, slot) = self.hash.get_index_mut(at).expect("index just found");
-        if has_meta && *slot == Value::Nil {
+        if has_meta && slot.is_nil() {
             return false;
         }
-        match (*slot == Value::Nil, value == Value::Nil) {
+        match (slot.is_nil(), value.is_nil()) {
             (false, true) => self.tombstones += 1,
             (true, false) => self.tombstones -= 1,
             _ => {}
@@ -382,14 +442,14 @@ impl Table {
             let n = self.array.len();
             if i <= n {
                 self.array[i - 1] = value;
-                if i == n && value == Value::Nil {
+                if i == n && value.is_nil() {
                     while self.array.last() == Some(&Value::Nil) {
                         self.array.pop();
                     }
                 }
                 return Ok(());
             }
-            if i == n + 1 && value != Value::Nil {
+            if i == n + 1 && !value.is_nil() {
                 // appending to a plain list, nothing in the hash to clean up
                 if self.hash.len() == 0 {
                     self.array.push(value);
@@ -420,14 +480,14 @@ impl Table {
     fn set_hash(&mut self, k: Key, value: Value) {
         match self.hash.get_mut(&k) {
             Some(slot) => {
-                match (*slot == Value::Nil, value == Value::Nil) {
+                match (slot.is_nil(), value.is_nil()) {
                     (false, true) => self.tombstones += 1,
                     (true, false) => self.tombstones -= 1,
                     _ => {}
                 }
                 *slot = value;
             }
-            None if value == Value::Nil => {}
+            None if value.is_nil() => {}
             None => {
                 if self.tombstones > 8 && self.tombstones * 2 > self.hash.len() {
                     self.hash.retain(|_, v| *v != Value::Nil);
@@ -440,7 +500,7 @@ impl Table {
 
     /// `n` copies of `value` at `1..=n` (`table.create`).
     pub fn filled(n: usize, value: Value) -> Self {
-        if value == Value::Nil {
+        if value.is_nil() {
             return Table::with_capacity(n, 0);
         }
         Table {
