@@ -4721,7 +4721,7 @@ impl Vm {
                         let (obj, key, v) = (regs!()[a], regs!()[b], regs!()[c]);
                         match obj {
                             Value::Table(t) if self.heap.table(t).meta().is_none() => {
-                                if let Err(e) = self.heap.with_table(t, |tbl| tbl.set(key, v)) {
+                                if let Err(e) = self.heap.set_growing(t, key, v) {
                                     fail!(at, "{}", e.message());
                                 }
                                 gc!();
@@ -4839,11 +4839,10 @@ impl Vm {
                             fail!(at, "SETLIST target is not a table")
                         };
                         let values = &self.stack[base + a + 1..base + a + 1 + count];
-                        self.heap.with_table(t, |tbl| {
-                            for (i, &v) in values.iter().enumerate() {
-                                let _ = tbl.set(Value::Number((start + i + 1) as f64), v);
-                            }
-                        });
+                        // a table that's still being made isn't frozen
+                        let _ = self
+                            .heap
+                            .with_table(t, |tbl| tbl.set_run(start as i64 + 1, values));
                         refresh!();
                         gc!();
                     }

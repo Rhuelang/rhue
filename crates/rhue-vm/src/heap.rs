@@ -25,7 +25,7 @@ use rhue_bytecode::Proto;
 
 use crate::closures::SpareClosures;
 use crate::hashpart::Spare;
-use crate::table::{Table, WEAK_KEYS, WEAK_VALUES};
+use crate::table::{KeyError, Table, WEAK_KEYS, WEAK_VALUES};
 use crate::{EnvName, FxHashMap};
 use crate::{NativeCtx, NativeError, Value};
 
@@ -1030,6 +1030,31 @@ impl Heap {
         let result = f(t);
         let after = t.bytes();
         self.bytes = (self.bytes + after).saturating_sub(before);
+        result
+    }
+
+    /// A table for `table.create`, not in the heap yet.
+    pub(crate) fn filled_table(&mut self, n: usize, value: Value) -> Table {
+        Table::filled_from(n, value, &mut self.spare)
+    }
+
+    /// `t[key] = value` with no metamethods, for tables a script is filling up.
+    pub(crate) fn set_growing(
+        &mut self,
+        r: TableRef,
+        key: Value,
+        value: Value,
+    ) -> Result<(), KeyError> {
+        if self.marking {
+            self.table_barrier(r);
+        }
+        let t = self.tables.get_mut(r.index, r.generation, "table");
+        let before = t.bytes();
+        if !value.is_nil() {
+            t.grow_into(key, &mut self.spare);
+        }
+        let result = t.set(key, value);
+        self.bytes = (self.bytes + t.bytes()).saturating_sub(before);
         result
     }
 

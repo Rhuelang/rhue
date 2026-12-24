@@ -842,8 +842,9 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = writable_arg(ctx, args, 0, "insert")?;
     match args.len() {
         2 => {
+            let end = Value::Number((ctx.heap().table(t).len() + 1) as f64);
             ctx.heap_mut()
-                .with_table(t, |tbl| tbl.push(args[1]))
+                .set_growing(t, end, args[1])
                 .map_err(|e| NativeError::Message(e.message().into()))?;
         }
         3 => {
@@ -1065,7 +1066,8 @@ fn table_create(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let v = args.get(1).copied().unwrap_or(Value::Nil);
     ctx.reserve(n as usize * 16)?;
     ctx.charge(n as u64 / 16)?;
-    Ok(smallvec![ctx.new_table(Table::filled(n as usize, v))])
+    let t = ctx.heap_mut().filled_table(n as usize, v);
+    Ok(smallvec![ctx.new_table(t)])
 }
 
 /// `table.move(a1, f, e, t, a2?)`: `a2[t..] = a1[f..=e]`, raw, as if it went

@@ -862,3 +862,34 @@ fn loops_put_up_with_the_table_changing() {
         }
     });
 }
+
+#[test]
+fn arrays_from_reused_memory_start_clean() {
+    each(|e| {
+        // every way to make one, growing through a few sizes, with enough of
+        // them that the collector hands storage back
+        let src = "
+            local bad = 0
+            local function check(t, n)
+                if #t ~= n or t[n + 1] ~= nil or next(t, if n > 0 then n else nil) ~= nil then bad += 1 end
+                for i = 1, n do if t[i] ~= i then bad += 1 end end
+            end
+            for round = 1, 400 do
+                local n = round % 40
+                local a, b, c = {}, {}, table.create(n)
+                for i = 1, n do a[i] = i table.insert(b, i) c[i] = i end
+                check(a, n) check(b, n) check(c, n)
+                check({ 1, 2, 3 }, 3) check({ table.unpack(a) }, n) check(table.create(n), 0)
+                local full = table.create(n, 7)
+                if #full ~= n or full[n + 1] ~= nil or (n > 0 and full[n] ~= 7) then bad += 1 end
+            end
+            -- holes and nils in a constructor
+            local h = { nil, 2, nil, 4, nil }
+            local n = 0
+            for _ in h do n += 1 end
+            local frozen = table.freeze({ 1, 2, 3, 4 })
+            local ok = pcall(function() frozen[5] = 5 end)
+            return bad, n, h[2], h[4], h[5], ok, #frozen";
+        assert_eq!(eval_str(e, src), "0 2 2 4 nil false 4");
+    });
+}

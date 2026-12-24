@@ -24,11 +24,34 @@ pub enum HashPart {
 /// every size is full.
 const SPARE_ENTRIES: usize = 8192;
 
-/// Storage of small hash parts from collected tables, for new tables to use.
-/// Scripts that make lots of small objects would spend a good part of their
+/// The longest array part that gets kept.
+const ARRAY_MAX: usize = 128;
+
+/// How many values the kept arrays have room for between them, 2 MB of them.
+const SPARE_VALUES: usize = 131_072;
+
+/// Storage of small tables that got collected, for new ones to use. Scripts
+/// that make lots of small objects and arrays would spend a good part of their
 /// time in `malloc` and `free` otherwise.
-#[derive(Debug, Default)]
-pub struct Spare([Vec<Vec<(Key, Value)>>; SMALL_MAX]);
+#[derive(Debug)]
+pub struct Spare {
+    /// By capacity, starting at 1.
+    hashes: [Vec<Vec<(Key, Value)>>; SMALL_MAX],
+    /// Same.
+    arrays: [Vec<Vec<Value>>; ARRAY_MAX],
+    /// How many values `arrays` has room for.
+    values: usize,
+}
+
+impl Default for Spare {
+    fn default() -> Self {
+        Spare {
+            hashes: Default::default(),
+            arrays: [const { Vec::new() }; ARRAY_MAX],
+            values: 0,
+        }
+    }
+}
 
 impl Spare {
     /// An empty vector with room for `capacity` entries (up to `SMALL_MAX`).
@@ -36,7 +59,7 @@ impl Spare {
     fn take(&mut self, capacity: usize) -> Vec<(Key, Value)> {
         capacity
             .checked_sub(1)
-            .and_then(|i| self.0[i].pop())
+            .and_then(|i| self.hashes[i].pop())
             .unwrap_or_else(|| Vec::with_capacity(capacity))
     }
 
@@ -44,13 +67,48 @@ impl Spare {
     #[inline]
     pub fn give(&mut self, part: &mut HashPart) {
         if let HashPart::Small(v) = part
-            && let Some(kept) = v.capacity().checked_sub(1).and_then(|i| self.0.get_mut(i))
+            && let Some(kept) = v
+                .capacity()
+                .checked_sub(1)
+                .and_then(|i| self.hashes.get_mut(i))
             && kept.len() < SPARE_ENTRIES / v.capacity()
         {
             let mut v = std::mem::take(v);
             v.clear();
             kept.push(v);
         }
+    }
+
+    /// An empty array part with room for exactly `capacity` values, if there's
+    /// one.
+    #[inline]
+    pub fn take_array(&mut self, capacity: usize) -> Option<Vec<Value>> {
+        let array = self.arrays.get_mut(capacity.checked_sub(1)?)?.pop()?;
+        self.values -= capacity;
+        Some(array)
+    }
+
+    /// Keeps `array`'s storage if it's a small one and there's room.
+    #[inline]
+    pub fn give_array(&mut self, array: &mut Vec<Value>) {
+        if let Some(kept) = array
+            .capacity()
+            .checked_sub(1)
+            .and_then(|i| self.arrays.get_mut(i))
+            && self.values + array.capacity() <= SPARE_VALUES
+        {
+            self.values += array.capacity();
+            let mut array = std::mem::take(array);
+            array.clear();
+            kept.push(array);
+        }
+    }
+
+    /// How many arrays with room for `capacity` values are kept, and how many
+    /// values all of them have room for.
+    #[cfg(test)]
+    pub fn arrays(&self, capacity: usize) -> (usize, usize) {
+        (self.arrays[capacity - 1].len(), self.values)
     }
 }
 
@@ -202,5 +260,34 @@ mod tests {
         h.retain(|_, v| *v != Value::Number(3.0));
         assert_eq!(h.len(), 19);
         assert_eq!(h.get_index_of(&k(4)), Some(3));
+    }
+
+    #[test]
+    fn small_arrays_get_kept_up_to_a_limit() {
+        let mut spare = Spare::default();
+        // nothing to keep, and too long to keep
+        spare.give_array(&mut Vec::new());
+        spare.give_array(&mut Vec::with_capacity(ARRAY_MAX + 1));
+        assert_eq!(spare.arrays(ARRAY_MAX), (0, 0));
+        assert!(spare.take_array(0).is_none());
+        assert!(spare.take_array(ARRAY_MAX + 1).is_none());
+
+        let mut used = Vec::with_capacity(4);
+        used.push(Value::Number(1.0));
+        spare.give_array(&mut used);
+        assert_eq!((used.capacity(), spare.arrays(4)), (0, (1, 4)));
+        // only that exact size, and empty
+        assert!(spare.take_array(3).is_none());
+        let back = spare.take_array(4).unwrap();
+        assert_eq!((back.len(), back.capacity()), (0, 4));
+        assert_eq!(spare.arrays(4), (0, 0));
+
+        let most = SPARE_VALUES / ARRAY_MAX;
+        for _ in 0..most + 10 {
+            spare.give_array(&mut Vec::with_capacity(ARRAY_MAX));
+        }
+        assert_eq!(spare.arrays(ARRAY_MAX), (most, SPARE_VALUES));
+        spare.give_array(&mut Vec::with_capacity(1));
+        assert_eq!(spare.arrays(1), (0, SPARE_VALUES));
     }
 }
