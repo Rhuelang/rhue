@@ -14,6 +14,8 @@
 //! a call, nest as deep as calls, and can yield. Only `__iter`, `__tostring`
 //! (and metamethods reached from natives) still run nested.
 
+use std::cell::Cell;
+
 use smallvec::SmallVec;
 
 use crate::coroutine::Pending;
@@ -116,28 +118,41 @@ impl Events {
     }
 }
 
-/// `t[key]` for a string key when `t`'s metatable has an `__index` *table* with
-/// no metatable of its own (the usual class). The one lookup the dispatch loop
-/// does inline. `None` means take the slow path. It's a free function so it
-/// only borrows the heap and the event names.
-#[inline]
+/// What `t[key]` finds through `meta`, `t`'s metatable, going through any
+/// `__index` *tables* (classes and what they inherit from). `None` means take
+/// the slow path, something in there isn't a table. `hint` ends up at the
+/// key's position in the class that had it, so calling the same method again
+/// doesn't search for it.
+///
+/// It's a free function so it only borrows the heap and the event names. Out
+/// of line, inlining it makes every other instruction in the loop slower.
+#[inline(never)]
 pub(crate) fn class_lookup(
     heap: &crate::Heap,
     events: &Events,
     meta: TableRef,
     key: StrRef,
+    hint: &Cell<u32>,
 ) -> Option<Value> {
-    match heap.table(meta).get_str(events.get(Event::Index)) {
-        Value::Table(class) => {
-            let class = heap.table(class);
-            match class.get_str(key) {
-                Value::Nil if class.meta().is_some() => None,
-                v => Some(v),
+    let mut meta = meta;
+    for _ in 0..MAX_CHAIN {
+        match heap.table(meta).index_field(events.get(Event::Index)) {
+            Value::Table(class) => {
+                let class = heap.table(class);
+                let v = class.get_str_hinted(key, hint);
+                if !v.is_nil() {
+                    return Some(v);
+                }
+                match class.meta() {
+                    Some(m) => meta = m,
+                    None => return Some(Value::Nil),
+                }
             }
+            Value::Nil => return Some(Value::Nil),
+            _ => return None,
         }
-        Value::Nil => Some(Value::Nil),
-        _ => None,
     }
+    None
 }
 
 impl Vm {
@@ -282,7 +297,10 @@ impl Vm {
                         return found(self, v);
                     }
                     match table.meta() {
-                        Some(m) => self.heap.table(m).get_str(self.events.get(Event::Index)),
+                        Some(m) => self
+                            .heap
+                            .table(m)
+                            .index_field(self.events.get(Event::Index)),
                         None => return found(self, Value::Nil),
                     }
                 }

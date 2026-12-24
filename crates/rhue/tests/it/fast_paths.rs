@@ -609,3 +609,88 @@ fn reused_closures_with_variables_on_a_paused_stack() {
         assert_eq!(eval_str(e, src), "0");
     });
 }
+
+// ─ Class Lookups ─────────────────────────────────────────────────────────────
+
+/// One call site and one field read, while what they find keeps moving.
+#[test]
+fn class_lookups_notice_when_things_move() {
+    each(|e| {
+        let src = "
+            local Base = { name = 'base' }
+            Base.__index = Base
+            function Base.who() return 'base' end
+            local Class = setmetatable({}, Base)
+            Class.__index = Class
+            local o = setmetatable({ a = 1 }, Class)
+            local out = {}
+            local function look() out[#out + 1] = o:who() .. '/' .. tostring(o.name) end
+            local function twice() look() look() end
+
+            twice()                                         -- inherited
+            function Class.who() return 'class' end
+            Class.name = 'class'
+            twice()                                         -- overridden
+            o.who = function() return 'own' end
+            o.name = 'own'
+            twice()                                         -- on the object
+            o.who, o.name = nil, nil
+            twice()                                         -- gone again
+            Class.who, Class.name = nil, nil
+            twice()                                         -- back to the parent
+            for i = 1, 20 do Base['m' .. i] = i end
+            twice()                                         -- the parent grew
+            Class.__index = { who = function() return 'other' end }
+            twice()                                         -- another class
+            Class.__index = function(_, k) return if k == 'who' then function() return 'fn' end else k end
+            twice()                                         -- a function
+            Class.__index = setmetatable({}, { __index = function(_, k)
+                return if k == 'who' then function() return 'deep' end else k
+            end })
+            twice()                                         -- a function further up
+            Class.__index = Base
+            setmetatable(Class, nil)
+            twice()
+            setmetatable(o, { x = 1, y = 2, __index = Base })
+            twice()                                         -- `__index` somewhere else
+            return table.concat(out, ' ')";
+        let twice = |s: &str| format!("{s} {s}");
+        let want = [
+            "base/base",
+            "class/class",
+            "own/own",
+            "class/class",
+            "base/base",
+            "base/base",
+            "other/nil",
+            "fn/name",
+            "deep/name",
+            "base/base",
+            "base/base",
+        ];
+        assert_eq!(eval_str(e, src), want.map(twice).join(" "));
+    });
+}
+
+#[test]
+fn class_lookups_that_find_nothing() {
+    each(|e| {
+        let src = "
+            local a, b = {}, {}
+            a.__index, b.__index = b, a
+            setmetatable(a, a) setmetatable(b, b)
+            local loop = select(2, pcall(function() return setmetatable({}, a).nope end))
+            local none = setmetatable({}, { __add = 1 }).nope
+            local C = setmetatable({}, { __index = {} })
+            C.__index = C
+            local missing = select(2, pcall(function() return setmetatable({}, C):nope() end))
+            return loop, none, missing";
+        let out = eval_str(e, src);
+        assert!(
+            out.contains("'__index' chain too long; possible loop"),
+            "{out}"
+        );
+        assert!(out.contains(" nil "), "{out}");
+        assert!(out.contains("attempt to call a nil value"), "{out}");
+    });
+}
