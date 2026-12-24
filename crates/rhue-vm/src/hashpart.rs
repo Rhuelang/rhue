@@ -20,6 +20,48 @@ pub enum HashPart {
     Large(FxIndexMap<Key, Value>),
 }
 
+/// How many [`Spare`] keeps of each size, about 1 MB if every size is full.
+const SPARE_MAX: usize = 1024;
+
+/// Storage of small hash parts from collected tables, for new tables to use.
+/// Scripts that make lots of small objects would spend a good part of their
+/// time in `malloc` and `free` otherwise.
+#[derive(Debug, Default)]
+pub struct Spare([Vec<Vec<(Key, Value)>>; SMALL_MAX]);
+
+impl Spare {
+    /// An empty vector with room for `capacity` entries (up to `SMALL_MAX`).
+    #[inline]
+    fn take(&mut self, capacity: usize) -> Vec<(Key, Value)> {
+        capacity
+            .checked_sub(1)
+            .and_then(|i| self.0[i].pop())
+            .unwrap_or_else(|| Vec::with_capacity(capacity))
+    }
+
+    /// [`HashPart::with_capacity`], with storage from here when there's some.
+    #[inline]
+    pub fn part(&mut self, capacity: usize) -> HashPart {
+        if capacity <= SMALL_MAX {
+            HashPart::Small(self.take(capacity))
+        } else {
+            HashPart::with_capacity(capacity)
+        }
+    }
+
+    /// Keeps `part`'s storage if it's a small one and there's room.
+    #[inline]
+    pub fn give(&mut self, part: HashPart) {
+        if let HashPart::Small(mut v) = part
+            && let Some(kept) = v.capacity().checked_sub(1).and_then(|i| self.0.get_mut(i))
+            && kept.len() < SPARE_MAX
+        {
+            v.clear();
+            kept.push(v);
+        }
+    }
+}
+
 impl Default for HashPart {
     fn default() -> Self {
         HashPart::Small(Vec::new())
@@ -92,10 +134,14 @@ impl HashPart {
 
     /// A part holding `keys` (all different) with nil values, with room for
     /// `capacity` entries.
-    pub fn with_nil_keys(capacity: usize, keys: impl ExactSizeIterator<Item = Key>) -> Self {
+    pub fn with_nil_keys(
+        capacity: usize,
+        keys: impl ExactSizeIterator<Item = Key>,
+        spare: &mut Spare,
+    ) -> Self {
         let capacity = capacity.max(keys.len());
         if capacity <= SMALL_MAX {
-            let mut v = Vec::with_capacity(capacity);
+            let mut v = spare.take(capacity);
             v.extend(keys.map(|k| (k, Value::Nil)));
             HashPart::Small(v)
         } else {

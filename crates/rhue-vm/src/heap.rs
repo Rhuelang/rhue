@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use rhue_bytecode::Proto;
 
+use crate::hashpart::Spare;
 use crate::table::{Table, WEAK_KEYS, WEAK_VALUES};
 use crate::{EnvName, FxHashMap};
 use crate::{NativeCtx, NativeError, Value};
@@ -607,6 +608,8 @@ pub struct Heap {
     strings: Slab<StrData>,
     interned: InternTable,
     tables: Slab<Table>,
+    /// Storage from collected tables, not part of `bytes`.
+    spare: Spare,
     functions: Slab<Function>,
     userdata: Slab<UserData>,
     threads: Slab<Thread>,
@@ -672,6 +675,7 @@ impl Default for Heap {
             strings: Slab::default(),
             interned: InternTable::default(),
             tables: Slab::default(),
+            spare: Spare::default(),
             functions: Slab::default(),
             userdata: Slab::default(),
             threads: Slab::default(),
@@ -938,6 +942,24 @@ impl Heap {
     }
 
     // ─ Tables ────────────────────────────────────────────────────────────────
+
+    /// A new table with room for `array` and `hash` entries.
+    pub(crate) fn new_table(&mut self, array: usize, hash: usize) -> TableRef {
+        let table = Table::reusing(array, hash, &mut self.spare);
+        self.alloc_table(table)
+    }
+
+    /// A new table from a constructor's template (see
+    /// [`Table::from_template`]).
+    pub(crate) fn new_from_template(
+        &mut self,
+        array: usize,
+        hash: usize,
+        keys: impl ExactSizeIterator<Item = StrRef>,
+    ) -> TableRef {
+        let table = Table::from_template(array, hash, keys, &mut self.spare);
+        self.alloc_table(table)
+    }
 
     pub fn alloc_table(&mut self, table: Table) -> TableRef {
         self.bytes += table.bytes();
@@ -1478,9 +1500,14 @@ impl Heap {
                             interned.remove(&s);
                         })
                 }
-                1 => self
-                    .tables
-                    .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| freed_bytes += t.bytes()),
+                1 => {
+                    let spare = &mut self.spare;
+                    self.tables
+                        .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| {
+                            freed_bytes += t.bytes();
+                            t.recycle(spare);
+                        })
+                }
                 2 => self
                     .functions
                     .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {

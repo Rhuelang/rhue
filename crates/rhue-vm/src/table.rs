@@ -18,7 +18,7 @@
 
 use std::cell::Cell;
 
-use crate::hashpart::HashPart;
+use crate::hashpart::{HashPart, Spare};
 
 use crate::Value;
 use crate::heap::{BufRef, FnRef, StrRef, TableRef, ThreadRef, UdRef};
@@ -190,22 +190,40 @@ impl Table {
         }
     }
 
+    /// [`with_capacity`](Self::with_capacity), with storage from a collected
+    /// table when there's some.
+    pub(crate) fn reusing(array: usize, hash: usize, spare: &mut Spare) -> Self {
+        Table {
+            array: Vec::with_capacity(array),
+            hash: spare.part(hash),
+            tombstones: 0,
+            meta: None,
+            frozen: false,
+        }
+    }
+
     /// A table shaped by a constructor's template (`DUPTABLE`): room for
     /// `array` and `hash` entries, with `keys` already there as tombstones
     /// (nil), in order. The keys have to be distinct.
     #[inline(never)]
-    pub fn from_template(
+    pub(crate) fn from_template(
         array: usize,
         hash: usize,
         keys: impl ExactSizeIterator<Item = StrRef>,
+        spare: &mut Spare,
     ) -> Self {
         Table {
             array: Vec::with_capacity(array),
             tombstones: keys.len(),
-            hash: HashPart::with_nil_keys(hash, keys.map(Key::String)),
+            hash: HashPart::with_nil_keys(hash, keys.map(Key::String), spare),
             meta: None,
             frozen: false,
         }
+    }
+
+    /// Gives the hash part's storage back once the table's been collected.
+    pub(crate) fn recycle(self, spare: &mut Spare) {
+        spare.give(self.hash);
     }
 
     /// The metatable, if one is set.

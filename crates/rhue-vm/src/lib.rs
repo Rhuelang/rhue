@@ -4462,9 +4462,7 @@ impl Vm {
                     }
 
                     Op::NewTable => {
-                        let t = self
-                            .heap
-                            .alloc_table(Table::with_capacity(ins.b() as usize, ins.c() as usize));
+                        let t = self.heap.new_table(ins.b() as usize, ins.c() as usize);
                         regs!()[a] = Value::Table(t);
                         gc!();
                     }
@@ -4474,8 +4472,10 @@ impl Vm {
                             Value::String(s) => s,
                             _ => unreachable!("the verifier checks template keys are strings"),
                         });
-                        let table = Table::from_template(t.array as usize, t.hash as usize, keys);
-                        regs!()[a] = Value::Table(self.heap.alloc_table(table));
+                        let t =
+                            self.heap
+                                .new_from_template(t.array as usize, t.hash as usize, keys);
+                        regs!()[a] = Value::Table(t);
                         gc!();
                     }
                     Op::GetTable => {
