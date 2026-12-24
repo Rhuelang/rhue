@@ -143,6 +143,17 @@ fn verify_one(proto: &Proto, is_main: bool) -> Result<(), VerifyError> {
             ));
         }
     }
+    let mut from = 0;
+    for call in &proto.inlined {
+        if call.start_pc < from || call.start_pc > call.end_pc || call.end_pc as usize > code.len()
+        {
+            return Err(fail(
+                None,
+                format!("has bad debug info for inlined `{}`", call.display_name()),
+            ));
+        }
+        from = call.end_pc;
+    }
     match code.last().and_then(|i| i.op()) {
         Some(Op::Return | Op::Jmp) => {}
         _ => return Err(fail(None, "doesn't end with RETURN or JMP".into())),

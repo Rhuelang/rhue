@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use smallvec::{SmallVec, smallvec};
 
+use crate::debug::Spot;
 use crate::heap::{Function, ThreadRef};
 use crate::stdlib::{bad_arg, num, text_arg};
 use crate::{Frame, NativeCtx, NativeError, Rets, RuntimeError, TRACE_COST, TraceEntry, Value, Vm};
@@ -63,13 +64,7 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let vm = ctx.vm();
     let mut entries: Vec<TraceEntry> = Vec::new();
     for f in frames(vm, thread) {
-        entries.push(TraceEntry {
-            function: Vm::name_of(f),
-            name: Vm::plain_name_of(f),
-            span: Vm::span_of(f, f.pc().saturating_sub(1)),
-            source: vm.source_of(&f.cl),
-        });
-        entries.extend(vm.trail_trace(f));
+        entries.extend(vm.frame_trace(f, f.pc().saturating_sub(1)));
     }
     // same as what an error's traceback costs
     vm.spend(entries.len() as u64 * TRACE_COST);
@@ -175,19 +170,31 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 let index = if own { level - 1 } else { level } as usize;
                 let depth = frames(vm, thread).len();
                 vm.spend(depth as u64 / 8);
-                let Some(f) = frames(vm, thread).get(index).copied() else {
+                let list = frames(vm, thread);
+                let mut spots = list.iter().flat_map(|f| {
+                    let pc = f.pc().saturating_sub(1);
+                    f.spots(pc).map(move |spot| (*f, pc, spot))
+                });
+                let Some((f, pc, spot)) = spots.nth(index) else {
                     // past the end of the stack, nothing
                     return Ok(SmallVec::new());
                 };
-                let span = Vm::span_of(f, f.pc().saturating_sub(1));
                 let proto = f.proto();
+                let inlined = match spot {
+                    Spot::Inlined(c) => Some(c),
+                    _ => None,
+                };
                 Facts {
                     source: vm.source_of(&f.cl).name.to_string(),
-                    line: f64::from(proto.source.line(span.start)),
-                    name: proto.name.as_ref().map(|n| n.to_string()),
-                    params: proto.num_params,
-                    vararg: proto.is_vararg,
-                    func: Value::Function(f.closure),
+                    line: f64::from(proto.source.line(spot.span(f, pc).start)),
+                    name: inlined
+                        .map_or(&proto.name, |c| &c.name)
+                        .as_ref()
+                        .map(|n| n.to_string()),
+                    params: inlined.map_or(proto.num_params, |c| c.num_params),
+                    vararg: inlined.is_none() && proto.is_vararg,
+                    // an inlined call never looked its function up
+                    func: inlined.map_or(Value::Function(f.closure), |_| Value::Nil),
                 }
             }
         }

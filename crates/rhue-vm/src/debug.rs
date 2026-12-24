@@ -22,7 +22,8 @@
 
 use std::rc::Rc;
 
-use rhue_common::SourceFile;
+use rhue_bytecode::{InlinedCall, LocalVar};
+use rhue_common::{SourceFile, Span};
 
 use crate::heap::Upvalue;
 use crate::{Frame, NativeError, Thrown, Value, Vm};
@@ -128,6 +129,11 @@ impl Vm {
         self.hooks.skip = None;
     }
 
+    /// Whether a debug hook is installed (also true while it runs).
+    pub fn has_debug_hook(&self) -> bool {
+        self.hooks.mask != HookMask::default()
+    }
+
     pub(crate) fn hook_mask(&self) -> HookMask {
         self.hooks.mask
     }
@@ -223,6 +229,54 @@ impl Vm {
     }
 }
 
+/// What a frame shows up as. Usually just itself, but one that's inside an
+/// inlined call looks like two: the function that got inlined, and the one it's
+/// in, waiting on it.
+#[derive(Clone, Copy)]
+pub(crate) enum Spot<'a> {
+    Own,
+    Inlined(&'a InlinedCall),
+    Around(&'a InlinedCall),
+}
+
+impl Frame {
+    /// What this frame looks like at `pc`, innermost first. A tail call leaves
+    /// nothing waiting on it, so inlined ones are alone too.
+    pub(crate) fn spots(&self, pc: usize) -> impl Iterator<Item = Spot<'_>> + use<'_> {
+        let (first, second) = match self.proto().inlined_at(pc) {
+            None => (Spot::Own, None),
+            Some(c) => (Spot::Inlined(c), (!c.tail).then_some(Spot::Around(c))),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+impl Spot<'_> {
+    /// The function's name, for hosts.
+    pub(crate) fn name(self, f: &Frame) -> String {
+        match self {
+            Spot::Inlined(c) => c.display_name().to_string(),
+            _ if f.cl.main => "<main>".to_string(),
+            _ => f.proto().display_name().to_string(),
+        }
+    }
+
+    pub(crate) fn span(self, f: &Frame, pc: usize) -> Span {
+        match self {
+            Spot::Around(c) => c.call,
+            _ => Vm::span_of(f, pc),
+        }
+    }
+
+    fn has_local(self, l: &LocalVar) -> bool {
+        match self {
+            Spot::Own => true,
+            Spot::Inlined(c) => c.contains(l.start_pc),
+            Spot::Around(c) => !c.contains(l.start_pc),
+        }
+    }
+}
+
 impl DebugCtx<'_> {
     /// The VM (to display values, read tables, ...).
     pub fn vm(&mut self) -> &mut Vm {
@@ -252,7 +306,7 @@ impl DebugCtx<'_> {
     /// Past the running thread's own frames come the ones of whatever resumed
     /// it with `coroutine.resume` or `wrap`, out to the thread the host resumed
     /// (or the main thread), same as what [`park`](Self::park) stops.
-    fn frames(&self) -> impl Iterator<Item = (&Frame, &[Value])> {
+    fn frames(&self) -> impl Iterator<Item = (&Frame, &[Value], Spot<'_>)> {
         let vm = &*self.vm;
         let mut outer = vm.resumers.iter().rev();
         let mut t = vm.current;
@@ -271,6 +325,10 @@ impl DebugCtx<'_> {
             .into_iter()
             .flat_map(|(frames, stack)| frames.iter().rev().map(move |f| (f, stack)))
             .filter(|(f, _)| !Rc::ptr_eq(&f.cl, &vm.placeholder))
+            .flat_map(|(f, stack)| {
+                f.spots(f.pc().saturating_sub(1))
+                    .map(move |spot| (f, stack, spot))
+            })
     }
 
     /// How many Lua frames are on the stack.
@@ -280,15 +338,10 @@ impl DebugCtx<'_> {
 
     /// Frame `level` (0 = the one executing).
     pub fn frame(&self, level: usize) -> Option<FrameInfo> {
-        let (f, _) = self.frames().nth(level)?;
-        let pc = f.pc().saturating_sub(1);
-        let span = f.cl.proto.spans.get(pc).copied().unwrap_or_default();
+        let (f, _, spot) = self.frames().nth(level)?;
+        let span = spot.span(f, f.pc().saturating_sub(1));
         Some(FrameInfo {
-            function: if f.cl.main {
-                "<main>".to_string()
-            } else {
-                f.cl.proto.display_name().to_string()
-            },
+            function: spot.name(f),
             source: self.vm.source_of(&f.cl),
             line: f.cl.proto.source.line(span.start),
         })
@@ -301,7 +354,7 @@ impl DebugCtx<'_> {
         reason = "pcs stay far under u32, code is capped"
     )]
     pub fn locals(&self, level: usize) -> Vec<(Rc<str>, Value)> {
-        let Some((f, stack)) = self.frames().nth(level) else {
+        let Some((f, stack, spot)) = self.frames().nth(level) else {
             return Vec::new();
         };
         let pc = f.pc().saturating_sub(1) as u32;
@@ -309,7 +362,7 @@ impl DebugCtx<'_> {
             f.cl.proto
                 .locals
                 .iter()
-                .filter(|l| l.start_pc <= pc && pc < l.end_pc)
+                .filter(|l| l.start_pc <= pc && pc < l.end_pc && spot.has_local(l))
                 .collect();
         live.iter()
             .enumerate()
@@ -326,7 +379,7 @@ impl DebugCtx<'_> {
 
     /// The upvalues of frame `level`'s function, by name.
     pub fn upvalues(&self, level: usize) -> Vec<(Rc<str>, Value)> {
-        let Some((f, _)) = self.frames().nth(level) else {
+        let Some((f, _, _)) = self.frames().nth(level) else {
             return Vec::new();
         };
         f.cl.proto

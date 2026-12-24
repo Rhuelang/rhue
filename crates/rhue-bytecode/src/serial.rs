@@ -9,7 +9,9 @@
 //!            upvalues:[kind:u8 index:u8 name:str]
 //!            locals:[name:str reg:u8 start:uv end:uv]
 //!            [templates:[array:uv hash:uv keys:[uv]]] span
-//!            (templates when flag 4 is set, flag 8 is shared closures)
+//!            [inlined:[flags:u8 [name:str] start:uv end:uv params:u8 call:span]]
+//!            (templates when flag 4 is set, flag 8 is shared closures, inlined
+//!            when flag 16 is set (8 on), its flags are 1 name and 2 tail)
 //! constant:= 0 f64 | 1 str
 //! kind    := 0 parent's upvalue | 1 register | 2 register, by value (5 on)
 //! span    := start:uv len:uv
@@ -32,7 +34,7 @@ use std::rc::Rc;
 
 use rhue_common::{SourceFile, Span};
 
-use crate::{Constant, Instr, LocalVar, Proto, TableTemplate, UpvalDesc};
+use crate::{Constant, InlinedCall, Instr, LocalVar, Proto, TableTemplate, UpvalDesc};
 
 /// The first bytes of every serialized chunk.
 pub const MAGIC: &[u8; 5] = b"\x1bRhue";
@@ -40,11 +42,12 @@ pub const MAGIC: &[u8; 5] = b"\x1bRhue";
 /// Bumped whenever the encoding or instruction set changes. Chunks from any
 /// other version get refused instead of misread. Formats 1 to 3 never shipped,
 /// so 4 is the first one any release reads.
-pub const FORMAT_VERSION: u8 = 7;
+pub const FORMAT_VERSION: u8 = 8;
 
 /// The oldest format this still reads. 5 only added an upvalue kind (captured
-/// by value), 6 an opcode (`GETIMPORT`) and 7 a constant kind (a string that
-/// isn't UTF-8), so a format 4 chunk loads as it is.
+/// by value), 6 an opcode (`GETIMPORT`), 7 a constant kind (a string that
+/// isn't UTF-8) and 8 debug info for inlined calls, so a format 4 chunk loads
+/// as it is.
 /// This only goes up in a major release.
 pub const OLDEST_FORMAT: u8 = 4;
 
@@ -208,7 +211,8 @@ impl Writer {
         let flags = p.is_vararg as u8
             | (p.name.is_some() as u8) << 1
             | (!p.templates.is_empty() as u8) << 2
-            | (p.shared as u8) << 3;
+            | (p.shared as u8) << 3
+            | (!p.inlined.is_empty() as u8) << 4;
         self.0.push(flags);
         if let Some(name) = &p.name {
             self.str(name);
@@ -274,6 +278,19 @@ impl Writer {
             }
         }
         self.span(p.span);
+        if !p.inlined.is_empty() {
+            self.uv(p.inlined.len() as u64);
+            for c in &p.inlined {
+                self.0.push(c.name.is_some() as u8 | (c.tail as u8) << 1);
+                if let Some(name) = &c.name {
+                    self.str(name);
+                }
+                self.uv(c.start_pc as u64);
+                self.uv(c.end_pc as u64);
+                self.0.push(c.num_params);
+                self.span(c.call);
+            }
+        }
     }
 }
 
@@ -361,8 +378,12 @@ impl Reader<'_> {
         }
         let text_len = rhue_common::offset(source.text.len());
         let flags = self.u8()?;
-        // flag 8 (shared closures) came with format 5
-        let known = if self.version >= 5 { 0b1111 } else { 0b111 };
+        // flag 8 (shared closures) came with format 5, 16 (inlined calls) with 8
+        let known = match self.version {
+            ..5 => 0b111,
+            5..8 => 0b1111,
+            _ => 0b1_1111,
+        };
         if flags & !known != 0 {
             return Err(self.fail("unknown prototype flags"));
         }
@@ -463,7 +484,32 @@ impl Reader<'_> {
             }
         }
         let span = self.span(text_len)?;
+        let mut inlined = Vec::new();
+        if flags & 16 != 0 {
+            let n = self.count(6)?;
+            inlined.reserve(n);
+            for _ in 0..n {
+                let flags = self.u8()?;
+                if flags & !0b11 != 0 {
+                    return Err(self.fail("unknown inlined call flags"));
+                }
+                let name = if flags & 1 != 0 {
+                    Some(self.str()?)
+                } else {
+                    None
+                };
+                inlined.push(InlinedCall {
+                    name,
+                    tail: flags & 2 != 0,
+                    start_pc: self.u32()?,
+                    end_pc: self.u32()?,
+                    num_params: self.u8()?,
+                    call: self.span(text_len)?,
+                });
+            }
+        }
         Ok(Proto {
+            inlined,
             templates,
             name,
             code,

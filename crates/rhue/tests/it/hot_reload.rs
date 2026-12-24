@@ -71,6 +71,25 @@ fn functions_swap_and_state_carries_over() {
 }
 
 #[test]
+fn inlined_helpers_swap_too() {
+    // `M.get` has `helper` inlined, but the handle the host kept still has to
+    // pick up the new one
+    both(|e| {
+        let src = |n: u32| {
+            format!(
+                "local M = {{}} local function helper(x) return x + {n} end
+                 function M.get() return helper(0) end
+                 held = held or helper return M"
+            )
+        };
+        e.add_module("m", &src(1));
+        assert_eq!(run(e, "m = require('m') return m.get(), held(0)"), "1 1");
+        e.reload_module("m", &src(2)).unwrap();
+        assert_eq!(run(e, "return m.get(), held(0)"), "2 2");
+    });
+}
+
+#[test]
 fn every_handle_runs_the_new_code() {
     both(|e| {
         e.add_module("greet", "return { hi = function(n) return 'hi ' .. n end }");

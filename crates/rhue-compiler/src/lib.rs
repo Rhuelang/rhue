@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 
 mod fold;
+mod inline;
 pub mod resolve;
 
 use std::borrow::Cow;
@@ -28,12 +29,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rhue_bytecode::{
-    ArithOp, Constant, Instr, MAX_TEMPLATE_SIZE, Op, Proto, TableTemplate, UpvalDesc,
+    ArithOp, Constant, InlinedCall, Instr, MAX_TEMPLATE_SIZE, Op, Proto, TableTemplate, UpvalDesc,
 };
 use rhue_common::{Diagnostic, SourceFile, Span, offset};
 use rhue_parser::ast::*;
 
 pub use fold::{fold, fold_number};
+use inline::Inlinable;
 use resolve::{Binding, LocalId, Resolution};
 
 /// Registers are addressed by a `u8`, keep a little headroom for calls.
@@ -44,6 +46,9 @@ pub const MAX_REGISTERS: u32 = 250;
 pub struct CompileOptions {
     /// Evaluate constant arithmetic at compile time (Luau does this at `-O1`).
     pub fold_constants: bool,
+    /// Compile small local functions right into their callers (Luau does this
+    /// at `-O2`).
+    pub inline_functions: bool,
 }
 
 impl Default for CompileOptions {
@@ -57,12 +62,20 @@ impl CompileOptions {
     pub const fn new() -> Self {
         Self {
             fold_constants: true,
+            inline_functions: true,
         }
     }
 
     /// Turns constant folding on or off.
     pub const fn fold_constants(mut self, on: bool) -> Self {
         self.fold_constants = on;
+        self
+    }
+
+    /// Turns inlining on or off. It's worth having off under a debugger, so
+    /// stepping into a small function has something to step into.
+    pub const fn inline_functions(mut self, on: bool) -> Self {
+        self.inline_functions = on;
         self
     }
 }
@@ -88,6 +101,21 @@ pub fn compile_resolved(
     source: &Rc<SourceFile>,
     options: CompileOptions,
 ) -> Result<Proto, Vec<Diagnostic>> {
+    let result = compile_with(chunk, resolution, source, options);
+    if result.is_err() && options.inline_functions {
+        // inlining makes functions bigger, so one near a limit can go over it.
+        // without it that's either fine or the chunk's own fault
+        return compile_with(chunk, resolution, source, options.inline_functions(false));
+    }
+    result
+}
+
+fn compile_with(
+    chunk: &Chunk,
+    resolution: &resolve::Resolution,
+    source: &Rc<SourceFile>,
+    options: CompileOptions,
+) -> Result<Proto, Vec<Diagnostic>> {
     let mut main = FuncState::default();
     main.proto.is_vararg = true;
     main.proto.span = chunk.span;
@@ -97,6 +125,7 @@ pub fn compile_resolved(
         res: resolution,
         fs: main,
         parents: Vec::new(),
+        inlinable: HashMap::new(),
     };
     let end = Span::new(chunk.span.end, chunk.span.end);
     c.block(&chunk.body).map_err(|d| vec![*d])?;
@@ -153,6 +182,19 @@ struct FuncState {
     loops: Vec<LoopState>,
     /// Upvalues by the local they end up pointing at.
     upvalue_ids: Vec<LocalId>,
+    /// Set inside an inlined body whose results go in registers.
+    inlined: Option<InlineReturn>,
+}
+
+/// Where a `return` in an inlined body goes.
+struct InlineReturn {
+    /// Results go in this register and up.
+    base: u32,
+    results: u32,
+    /// Jumps to the end of the body.
+    exits: Vec<usize>,
+    /// Temporaries tables got made in.
+    tables: Vec<u8>,
 }
 
 impl FuncState {
@@ -180,6 +222,9 @@ struct Compiler<'r> {
     fs: FuncState,
     /// Enclosing functions, outermost first.
     parents: Vec<FuncState>,
+    /// Functions whose calls can be inlined, by the local holding them. They go
+    /// in as they're declared, which is before anything can call them.
+    inlinable: HashMap<LocalId, Inlinable>,
 }
 
 /// Where an assignment stores its value.
@@ -512,7 +557,9 @@ impl Compiler<'_> {
                 let reg = self.alloc_reg(name.span)?;
                 self.fs.locals_top = self.fs.free_reg;
                 self.declare_local(name, reg);
-                self.function(func, reg)
+                self.function(func, reg)?;
+                self.note_function(name, func);
+                Ok(())
             }
             StmtKind::Do(body) => self.block(body),
             StmtKind::If {
@@ -566,6 +613,223 @@ impl Compiler<'_> {
         }
     }
 
+    // ─ Inlining ──────────────────────────────────────────────────────────────
+
+    /// Remembers that `name` holds `func`, if calls to it can be inlined.
+    fn note_function(&mut self, name: &Name, func: &Rc<FunctionBody>) {
+        if self.options.inline_functions
+            && let Binding::Local(id) = self.res.binding(name)
+            && !self.res.locals[id as usize].assigned
+            && let Some(f) = inline::inlinable(func, self.res)
+        {
+            self.inlinable.insert(id, f);
+        }
+    }
+
+    /// The function a call to `callee` can be swapped for.
+    fn inlinable_call(&self, callee: &Expr) -> Option<Inlinable> {
+        // a function that's already huge has better things to worry about
+        const MAX_CALLER: usize = 8192;
+        let ExprKind::Name(name) = &strip_groups(callee).kind else {
+            return None;
+        };
+        let Binding::Local(id) = self.res.binding(name) else {
+            return None;
+        };
+        let f = self.inlinable.get(&id)?;
+        (self.fs.proto.code.len() < MAX_CALLER).then(|| f.clone())
+    }
+
+    /// Captures an inlined function anyway if it's from an outer one. Hot reload
+    /// finds a module's functions through what its other functions capture.
+    fn keep_captured(&mut self, callee: &Expr) -> CResult {
+        if let ExprKind::Name(name) = &strip_groups(callee).kind {
+            self.var(name)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `expr` can give any number of values. A call to a function that
+    /// always returns one doesn't count, it gets inlined as a plain value.
+    fn is_multi(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                self.inlinable_call(callee).is_none_or(|f| !f.one_result)
+            }
+            kind => kind.is_multi(),
+        }
+    }
+
+    /// A call to `f` with its body in place of the call. `results` values land
+    /// in `base` and up, same as for `CALL`.
+    fn inline_call(
+        &mut self,
+        f: &Inlinable,
+        args: &[Expr],
+        base: u8,
+        results: u32,
+        span: Span,
+    ) -> CResult {
+        self.scoped(|c| {
+            for _ in 1..results {
+                c.alloc_reg(span)?;
+            }
+            c.inline_params(&f.func, args, span)?;
+            let outer = c.fs.inlined.replace(InlineReturn {
+                base: u32::from(base),
+                results,
+                exits: Vec::new(),
+                tables: Vec::new(),
+            });
+            let start = c.pc();
+            for stmt in &f.func.body.stmts {
+                c.stmt(stmt)?;
+            }
+            if let Some(ret) = &f.func.body.ret {
+                c.inline_return(&ret.values, ret.span)?;
+            } else if !f.returns {
+                c.inline_return(&[], span)?;
+            }
+            let Some(done) = std::mem::replace(&mut c.fs.inlined, outer) else {
+                unreachable!("set above")
+            };
+            c.note_inlined(&f.func, start, false, span);
+            c.patch_here(done.exits)?;
+            // a real call's registers go away with it. these are the caller's,
+            // and a table left in one wouldn't get collected
+            for reg in done.tables {
+                c.emit(Instr::abc(Op::LoadNil, reg, 0, 0), span);
+            }
+            Ok(())
+        })
+    }
+
+    /// Debug info for `func`'s body, inlined from `start` to here.
+    fn note_inlined(&mut self, func: &FunctionBody, start: usize, tail: bool, call: Span) {
+        let end_pc = offset(self.pc());
+        self.fs.proto.inlined.push(InlinedCall {
+            start_pc: offset(start),
+            end_pc,
+            name: func.name.clone(),
+            // more than 255 doesn't compile
+            num_params: u8::try_from(func.params.len()).unwrap_or(u8::MAX),
+            tail,
+            call,
+        });
+    }
+
+    /// `return f(args)` with `f`'s body in place of the call, so its returns
+    /// are the caller's.
+    fn inline_tail_call(&mut self, f: &Inlinable, args: &[Expr], span: Span) -> CResult {
+        self.scoped(|c| {
+            c.inline_params(&f.func, args, span)?;
+            let start = c.pc();
+            c.block_body(&f.func.body)?;
+            if !f.returns {
+                c.emit(Instr::abc(Op::Return, 0, 0, 0), span);
+            }
+            c.note_inlined(&f.func, start, true, span);
+            Ok(())
+        })
+    }
+
+    /// Evaluates a call's arguments and declares `func`'s parameters as locals
+    /// holding them.
+    fn inline_params(&mut self, func: &FunctionBody, args: &[Expr], span: Span) -> CResult {
+        let mut regs = Vec::with_capacity(func.params.len());
+        for (i, arg) in args.iter().enumerate() {
+            let param = func.params.get(i);
+            let arg = self.root(arg);
+            if i + 1 == args.len() && self.is_multi(&arg) {
+                let want = offset(func.params.len().saturating_sub(i));
+                let reg = self.alloc_reg(arg.span)?;
+                self.multi_into(&arg, reg, Some(want))?;
+                if want == 0 {
+                    self.free_to(u32::from(reg));
+                }
+                for n in 0..want {
+                    regs.push(if n == 0 {
+                        reg
+                    } else {
+                        self.alloc_reg(arg.span)?
+                    });
+                }
+                continue;
+            }
+            if let Some(param) = param
+                && let Some(reg) = self.shared_register(param, &arg)?
+            {
+                regs.push(reg);
+                continue;
+            }
+            let reg = self.alloc_reg(arg.span)?;
+            self.expr_into(&arg, reg)?;
+            if param.is_some() {
+                regs.push(reg);
+            } else {
+                self.free_to(u32::from(reg));
+            }
+        }
+        while regs.len() < func.params.len() {
+            let reg = self.alloc_reg(span)?;
+            self.emit(Instr::abc(Op::LoadNil, reg, 0, 0), span);
+            regs.push(reg);
+        }
+        self.fs.locals_top = self.fs.free_reg;
+        for (param, reg) in func.params.iter().zip(regs) {
+            self.declare_local(param, reg);
+        }
+        Ok(())
+    }
+
+    /// The register of a local passed as `arg`, when `param` can just be that
+    /// local instead of a copy: neither changes while the body runs.
+    fn shared_register(&mut self, param: &Name, arg: &Expr) -> CResult<Option<u8>> {
+        let ExprKind::Name(name) = &strip_groups(arg).kind else {
+            return Ok(None);
+        };
+        let (Binding::Local(p), Binding::Local(a)) =
+            (self.res.binding(param), self.res.binding(name))
+        else {
+            return Ok(None);
+        };
+        if self.res.locals[p as usize].assigned || self.res.is_captured(a) {
+            return Ok(None);
+        }
+        Ok(match self.var(name)? {
+            Var::Register(reg) => Some(reg),
+            _ => None,
+        })
+    }
+
+    /// Puts an inlined body's return values where its caller wants them.
+    fn inline_return(&mut self, values: &[Expr], span: Span) -> CResult {
+        let Some((base, results)) = self.fs.inlined.as_ref().map(|r| (r.base, r.results)) else {
+            unreachable!("only called while inlining")
+        };
+        for i in 0..results.max(offset(values.len())) {
+            // nothing in the body reads the result registers, so they can be
+            // written one at a time
+            let target = reg8(base + i);
+            match values.get(i as usize) {
+                Some(value) => {
+                    let value = self.root(value);
+                    if i < results {
+                        self.expr_into(&value, target)?;
+                    } else {
+                        // nobody wants it, but it can still have side effects
+                        let v = self.operand(&value, None)?;
+                        self.free_to(v.restore);
+                    }
+                }
+                None => {
+                    self.emit(Instr::abc(Op::LoadNil, target, 0, 0), span);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn local(&mut self, names: &[Name], values: &[Expr]) -> CResult {
         let base = self.fs.free_reg;
         let span = names[0].span;
@@ -574,6 +838,9 @@ impl Compiler<'_> {
         self.fs.locals_top = self.fs.free_reg;
         for (i, name) in names.iter().enumerate() {
             self.declare_local(name, reg8(base + offset(i)));
+            if let Some(ExprKind::Function(func)) = values.get(i).map(|v| &v.kind) {
+                self.note_function(name, func);
+            }
         }
         Ok(())
     }
@@ -590,7 +857,7 @@ impl Compiler<'_> {
             let i = offset(i);
             let is_last = i + 1 == n;
             let value = self.root(value);
-            if is_last && value.kind.is_multi() {
+            if is_last && self.is_multi(&value) {
                 let results = match want {
                     Want::All => None,
                     // `local a, b, c = f()` asks `f` for 3 results
@@ -631,7 +898,15 @@ impl Compiler<'_> {
     /// top of the stack), asking for `results` values (`None` = all of them).
     fn multi_into(&mut self, expr: &Expr, base: u8, results: Option<u32>) -> CResult {
         match &expr.kind {
-            ExprKind::Call { callee, args } => self.call(callee, args, base, results, expr.span),
+            ExprKind::Call { callee, args } => {
+                if let Some(results) = results
+                    && let Some(f) = self.inlinable_call(callee)
+                {
+                    self.keep_captured(callee)?;
+                    return self.inline_call(&f, args, base, results, expr.span);
+                }
+                self.call(callee, args, base, results, expr.span)
+            }
             ExprKind::MethodCall {
                 object,
                 method,
@@ -686,7 +961,7 @@ impl Compiler<'_> {
             }
         }
         self.free_to(self_reg as u32 + 1);
-        let multi_tail = args.last().is_some_and(|a| a.kind.is_multi());
+        let multi_tail = args.last().is_some_and(|a| self.is_multi(a));
         self.explist(
             args,
             if multi_tail {
@@ -722,6 +997,12 @@ impl Compiler<'_> {
     /// computed key so keys still go in in source order.
     fn table_constructor(&mut self, items: &[TableItem], base: u8, span: Span) -> CResult {
         const FLUSH: u32 = 50;
+        if let Some(r) = &mut self.fs.inlined
+            && !(r.base..r.base + r.results).contains(&u32::from(base))
+            && !r.tables.contains(&base)
+        {
+            r.tables.push(base);
+        }
         let positional = items
             .iter()
             .filter(|i| matches!(i, TableItem::Positional(_)))
@@ -743,7 +1024,7 @@ impl Compiler<'_> {
                     let value = self.root(value);
                     let is_last = i + 1 == items.len();
                     let reg = self.alloc_reg(value.span)?;
-                    if is_last && value.kind.is_multi() {
+                    if is_last && self.is_multi(&value) {
                         self.multi_into(&value, reg, None)?;
                         self.set_list(base, 0, stored, value.span)?;
                         pending = 0;
@@ -880,7 +1161,7 @@ impl Compiler<'_> {
         );
         let callee = self.root(callee);
         self.expr_into(&callee, base)?;
-        let multi_tail = args.last().is_some_and(|a| a.kind.is_multi());
+        let multi_tail = args.last().is_some_and(|a| self.is_multi(a));
         self.explist(
             args,
             if multi_tail {
@@ -1118,6 +1399,21 @@ impl Compiler<'_> {
     }
 
     fn return_values(&mut self, values: &[Expr], span: Span) -> CResult {
+        if self.fs.inlined.is_some() {
+            self.inline_return(values, span)?;
+            let exit = self.emit_jump(span);
+            if let Some(r) = &mut self.fs.inlined {
+                r.exits.push(exit);
+            }
+            return Ok(());
+        }
+        if let [value] = values
+            && let ExprKind::Call { callee, args } = &value.kind
+            && let Some(f) = self.inlinable_call(callee)
+        {
+            self.keep_captured(callee)?;
+            return self.inline_tail_call(&f, args, value.span);
+        }
         // a single local gets returned straight from its register
         if let [value] = values
             && let ExprKind::Name(name) = &strip_groups(value).kind
@@ -1126,7 +1422,7 @@ impl Compiler<'_> {
             self.emit(Instr::abc(Op::Return, reg, 1, 0), span);
             return Ok(());
         }
-        let multi_tail = values.last().is_some_and(|v| v.kind.is_multi());
+        let multi_tail = values.last().is_some_and(|v| self.is_multi(v));
         let base = self.fs.free_reg;
         self.explist(
             values,

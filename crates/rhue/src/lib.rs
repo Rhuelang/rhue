@@ -982,6 +982,9 @@ impl Engine {
     /// line, entering or leaving a script function. Returning `Err` stops the
     /// script with that message (scripts can't catch it). Replaces any hook set
     /// before.
+    ///
+    /// Set it before loading scripts. Ones compiled without a hook can have
+    /// small functions inlined, and those calls don't get events.
     pub fn set_debug_hook(
         &mut self,
         mask: HookMask,

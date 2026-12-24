@@ -11,6 +11,7 @@ fn proto(src: &str, fold: bool) -> Proto {
         &SourceFile::new("test", src),
         CompileOptions {
             fold_constants: fold,
+            inline_functions: true,
         },
     )
     .unwrap_or_else(|e| panic!("{}", e[0].message));
@@ -447,4 +448,39 @@ fn compound_index_assignment_evaluates_once() {
             "RETURN R0 0"
         ]
     );
+}
+
+#[test]
+fn small_local_functions_get_inlined() {
+    // no call, `a` is read where it is, and the result goes right where it's
+    // wanted
+    assert_eq!(
+        code("local function add(x, y) return x + y end local a = 1 local b = add(a, 2) return b"),
+        [
+            "CLOSURE R0 P0 ; add",
+            "LOADN R1 1",
+            "LOADN R3 2",
+            "ADD R2 R1 R3",
+            "RETURN R2 1",
+            "RETURN R0 0"
+        ]
+    );
+    let calls = |src: &str| {
+        code(src)
+            .iter()
+            .filter(|l| l.starts_with("CALL") || l.starts_with("TAILCALL"))
+            .count()
+    };
+    assert_eq!(calls("local function f(x) return x end return f(1)"), 0);
+    // anything that isn't always the same small simple function gets called
+    assert_eq!(
+        calls("local function f(x) return x end f = 1 return f(1)"),
+        1
+    );
+    assert_eq!(calls("local function f(...) return ... end return f(1)"), 1);
+    assert_eq!(calls("local function f(x) return f(x) end return f(1)"), 1);
+    assert_eq!(calls("local function f(x) return g(x) end return f(1)"), 1);
+    assert_eq!(calls("local function f(x) while x do end end f(1)"), 1);
+    let big = "x += 1 ".repeat(40);
+    assert_eq!(calls(&format!("local function f(x) {big} end f(1)")), 1);
 }

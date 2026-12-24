@@ -64,6 +64,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
 pub use coroutine::Pause;
+use debug::Spot;
 pub use debug::{DebugCtx, DebugEvent, DebugHook, FrameInfo, HookMask};
 pub use envname::EnvName;
 pub use heap::{
@@ -2914,21 +2915,36 @@ impl Vm {
         frame.proto().spans.get(pc).copied().unwrap_or_default()
     }
 
-    fn name_of(frame: &Frame) -> String {
-        if frame.cl.main {
-            "<main>".to_string()
-        } else {
-            format!("`{}`", frame.proto().display_name())
+    /// Traceback entries for `frame` at `pc`: itself, under whatever's inlined
+    /// there and over the tail calls that led to it.
+    fn frame_trace(&self, frame: &Frame, pc: usize) -> Vec<TraceEntry> {
+        let mut entries = Vec::with_capacity(1);
+        let mut entry = |spot: Spot<'_>, tail: bool| {
+            let name = spot.name(frame);
+            let mut function = match spot {
+                Spot::Own | Spot::Around(_) if frame.cl.main => name.clone(),
+                _ => format!("`{name}`"),
+            };
+            if tail {
+                function.push_str(" (tail call)");
+            }
+            entries.push(TraceEntry {
+                function,
+                name,
+                span: spot.span(frame, pc),
+                source: self.source_of(&frame.cl),
+            });
+        };
+        for spot in frame.spots(pc) {
+            entry(spot, false);
+            if let Spot::Inlined(c) = spot
+                && c.tail
+            {
+                entry(Spot::Around(c), true);
+            }
         }
-    }
-
-    /// [`name_of`](Self::name_of) without the backticks, for hosts.
-    fn plain_name_of(frame: &Frame) -> String {
-        if frame.cl.main {
-            "<main>".to_string()
-        } else {
-            frame.proto().display_name().to_string()
-        }
+        entries.extend(self.trail_trace(frame));
+        entries
     }
 
     /// Traceback entries for the tail calls that led to `frame`.
@@ -2976,13 +2992,7 @@ impl Vm {
 
     /// Builds the host-facing error, with a traceback of every frame.
     fn error_at(&self, frame: &Frame, pc: usize, message: String) -> RuntimeError {
-        let mut traceback = vec![TraceEntry {
-            function: Self::name_of(frame),
-            name: Self::plain_name_of(frame),
-            span: Self::span_of(frame, pc),
-            source: self.source_of(&frame.cl),
-        }];
-        traceback.extend(self.trail_trace(frame));
+        let mut traceback = self.frame_trace(frame, pc);
         traceback.extend(self.caller_trace());
         RuntimeError {
             message,
@@ -2995,16 +3005,10 @@ impl Vm {
     /// Every waiting frame, innermost first, at its call site.
     fn caller_trace(&self) -> impl Iterator<Item = TraceEntry> + '_ {
         // a caller's `pc` already points past its CALL
-        self.frames.iter().rev().flat_map(|caller| {
-            let mut entries = vec![TraceEntry {
-                function: Self::name_of(caller),
-                name: Self::plain_name_of(caller),
-                span: Self::span_of(caller, caller.pc().saturating_sub(1)),
-                source: self.source_of(&caller.cl),
-            }];
-            entries.extend(self.trail_trace(caller));
-            entries
-        })
+        self.frames
+            .iter()
+            .rev()
+            .flat_map(|caller| self.frame_trace(caller, caller.pc().saturating_sub(1)))
     }
 
     /// An error raised outside any running Lua frame (in a native called

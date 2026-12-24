@@ -358,7 +358,7 @@ fn the_call_depth_cap_stays_within_its_range() {
         [Value::Number(1.0)]
     );
     let err = e
-        .eval("local function g() end local function f() g() end f()")
+        .eval("local g = nil g = function() end local function f() g() end f()")
         .unwrap_err();
     assert!(err.to_string().contains("stack overflow"), "{err}");
 }
