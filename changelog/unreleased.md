@@ -1,3 +1,6 @@
 - Fix: Script functions calling each other is faster, and so is reading and writing fields and array elements. Recursive calls take about 12% less time.
 - Fix: Small tables with fields reuse memory from collected ones instead of asking the system for it every time, so code that makes a lot of objects runs about 10% faster. It holds on to 1 MB at most.
 - Fix: Scripts don't check for a debug hook on every instruction anymore when there isn't one.
+- Fix: More of the standard library counts against the instruction limit, and checks the memory limit while it builds something. Loops over big strings or tables use up a limit sooner than before.
+- Fix: `string.format` gives an error for a width or precision that's way too long.
+- Fix: `string.find`, `string.match`, `string.unpack` and the `utf8` functions don't copy the whole string on every call anymore, so going through a big one piece by piece is a lot faster.

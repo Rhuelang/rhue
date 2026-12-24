@@ -21,6 +21,7 @@
 
 use crate::heap::{Fast, FastFn, FnRef};
 use crate::meta::Event;
+use crate::table::SKIPS_PER_INSTRUCTION;
 use crate::{Value, Vm};
 
 /// Attaches the fast paths to the standard library's functions. Run after
@@ -224,6 +225,7 @@ fn string_sub(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
         // the whole string, it's already interned
         return Some(Fast::One(Value::String(s)));
     }
+    vm.spend_bytes(b - a);
     Some(Fast::One(Value::String(vm.heap.intern_slice(s, a, b))))
 }
 
@@ -233,7 +235,11 @@ fn next(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     else {
         return None;
     };
-    match vm.heap.table(t).next(key).ok()? {
+    let (entry, skipped) = vm.heap.table(t).step(key).ok()?;
+    if skipped >= SKIPS_PER_INSTRUCTION {
+        vm.spend((skipped / SKIPS_PER_INSTRUCTION) as u64);
+    }
+    match entry {
         Some((k, v)) => Some(Fast::Two(k, v)),
         None => Some(Fast::One(Value::Nil)),
     }

@@ -122,6 +122,8 @@ fn create(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
         .into());
     }
     ctx.reserve(size as usize)?;
+    // zeroed pages come from the system, so this is cheaper than a copy
+    ctx.spend(size as u64 / 1024);
     let b = ctx
         .heap_mut()
         .alloc_buffer(vec![0u8; size as usize].into_boxed_slice());
@@ -137,6 +139,7 @@ fn fromstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn tostring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "tostring")?;
+    ctx.reserve(ctx.heap().buffer(b).len())?;
     let s = ctx.heap().buffer(b).to_vec();
     Ok(smallvec![ctx.string_from_bytes(&s)])
 }
@@ -151,6 +154,7 @@ fn readstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let (offset, count) = (int(a, 1, "readstring")?, int(a, 2, "readstring")?);
     let bytes = ctx.heap().buffer(b);
     let r = range(bytes.len(), offset, count)?;
+    ctx.reserve(r.len())?;
     let s = bytes[r].to_vec();
     Ok(smallvec![ctx.string_from_bytes(&s)])
 }
@@ -178,6 +182,7 @@ fn copy(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let count = opt_int(a, 4, "copy")?.unwrap_or((s_len as i64).saturating_sub(s_off));
     let from = range(s_len, s_off, count)?;
     let to = range(ctx.heap().buffer(target).len(), t_off, count)?;
+    ctx.spend_bytes(from.len());
     if target == source {
         ctx.heap_mut()
             .buffer_mut(target)
@@ -196,6 +201,7 @@ fn fill(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let len = ctx.heap().buffer(b).len();
     let count = opt_int(a, 3, "fill")?.unwrap_or((len as i64).saturating_sub(offset));
     let r = range(len, offset, count)?;
+    ctx.spend_bytes(r.len());
     ctx.heap_mut().buffer_mut(b)[r].fill(value);
     Ok(smallvec![])
 }

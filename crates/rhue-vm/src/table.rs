@@ -179,6 +179,9 @@ pub const TABLE_BASE_BYTES: usize = 64;
 const ARRAY_SLOT_BYTES: usize = 16;
 const HASH_SLOT_BYTES: usize = 48;
 
+/// How many empty slots `next` goes past for one instruction's worth of budget.
+pub(crate) const SKIPS_PER_INSTRUCTION: usize = 32;
+
 impl Table {
     pub fn with_capacity(array: usize, hash: usize) -> Self {
         Table {
@@ -637,6 +640,15 @@ impl Table {
     /// Lua's `next`: the entry after `key` (nil means the first), or `None` at
     /// the end. `Err` if `key` isn't in the table.
     pub fn next(&self, key: Value) -> Result<Option<(Value, Value)>, InvalidKey> {
+        self.step(key).map(|(entry, _)| entry)
+    }
+
+    /// [`next`](Self::next), and how many empty slots it went past to get
+    /// there. A table that got emptied can have a lot of them.
+    #[inline]
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn step(&self, key: Value) -> Result<(Option<(Value, Value)>, usize), InvalidKey> {
+        let mut skipped = 0;
         let mut start_hash = 0;
         let array_from = match key {
             Value::Nil => Some(0),
@@ -654,17 +666,19 @@ impl Table {
         if let Some(from) = array_from {
             for (i, v) in self.array.iter().enumerate().skip(from) {
                 if *v != Value::Nil {
-                    return Ok(Some((Value::Number((i + 1) as f64), *v)));
+                    return Ok((Some((Value::Number((i + 1) as f64), *v)), skipped));
                 }
+                skipped += 1;
             }
         }
         for i in start_hash..self.hash.len() {
             let (k, v) = self.hash.get_index(i).expect("index in range");
             if *v != Value::Nil {
-                return Ok(Some((k.to_value(), *v)));
+                return Ok((Some((k.to_value(), *v)), skipped));
             }
+            skipped += 1;
         }
-        Ok(None)
+        Ok((None, skipped))
     }
 
     /// Every value the table holds (keys and values), for the GC.

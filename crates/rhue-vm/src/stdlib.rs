@@ -14,8 +14,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::table::InvalidKey;
-use crate::{NativeCtx, NativeError, Rets, Special, Table, Value, Vm};
+use crate::heap::StrRef;
+use crate::table::{InvalidKey, SKIPS_PER_INSTRUCTION};
+use crate::{BYTES_PER_INSTRUCTION, NativeCtx, NativeError, Rets, Special, Table, Value, Vm};
 use smallvec::smallvec;
 
 use crate::meta::Event;
@@ -314,6 +315,7 @@ fn table_getn(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn table_maxn(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "maxn")?;
+    ctx.spend_bytes(ctx.heap().table(t).bytes());
     let mut max = 0.0f64;
     ctx.heap().table(t).for_each_entry(|k, _| {
         if let Value::Number(n) = k
@@ -330,10 +332,8 @@ fn table_foreach(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let f = function_arg(args, 1, "foreach")?;
     let mut key = Value::Nil;
     loop {
-        let (k, v) = match ctx.heap().table(t).next(key) {
-            Ok(Some(kv)) => kv,
-            Ok(None) => return Ok(smallvec![]),
-            Err(InvalidKey) => return Err("invalid key to 'next'".into()),
+        let Some((k, v)) = next_entry(ctx, t, key)? else {
+            return Ok(smallvec![]);
         };
         // f can take them out of the table
         ctx.root(k);
@@ -421,13 +421,16 @@ pub(crate) fn opt_int(
 /// Strings, plus numbers converted to strings (Lua coerces them for the string
 /// library).
 pub(crate) fn text_arg(
-    ctx: &NativeCtx<'_>,
+    ctx: &mut NativeCtx<'_>,
     args: &[Value],
     i: usize,
     fname: &str,
 ) -> Result<String, NativeError> {
     match args.get(i).copied().unwrap_or(Value::Nil) {
-        Value::String(s) => Ok(ctx.heap().get(s).to_string()),
+        Value::String(s) => {
+            ctx.spend_bytes(ctx.heap().bytes(s).len());
+            Ok(ctx.heap().get(s).to_string())
+        }
         Value::Number(n) => Ok(rhue_bytecode::format_number(n)),
         other => Err(bad_arg(i + 1, fname, "string", other)),
     }
@@ -435,14 +438,32 @@ pub(crate) fn text_arg(
 
 /// [`text_arg`] in bytes, exactly what the string holds.
 pub(crate) fn bytes_arg(
-    ctx: &NativeCtx<'_>,
+    ctx: &mut NativeCtx<'_>,
     args: &[Value],
     i: usize,
     fname: &str,
 ) -> Result<Vec<u8>, NativeError> {
     match args.get(i).copied().unwrap_or(Value::Nil) {
-        Value::String(s) => Ok(ctx.heap().bytes(s).to_vec()),
+        Value::String(s) => {
+            ctx.spend_bytes(ctx.heap().bytes(s).len());
+            Ok(ctx.heap().bytes(s).to_vec())
+        }
         Value::Number(n) => Ok(rhue_bytecode::format_number(n).into_bytes()),
+        other => Err(bad_arg(i + 1, fname, "string", other)),
+    }
+}
+
+/// [`bytes_arg`] without copying it out, for functions that only look at some
+/// of the string. Calling them over and over on a big one has to stay cheap.
+pub(crate) fn str_arg(
+    ctx: &mut NativeCtx<'_>,
+    args: &[Value],
+    i: usize,
+    fname: &str,
+) -> Result<StrRef, NativeError> {
+    match args.get(i).copied().unwrap_or(Value::Nil) {
+        Value::String(s) => Ok(s),
+        Value::Number(n) => Ok(ctx.heap_mut().intern(&rhue_bytecode::format_number(n))),
         other => Err(bad_arg(i + 1, fname, "string", other)),
     }
 }
@@ -471,14 +492,24 @@ fn table_arg(args: &[Value], i: usize, fname: &str) -> Result<crate::TableRef, N
 // ─ Base ──────────────────────────────────────────────────────────────────────
 
 fn print(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let mut line = Vec::with_capacity(args.len());
-    for &v in args {
-        line.push(match ctx.tostring_meta(v)? {
-            Some(Value::String(s)) => ctx.heap().get(s).to_string(),
-            _ => ctx.display(v),
-        });
+    let mut line = String::new();
+    for (i, &v) in args.iter().enumerate() {
+        let v = ctx.tostring_meta(v)?.unwrap_or(v);
+        // the same big string can be in here thousands of times
+        if let Value::String(s) = v {
+            let len = ctx.heap().bytes(s).len();
+            ctx.reserve(line.len() + len)?;
+            ctx.charge((len / BYTES_PER_INSTRUCTION) as u64)?;
+        }
+        if i > 0 {
+            line.push('\t');
+        }
+        match v {
+            Value::String(s) => line.push_str(ctx.heap().get(s)),
+            v => line.push_str(&ctx.display(v)),
+        }
     }
-    ctx.print(&line.join("\t"));
+    ctx.print(&line);
     Ok(smallvec![])
 }
 
@@ -548,6 +579,9 @@ fn tonumber(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         }
         Some(_) => return Err("invalid argument #2 to 'tonumber' (base out of range)".into()),
     };
+    if let Value::String(s) = v {
+        ctx.spend(ctx.heap().bytes(s).len() as u64 / 16);
+    }
     let result = match (v, base) {
         (Value::Number(n), None) => Some(n),
         (Value::String(_), None) => parse_number(ctx.str(v).expect("is a string")),
@@ -697,11 +731,25 @@ fn rawlen(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn next(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "next")?;
     let key = args.get(1).copied().unwrap_or(Value::Nil);
-    match ctx.heap().table(t).next(key) {
-        Ok(Some((k, v))) => Ok(smallvec![k, v]),
-        Ok(None) => Ok(smallvec![Value::Nil]),
-        Err(InvalidKey) => Err("invalid key to 'next'".into()),
-    }
+    Ok(match next_entry(ctx, t, key)? {
+        Some((k, v)) => smallvec![k, v],
+        None => smallvec![Value::Nil],
+    })
+}
+
+/// The entry after `key`, charged for the empty slots on the way there.
+fn next_entry(
+    ctx: &mut NativeCtx<'_>,
+    t: crate::TableRef,
+    key: Value,
+) -> Result<Option<(Value, Value)>, NativeError> {
+    let (entry, skipped) = ctx
+        .heap()
+        .table(t)
+        .step(key)
+        .map_err(|InvalidKey| NativeError::from("invalid key to 'next'"))?;
+    ctx.spend((skipped / SKIPS_PER_INSTRUCTION) as u64);
+    Ok(entry)
 }
 
 fn ipairs_iter(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -715,12 +763,15 @@ fn ipairs_iter(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "unpack")?;
-    let tbl = ctx.heap().table(t);
     let i = opt_int(args, 1, "unpack", 1)?;
-    let j = opt_int(args, 2, "unpack", tbl.len() as i64)?;
+    let j = opt_int(args, 2, "unpack", ctx.heap().table(t).len() as i64)?;
     if j.saturating_sub(i) >= 8000 {
         return Err("too many results to unpack".into());
     }
+    if j > i {
+        ctx.spend(j.abs_diff(i) / 8);
+    }
+    let tbl = ctx.heap().table(t);
     Ok((i..=j)
         .map(|k| {
             if k >= 1 {
@@ -746,6 +797,7 @@ fn collectgarbage(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         )]),
         // runs at the VM's next safe point (right after this call returns)
         "collect" => {
+            ctx.spend_bytes(ctx.heap().stats().bytes);
             ctx.heap_mut().request_collection();
             Ok(smallvec![Value::Number(0.0)])
         }
@@ -757,12 +809,14 @@ fn collectgarbage(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 Some(&Value::Number(n)) => n,
                 Some(&v) => return Err(bad_arg(2, "collectgarbage", "number", v)),
             };
+            let heap = ctx.heap().stats().bytes;
             let vm = ctx.vm();
             let work = if kb >= 1.0 {
                 (kb * 1024.0) as usize
             } else {
                 vm.heap.auto_step_work()
             };
+            vm.spend_bytes(work.min(heap));
             Ok(smallvec![Value::Bool(vm.gc_step(work))])
         }
         other => Err(
@@ -794,6 +848,7 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             if pos < 1 || pos > n + 1 {
                 return Err("invalid argument #2 to 'insert' (position out of bounds)".into());
             }
+            ctx.charge((n - pos + 1) as u64 / 4)?;
             let v = args[2];
             ctx.heap_mut().with_table(t, |tbl| {
                 let mut i = n;
@@ -827,6 +882,7 @@ fn table_remove(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     if pos < 1 || pos > n + 1 {
         return Err("invalid argument #2 to 'remove' (position out of bounds)".into());
     }
+    ctx.charge((n - pos) as u64 / 4)?;
     let removed = ctx.heap().table(t).get_int(pos as usize);
     ctx.heap_mut().with_table(t, |tbl| {
         for i in pos..n {
@@ -849,10 +905,12 @@ fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let i = opt_int(args, 2, "concat", 1)?;
     let j = opt_int(args, 3, "concat", n)?;
     let mut out = StrBuf::default();
+    let mut last = 0;
     for k in i..=j {
         // charged as it goes, a huge j only costs what's actually there before
         // the loop hits a hole and errors
-        ctx.charge(1)?;
+        ctx.charge(1 + ((out.len() - last) / BYTES_PER_INSTRUCTION) as u64)?;
+        last = out.len();
         // checked as it grows (the final size isn't known up front)
         ctx.reserve(out.len())?;
         match ctx.heap().table(t).get(Value::Number(k as f64)) {
@@ -929,6 +987,7 @@ impl StrBuf {
 }
 
 fn table_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    ctx.spend(args.len() as u64 / 8);
     let mut t = Table::with_capacity(args.len(), 1);
     for (i, v) in args.iter().enumerate() {
         let _ = t.set(Value::Number((i + 1) as f64), *v);
@@ -962,6 +1021,7 @@ fn table_clone(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         return Err("invalid argument #1 to 'clone' (table has a protected metatable)".into());
     }
     ctx.reserve(ctx.heap().table(t).bytes())?;
+    ctx.spend_bytes(ctx.heap().table(t).bytes());
     let mut copy = ctx.heap().table(t).clone();
     copy.unfreeze_copy();
     Ok(smallvec![ctx.new_table(copy)])
@@ -979,16 +1039,18 @@ fn table_find(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let start = opt_int(args, 2, "find", 1)?.max(1) as usize;
     let tbl = ctx.heap().table(t);
     let mut i = start;
-    loop {
+    let found = loop {
         let v = tbl.get_int(i);
         if v == Value::Nil {
-            return Ok(smallvec![Value::Nil]);
+            break Value::Nil;
         }
         if v.raw_eq(needle) {
-            return Ok(smallvec![Value::Number(i as f64)]);
+            break Value::Number(i as f64);
         }
         i += 1;
-    }
+    };
+    ctx.spend((i - start) as u64 / 8);
+    Ok(smallvec![found])
 }
 
 fn table_create(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -998,6 +1060,7 @@ fn table_create(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     }
     let v = args.get(1).copied().unwrap_or(Value::Nil);
     ctx.reserve(n as usize * 16)?;
+    ctx.charge(n as u64 / 16)?;
     Ok(smallvec![ctx.new_table(Table::filled(n as usize, v))])
 }
 
@@ -1044,6 +1107,7 @@ fn table_sort(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         Some(&other) => return Err(bad_arg(2, "sort", "function", other)),
     };
     let n = ctx.heap().table(t).len();
+    ctx.charge(n as u64 / 8)?;
     let mut items: Vec<Value> = (1..=n).map(|i| ctx.heap().table(t).get_int(i)).collect();
     match comparator {
         Some(f) => {
@@ -1065,14 +1129,30 @@ fn table_sort(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                         .into(),
                 );
             }
+            let meter = ctx.meter();
             let heap = ctx.heap();
-            merge_sort(&mut items, &mut |a, b| {
-                Ok(match (a, b) {
+            // comparing two costs about what going over 16 bytes does, plus
+            // the strings themselves
+            let mut seen = 0;
+            let sorted = merge_sort(&mut items, &mut |a, b| {
+                seen += 16;
+                let less = match (a, b) {
                     (Value::Number(x), Value::Number(y)) => x < y,
-                    (Value::String(x), Value::String(y)) => heap.get(x) < heap.get(y),
+                    (Value::String(x), Value::String(y)) => {
+                        let (x, y) = (heap.get(x), heap.get(y));
+                        seen += x.len().min(y.len()) / 4;
+                        x < y
+                    }
                     _ => unreachable!("checked above"),
-                })
-            })?;
+                };
+                if seen >= 4096 {
+                    let n = std::mem::take(&mut seen) / BYTES_PER_INSTRUCTION;
+                    meter.charge(n as u64).map_err(|e| meter.fail(e))?;
+                }
+                Ok(less)
+            });
+            ctx.return_budget(&meter);
+            sorted?;
         }
     }
     ctx.heap_mut().with_table(t, |tbl| {
@@ -1130,8 +1210,8 @@ fn merge_sort(
 // ─ string ────────────────────────────────────────────────────────────────────
 
 fn string_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = bytes_arg(ctx, args, 0, "len")?;
-    Ok(smallvec![Value::Number(s.len() as f64)])
+    let s = str_arg(ctx, args, 0, "len")?;
+    Ok(smallvec![Value::Number(ctx.heap().bytes(s).len() as f64)])
 }
 
 /// `upper`, `lower` and `reverse`: `text` for UTF-8 strings, `bytes` (ASCII
@@ -1145,6 +1225,10 @@ fn string_map(
 ) -> R {
     // text in, text out, so only the bytes side needs checking again
     if let Some(&Value::String(s)) = args.first() {
+        let len = ctx.heap().bytes(s).len();
+        ctx.reserve(len)?;
+        // a character at a time, slower than a copy
+        ctx.spend(len as u64 / 16);
         let out = match ctx.heap().text(s) {
             Some(t) => Ok(text(t)),
             None => Err(bytes(ctx.heap().bytes(s))),
@@ -1185,6 +1269,7 @@ fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         let i = opt_int(args, 1, "sub", 1)?;
         let j = opt_int(args, 2, "sub", -1)?;
         let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
+        ctx.spend_bytes(b - a);
         return Ok(smallvec![Value::String(
             ctx.heap_mut().intern_slice(s, a, b)
         )]);
@@ -1224,10 +1309,13 @@ fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 }
 
 fn string_byte(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = bytes_arg(ctx, args, 0, "byte")?;
+    let s = str_arg(ctx, args, 0, "byte")?;
     let i = opt_int(args, 1, "byte", 1)?;
     let j = opt_int(args, 2, "byte", i)?;
-    let (a, b) = byte_range(s.len(), i, j);
+    let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
+    ctx.reserve((b - a) * size_of::<Value>())?;
+    ctx.charge((b - a) as u64 / 8)?;
+    let s = ctx.heap().bytes(s);
     Ok(s[a..b].iter().map(|&c| Value::Number(c as f64)).collect())
 }
 
@@ -1252,42 +1340,90 @@ fn string_split(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         None | Some(Value::Nil) => b",".to_vec(),
         Some(_) => bytes_arg(ctx, args, 1, "split")?,
     };
-    let parts: Vec<&[u8]> = if sep.is_empty() {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    let mut add = |ctx: &mut NativeCtx<'_>, part| {
+        // a list of these and then a table, both can get a lot bigger than
+        // the string
+        if parts.len().is_multiple_of(1024) {
+            ctx.reserve((parts.len() + 1024) * 2 * size_of::<Value>())?;
+        }
+        parts.push(part);
+        ctx.charge(1)
+    };
+    if sep.is_empty() {
         // characters for text, bytes for anything else
         match std::str::from_utf8(&s) {
-            Ok(t) => t
-                .char_indices()
-                .map(|(i, c)| &s[i..i + c.len_utf8()])
-                .collect(),
-            Err(_) => s.chunks(1).collect(),
+            Ok(t) => {
+                for (i, c) in t.char_indices() {
+                    add(ctx, &s[i..i + c.len_utf8()])?;
+                }
+            }
+            Err(_) => {
+                for part in s.chunks(1) {
+                    add(ctx, part)?;
+                }
+            }
         }
     } else {
-        split_bytes(&s, &sep)
-    };
+        let mut start = 0;
+        while let Some(at) = find_bytes(&s, &sep, start, |n| ctx.charge(n))? {
+            add(ctx, &s[start..at])?;
+            start = at + sep.len();
+        }
+        add(ctx, &s[start..])?;
+    }
     let mut t = Table::with_capacity(parts.len(), 0);
+    let table = t.bytes();
     for (i, p) in parts.iter().enumerate() {
+        ctx.reserve(table + p.len())?;
         let v = ctx.string_from_bytes(p);
         let _ = t.set(Value::Number((i + 1) as f64), v);
     }
     Ok(smallvec![ctx.new_table(t)])
 }
 
-/// `s` cut at every `sep` (which isn't empty), like `str::split`.
-fn split_bytes<'a>(s: &'a [u8], sep: &[u8]) -> Vec<&'a [u8]> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i + sep.len() <= s.len() {
-        if &s[i..i + sep.len()] == sep {
-            parts.push(&s[start..i]);
-            i += sep.len();
-            start = i;
-        } else {
-            i += 1;
+/// Where `needle` (which isn't empty) is in `s`, from byte `from` on. `charge`
+/// gets called every so often with what looking for it cost.
+pub(crate) fn find_bytes<E>(
+    s: &[u8],
+    needle: &[u8],
+    from: usize,
+    mut charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<usize>, E> {
+    const CHECK: usize = 1 << 16;
+    let first = needle[0];
+    // past this there's no room for it anymore
+    let Some(end) = (s.len() + 1).checked_sub(needle.len()) else {
+        return Ok(None);
+    };
+    let mut at = from;
+    let mut seen = 0;
+    let found = loop {
+        if at >= end {
+            break None;
         }
-    }
-    parts.push(&s[start..]);
-    parts
+        let stop = end.min(at + CHECK);
+        match s[at..stop].iter().position(|&c| c == first) {
+            Some(skip) => {
+                at += skip;
+                seen += skip + needle.len();
+                if &s[at..at + needle.len()] == needle {
+                    break Some(at);
+                }
+                at += 1;
+            }
+            None => {
+                seen += stop - at;
+                at = stop;
+            }
+        }
+        if seen >= CHECK {
+            charge((seen / BYTES_PER_INSTRUCTION) as u64)?;
+            seen = 0;
+        }
+    };
+    charge((seen / BYTES_PER_INSTRUCTION) as u64)?;
+    Ok(found)
 }
 
 /// A `%d`-style argument. A whole number past what fits in 64 bits errors like
@@ -1305,12 +1441,19 @@ fn format_int(args: &[Value], i: usize) -> Result<i64, NativeError> {
     Ok(n as i64)
 }
 
+/// The widest `string.format` pads something to, same as `string.rep`'s biggest
+/// result.
+const MAX_WIDTH: usize = 1 << 28;
+/// The most digits it prints. Rust's formatter panics past 65535.
+const MAX_PRECISION: usize = 1 << 15;
+
 /// `string.format` with `%d %i %u %c %x %X %o %e %E %f %g %G %q %s %%`,
 /// flags `-+ #0`, width and precision. Works in bytes, so strings that aren't
 /// UTF-8 go through as they are. Widths and `%.Ns` count characters for text
 /// and bytes for everything else.
 fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = bytes_arg(ctx, args, 0, "format")?;
+    ctx.charge(fmt.len() as u64 / 16)?;
     let mut out: Vec<u8> = Vec::new();
     let mut at = 0;
     let peek = |at: usize| fmt.get(at).copied();
@@ -1350,18 +1493,33 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             out.push(b'%');
             continue;
         }
+        if width > MAX_WIDTH {
+            return Err("invalid format (width too long)".into());
+        }
+        // `%s` only cuts with it, the rest prints that many digits
+        if conv != 's' && precision.is_some_and(|p| p > MAX_PRECISION) {
+            return Err("invalid format (precision too long)".into());
+        }
         let i = argn;
         argn += 1;
+        // checked before building it, the same big string can go in here over
+        // and over (quoted it's up to twice as long)
+        let size = match args.get(i) {
+            Some(&Value::String(s)) => ctx.heap().bytes(s).len() * 2,
+            _ => 0,
+        } + if conv == 's' {
+            width
+        } else {
+            width + precision.unwrap_or(0)
+        };
+        ctx.reserve(out.len() + size)?;
+        ctx.charge(size as u64 / 16)?;
         let body: Vec<u8> = match conv {
             'd' | 'i' | 'u' => {
                 let n = format_int(args, i)?;
-                let mut s = n.unsigned_abs().to_string();
-                if let Some(p) = precision {
-                    while s.len() < p {
-                        s.insert(0, '0');
-                    }
-                }
-                (sign(n < 0, &flags) + &s).into_bytes()
+                let s = n.unsigned_abs().to_string();
+                let zeros = precision.unwrap_or(0).saturating_sub(s.len());
+                (sign(n < 0, &flags) + &"0".repeat(zeros) + &s).into_bytes()
             }
             // a byte, like C's
             'c' => vec![format_int(args, i)? as u8],

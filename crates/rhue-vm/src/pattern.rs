@@ -9,8 +9,8 @@
 //! recursively with a depth limit ("pattern too complex"), same as Lua's.
 //! Every attempt it makes gets charged to the script's instruction budget
 //! through a [`Meter`], since a few `.-` in a row can backtrack for a very long
-//! time. Plain scans (how far `.*` reaches, `%b`) are linear in the subject, so
-//! they aren't counted.
+//! time. Plain scans (how far `.*` reaches, `%b`, looking for where a match can
+//! start) are cheaper per byte, they get charged for every [`SCAN`] of them.
 
 use crate::Meter;
 
@@ -18,6 +18,12 @@ use crate::Meter;
 pub const MAX_CAPTURES: usize = 32;
 /// How deep the matcher can recurse.
 const MAX_DEPTH: usize = 200;
+
+/// How many bytes of a plain scan cost what one attempt does.
+const SCAN: usize = 16;
+/// How far a scan goes before it's charged (a multiple of [`SCAN`]). Whatever's
+/// left at the end is free, it's less work than the attempt around it.
+const SCAN_CHUNK: usize = 256;
 
 const ESC: u8 = b'%';
 const SPECIALS: &[u8] = b"^$*+?.([%-";
@@ -129,17 +135,41 @@ impl<'a> Matcher<'a> {
     /// The first byte from `s` on where a match could start, `None` if there's
     /// nowhere left. [`Start::Anywhere`] gives `s` back, even past the end,
     /// since an empty match can go there.
-    pub fn next_start(&self, start: Start, s: usize) -> Option<usize> {
-        let rest = || self.src.get(s..).unwrap_or(&[]);
-        let at = match start {
-            Start::Anywhere => return Some(s),
-            Start::Byte(b) => rest().iter().position(|&c| c == b),
-            Start::Class(class) => rest().iter().position(|&c| match_class(c, class)),
-            Start::Set(p, ep) => rest()
-                .iter()
-                .position(|&c| self.match_bracket(c, p, ep - 1)),
+    pub fn next_start(&mut self, start: Start, mut s: usize) -> M {
+        // a byte is a lot quicker to look for than anything else
+        let (chunk, cost) = match start {
+            Start::Anywhere => return Ok(Some(s)),
+            Start::Byte(_) => (SCAN_CHUNK * 16, SCAN_CHUNK / SCAN),
+            Start::Class(_) => (SCAN_CHUNK, SCAN_CHUNK / SCAN),
+            Start::Set(p, ep) => scan_cost(ep - p),
         };
-        at.map(|i| s + i)
+        while s < self.src.len() {
+            let part = &self.src[s..self.src.len().min(s + chunk)];
+            let at = match start {
+                Start::Anywhere => Some(0),
+                Start::Byte(b) => part.iter().position(|&c| c == b),
+                Start::Class(class) => part.iter().position(|&c| match_class(c, class)),
+                Start::Set(p, ep) => part.iter().position(|&c| self.match_bracket(c, p, ep - 1)),
+            };
+            if let Some(i) = at {
+                return Ok(Some(s + i));
+            }
+            s += part.len();
+            self.spend(cost)?;
+        }
+        Ok(None)
+    }
+
+    /// Charges `n` steps at once.
+    fn spend(&mut self, n: usize) -> Result<(), String> {
+        let mut n = u32::try_from(n).unwrap_or(u32::MAX);
+        while n > self.fuel {
+            n -= self.fuel;
+            self.fuel = 0;
+            self.fuel = self.meter.take_chunk()?;
+        }
+        self.fuel -= n;
+        Ok(())
     }
 
     /// The pattern's own captures from the last match (none if it has no
@@ -210,7 +240,13 @@ impl<'a> Matcher<'a> {
     }
 
     fn match_inner(&mut self, mut s: usize, mut p: usize) -> M {
+        let mut steps = 0usize;
         loop {
+            // a long literal pattern goes around here without recursing
+            steps += 1;
+            if steps.is_multiple_of(SCAN) {
+                self.spend(1)?;
+            }
             if p == self.pat.len() {
                 return Ok(Some(s));
             }
@@ -240,6 +276,7 @@ impl<'a> Matcher<'a> {
                         return Err("missing '[' after '%f' in pattern".into());
                     }
                     let ep = self.class_end(p)?;
+                    self.spend(check_cost(ep - p))?;
                     let prev = if s == 0 { 0 } else { self.src[s - 1] };
                     let cur = self.src_at(s);
                     if !self.match_bracket(prev, p, ep - 1) && self.match_bracket(cur, p, ep - 1) {
@@ -260,6 +297,9 @@ impl<'a> Matcher<'a> {
                 }
                 _ => {
                     let ep = self.class_end(p)?;
+                    if ep - p >= LONG_SET {
+                        self.spend(check_cost(ep - p))?;
+                    }
                     let next = self.pat_at(ep);
                     if !self.single_match(s, p, ep) {
                         if matches!(next, b'*' | b'?' | b'-') && ep < self.pat.len() {
@@ -362,8 +402,12 @@ impl<'a> Matcher<'a> {
 
     fn max_expand(&mut self, s: usize, p: usize, ep: usize) -> M {
         let mut i = 0;
+        let (chunk, cost) = scan_cost(ep - p);
         while self.single_match(s + i, p, ep) {
             i += 1;
+            if i.is_multiple_of(chunk) {
+                self.spend(cost)?;
+            }
         }
         loop {
             if let Some(e) = self.do_match(s + i, ep + 1)? {
@@ -377,7 +421,9 @@ impl<'a> Matcher<'a> {
     }
 
     fn min_expand(&mut self, mut s: usize, p: usize, ep: usize) -> M {
+        let cost = check_cost(ep - p);
         loop {
+            self.spend(cost)?;
             if let Some(e) = self.do_match(s, ep + 1)? {
                 return Ok(Some(e));
             }
@@ -417,7 +463,7 @@ impl<'a> Matcher<'a> {
         Ok(r)
     }
 
-    fn match_capture(&self, s: usize, digit: u8) -> M {
+    fn match_capture(&mut self, s: usize, digit: u8) -> M {
         let l = (digit as usize).wrapping_sub(b'1' as usize);
         let bad = || format!("invalid capture index %{}", digit as char);
         if l >= self.level {
@@ -428,11 +474,12 @@ impl<'a> Matcher<'a> {
             Len::Closed(n) => n,
             _ => return Err(bad()),
         };
+        self.spend(n / (SCAN * 4))?;
         let cap = &self.src[init..init + n];
         Ok((self.src.len() - s >= n && &self.src[s..s + n] == cap).then_some(s + n))
     }
 
-    fn match_balance(&self, s: usize, p: usize) -> M {
+    fn match_balance(&mut self, s: usize, p: usize) -> M {
         if p + 1 >= self.pat.len() {
             return Err("malformed pattern (missing arguments to '%b')".into());
         }
@@ -453,9 +500,32 @@ impl<'a> Matcher<'a> {
                 depth += 1;
             }
             i += 1;
+            if (i - s).is_multiple_of(SCAN_CHUNK) {
+                self.spend(SCAN_CHUNK / SCAN)?;
+            }
         }
         Ok(None)
     }
+}
+
+/// A set shorter than this costs the same as a single character.
+const LONG_SET: usize = 32;
+
+/// How many bytes to check against a class `len` long before charging, and how
+/// much. Every byte goes over the whole set, so a long one gets charged sooner.
+fn scan_cost(len: usize) -> (usize, usize) {
+    if len < LONG_SET {
+        (SCAN_CHUNK, SCAN_CHUNK / SCAN)
+    } else {
+        let chunk = (SCAN_CHUNK / len).max(1);
+        (chunk, chunk * len / LONG_SET)
+    }
+}
+
+/// What a single check against a class `len` long costs on top of the attempt
+/// it's in.
+fn check_cost(len: usize) -> usize {
+    if len < LONG_SET { 0 } else { len / SCAN }
 }
 
 /// `%x` classes (C locale: ASCII only).
@@ -499,7 +569,7 @@ pub fn find(
     let mut s = init;
     loop {
         if !anchor {
-            match m.next_start(start, s) {
+            match m.next_start(start, s)? {
                 Some(next) => s = next,
                 None => return Ok(None),
             }

@@ -14,6 +14,7 @@
 
 use smallvec::smallvec;
 
+use crate::heap::StrRef;
 use crate::stdlib::{bad_arg, bytes_arg, num, opt_int};
 use crate::{NativeCtx, NativeError, Rets, Value};
 
@@ -334,6 +335,7 @@ pub(crate) fn string_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 pub(crate) fn string_packsize(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = bytes_arg(ctx, args, 0, "packsize")?;
+    ctx.charge(fmt.len() as u64)?;
     let mut f = Format::new(&fmt, "packsize");
     let mut total: usize = 0;
     while let Some(item) = f.item(total)? {
@@ -348,14 +350,20 @@ pub(crate) fn string_packsize(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![Value::Number(total as f64)])
 }
 
+/// Bytes `a..b` of `s` as a string of their own.
+fn slice(ctx: &mut NativeCtx<'_>, s: StrRef, a: usize, b: usize) -> Value {
+    ctx.spend_bytes(b - a);
+    Value::String(ctx.heap_mut().intern_slice(s, a, b))
+}
+
 pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = bytes_arg(ctx, args, 0, "unpack")?;
     let data = match args.get(1).copied().unwrap_or(Value::Nil) {
-        Value::String(s) => ctx.heap().bytes(s).to_vec(),
+        Value::String(s) => s,
         other => return Err(bad_arg(2, "unpack", "string", other)),
     };
     let init = opt_int(args, 2, "unpack", 1)?;
-    let len = data.len() as i64;
+    let len = ctx.heap().bytes(data).len() as i64;
     let start = if init < 0 { len + init + 1 } else { init } - 1;
     if !(0..=len).contains(&start) {
         return Err("invalid argument #3 to 'unpack' (initial position out of string)".into());
@@ -367,11 +375,12 @@ pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let short =
         || NativeError::Message("invalid argument #2 to 'unpack' (data string too short)".into());
     while let Some(item) = f.item(pos)? {
-        if item.pad + item.size > data.len() - pos {
+        let bytes = ctx.heap().bytes(data);
+        if item.pad + item.size > bytes.len() - pos {
             return Err(short());
         }
         pos += item.pad;
-        let here = &data[pos..];
+        let here = &bytes[pos..];
         match item.kind {
             Kind::Int { signed } => {
                 out.push(Value::Number(get_int(
@@ -393,16 +402,14 @@ pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 out.push(Value::Number(f64::from_le_bytes(b)));
             }
             Kind::Fixed => {
-                let v = ctx.string_from_bytes(&here[..item.size]);
-                out.push(v);
+                out.push(slice(ctx, data, pos, pos + item.size));
             }
             Kind::Sized => {
                 let n = get_int(here, item.size, f.little, false, "unpack")? as usize;
                 if n > here.len() - item.size {
                     return Err(short());
                 }
-                let v = ctx.string_from_bytes(&here[item.size..item.size + n]);
-                out.push(v);
+                out.push(slice(ctx, data, pos + item.size, pos + item.size + n));
                 pos += n;
             }
             Kind::Zero => {
@@ -411,8 +418,7 @@ pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                         "invalid argument #2 to 'unpack' (unfinished string for format 'z')".into(),
                     ));
                 };
-                let v = ctx.string_from_bytes(&here[..n]);
-                out.push(v);
+                out.push(slice(ctx, data, pos, pos + n));
                 pos += n + 1;
             }
             Kind::Padding | Kind::Align | Kind::Nothing => {}

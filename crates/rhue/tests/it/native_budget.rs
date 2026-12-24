@@ -168,3 +168,168 @@ fn concat_is_charged_for_what_it_joins() {
     };
     assert!((1.0..=40.0).contains(&calls), "{calls} calls");
 }
+
+/// Runs `src` with 2 million instructions and 64 MB, and an interrupt after 20
+/// seconds so a broken charge fails instead of hanging the suite.
+fn limited(src: &str) -> Result<Vec<rhue::Value>, String> {
+    let mut e = Engine::new();
+    e.set_instruction_limit(Some(2_000_000));
+    e.set_memory_limit(Some(64 << 20));
+    let handle = e.interrupt_handle();
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(20)).is_err() {
+            handle.interrupt();
+        }
+    });
+    let out = e.eval(src).map_err(|e| e.to_string());
+    let _ = done.send(());
+    watchdog.join().unwrap();
+    out
+}
+
+#[test]
+fn builtins_are_charged_for_the_work_they_do() {
+    // one call each of these goes over a lot of memory, so a loop of them has
+    // to run out long before the 20 seconds do
+    let setup = "local s = string.rep('a', 2^20) local s2 = string.rep('a', 2^20 - 1) .. 'b' \
+                 local t = table.create(1e5, 1) local b = buffer.create(1e6) \
+                 local e = {} for i = 1, 1e4 do e['k' .. i] = i end \
+                 for i = 1, 1e4 do e['k' .. i] = nil end ";
+    for body in [
+        "table.find(t, 2)",
+        "table.insert(t, 1, 1) table.remove(t, 1)",
+        "table.clone(t)",
+        "table.create(1e5, 1)",
+        "table.sort(t)",
+        "table.sort({s, s2, s, s2})",
+        "next(e)",
+        "for _ in e do end",
+        "buffer.fill(b, 0, 1)",
+        "buffer.copy(b, 0, b, 1, 9e5)",
+        "buffer.tostring(b)",
+        "string.split(s, 'b')",
+        "string.find(s, 'b', 1, true)",
+        "string.match(s, '[xyz]')",
+        "string.upper(s)",
+        "string.format('%s', s)",
+        "local x = s .. i",
+        "local x = `{s}{i}`",
+        "local x = s < s2",
+        "tonumber(s)",
+        "utf8.len(s)",
+        "os.date(s)",
+        "pcall(error, s)",
+        "collectgarbage()",
+    ] {
+        let err = limited(&format!("{setup} for i = 1, 1e9 do {body} end")).unwrap_err();
+        assert!(err.contains("instruction limit"), "{body}: {err}");
+    }
+}
+
+#[test]
+fn one_call_cant_run_away_either() {
+    let s = "local s = string.rep('a', 2^20) ";
+    for src in [
+        // these all used to go over the string once for every byte in it
+        "return string.find(string.rep('(', 2^20), '%b()')",
+        "return string.find(s, string.rep('a', 2^19) .. 'b', 1, true)",
+        "return string.find(s, string.rep('a', 2^19) .. 'b.')",
+        "return string.find(s, '[' .. string.rep('b', 2^18) .. 'c]')",
+        "return string.find(s, '%f[' .. string.rep('b', 2^18) .. ']')",
+        "return string.find(s, '(a*)%1b')",
+        "return string.split(s, string.rep('a', 2^19) .. 'b')",
+    ] {
+        let err = limited(&format!("{s}{src}")).unwrap_err();
+        assert!(err.contains("instruction limit"), "{src}: {err}");
+    }
+}
+
+#[test]
+fn results_are_checked_against_the_memory_limit_while_they_grow() {
+    // each of these asks for gigabytes
+    let s = "local s = string.rep('a', 2^20) ";
+    for src in [
+        "return string.gsub(s, 'a', string.rep('%0', 1000))",
+        "return string.gsub(s, 'a*', string.rep('%0', 10000))",
+        "return string.format(string.rep('%s', 7000), table.unpack(table.create(7000, s)))",
+        "return string.split(string.rep(s, 32), '')",
+        "print(table.unpack(table.create(7000, s)))",
+        "return string.format('%200000000d', 1)",
+        "local t = setmetatable({}, {__tostring = function() return s end}) \
+         return `{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}`",
+    ] {
+        let err = limited(&format!("{s}{src}")).unwrap_err();
+        assert!(
+            err.contains("not enough memory") || err.contains("instruction limit"),
+            "{src}: {err}"
+        );
+    }
+}
+
+#[test]
+fn huge_widths_and_precisions_are_errors() {
+    let mut e = Engine::new();
+    for spec in [
+        "%.70000f",
+        "%.70000e",
+        "%.70000g",
+        "%.70000d",
+        "%99999999999999999999999d",
+        "%99999999999999999999999s",
+    ] {
+        let (ok, message): (bool, String) = e
+            .eval_as(&format!("return pcall(string.format, '{spec}', 1)"))
+            .unwrap();
+        assert!(!ok && message.contains("too long"), "{spec}: {message}");
+    }
+    // cutting a string is fine with any, and there's room for a lot of digits
+    assert_eq!(
+        e.eval_as::<String>("return string.format('%.99999999s', 'abc')")
+            .unwrap(),
+        "abc"
+    );
+    assert_eq!(
+        e.eval_as::<f64>("return #string.format('%.30000f', 1) + #string.format('%.300d', 7)")
+            .unwrap(),
+        30302.0
+    );
+}
+
+#[test]
+fn error_handlers_cant_nest_forever() {
+    for src in [
+        "local function b() xpcall(nil, b) end pcall(b) return true",
+        "local function f() return pcall(pcall, f) end f() return true",
+    ] {
+        limited(src).unwrap();
+    }
+}
+
+#[test]
+fn errors_deep_in_the_stack_are_charged() {
+    let err = limited(
+        "local function deep(n) if n > 0 then deep(n - 1) return end \
+         while true do pcall(error, 'x') end end deep(5000)",
+    )
+    .unwrap_err();
+    assert!(err.contains("instruction limit"), "{err}");
+}
+
+#[test]
+fn looking_at_a_big_string_is_cheap() {
+    // none of these copy it, so going through one piece by piece still works
+    // with a limit
+    let mut e = Engine::new();
+    e.set_instruction_limit(Some(3_000_000));
+    let n: f64 = e
+        .eval_as(
+            "local s = string.rep('ab,', 30000) local n, at = 0, 1 \
+             while true do local a, b = string.find(s, ',', at, true) \
+             if not a then break end \
+             n += string.byte(s, a) + utf8.codepoint(s, a) + #string.match(s, '^%a+', at) \
+             at = b + 1 end return n",
+        )
+        .unwrap();
+    assert_eq!(n, 30000.0 * (44.0 + 44.0 + 2.0));
+}
