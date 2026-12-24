@@ -3968,13 +3968,19 @@ impl Vm {
             // could move or write the stack (see `regs.rs`)
             #[cfg(feature = "unsafe-dispatch")]
             let mut win = regs::Regs::new(&mut self.stack, base);
+            #[cfg(not(feature = "unsafe-dispatch"))]
+            let mut win = regs::window(&mut self.stack, base);
             // takes `win` again, after anything that might have moved or
-            // written the stack. nothing to do without `unsafe-dispatch`
+            // written the stack
             macro_rules! refresh {
                 () => {
                     #[cfg(feature = "unsafe-dispatch")]
                     {
                         win = regs::Regs::new(&mut self.stack, base);
+                    }
+                    #[cfg(not(feature = "unsafe-dispatch"))]
+                    {
+                        win = regs::window(&mut self.stack, base);
                     }
                 };
             }
@@ -3998,9 +4004,12 @@ impl Vm {
                         self.budget -= n;
                     }};
                 }
-                if hooked && let Some(event) = self.hook_due(&f.cl.proto, at) {
-                    self.hook_event(f, at, event)?;
-                    continue 'frame;
+                if hooked {
+                    if let Some(event) = self.hook_due(&f.cl.proto, at) {
+                        self.hook_event(f, at, event)?;
+                        continue 'frame;
+                    }
+                    refresh!();
                 }
                 #[cfg(not(feature = "unsafe-dispatch"))]
                 let (ins, op) = {
@@ -4035,8 +4044,8 @@ impl Vm {
                 win.check(&self.stack, base);
                 // the registers, for one use at a time. every spot below that
                 // writes the stack another way, or calls something that might,
-                // takes `win` again before the next use (a no-op without
-                // `unsafe-dispatch`, where each use borrows the stack again)
+                // takes `win` again before the next use. without
+                // `unsafe-dispatch` the borrow checker makes sure of it
                 #[cfg(feature = "unsafe-dispatch")]
                 macro_rules! regs {
                     () => {
@@ -4054,7 +4063,7 @@ impl Vm {
                 #[cfg(not(feature = "unsafe-dispatch"))]
                 macro_rules! regs {
                     () => {
-                        regs::window(&mut self.stack, base)
+                        win
                     };
                 }
                 // `l < r` / `l <= r`, numbers inline, strings and errors out of
@@ -4286,10 +4295,13 @@ impl Vm {
                     Op::Eq => {
                         let (l, r) = (regs!()[b], regs!()[c]);
                         let equal = l.raw_eq(r);
-                        if !equal && self.may_have_eq(l, r) {
-                            sync!();
-                            self.eq_meta(f, at, (l, r), ins.a() != 0)?;
-                            continue 'frame;
+                        if !equal {
+                            if self.may_have_eq(l, r) {
+                                sync!();
+                                self.eq_meta(f, at, (l, r), ins.a() != 0)?;
+                                continue 'frame;
+                            }
+                            refresh!();
                         }
                         cond!(at, equal)
                     }
@@ -4376,7 +4388,9 @@ impl Vm {
                     Op::GetUpval => {
                         regs!()[a] = match f.cl.upvalues[b].get() {
                             Upvalue::Open { index, thread } if thread == self.current => {
-                                self.stack[index as usize]
+                                let v = self.stack[index as usize];
+                                refresh!();
+                                v
                             }
                             Upvalue::Open { index, thread } => {
                                 self.heap.thread(thread).state.stack[index as usize]
@@ -4597,6 +4611,7 @@ impl Vm {
                                 let _ = tbl.set(Value::Number((start + i + 1) as f64), v);
                             }
                         });
+                        refresh!();
                         gc!();
                     }
                     Op::Data => fail!(at, "executed a DATA word"),

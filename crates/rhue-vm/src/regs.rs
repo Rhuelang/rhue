@@ -2,7 +2,7 @@
 //!
 //! With the `unsafe-dispatch` feature this is one of the two bits of `unsafe`
 //! in Rhue (the other is the instruction fetch in `dispatch`). Without it
-//! there's no [`Regs`], and [`window`] borrows the stack the checked way.
+//! there's no [`Regs`], the loop holds on to the borrow from [`window`].
 //!
 //! Every instruction reads and writes registers, and taking them as
 //! `&mut self.stack[base..base + REG_WINDOW]` each time costs two bounds checks
@@ -10,7 +10,10 @@
 //! [`Regs`] does the bounds check once, when the loop picks up a frame, and
 //! keeps a pointer after that.
 //!
-//! It stays valid as long as nothing reallocates or writes the stack through
+//! The checked loop does the same with a plain `&mut`, taken again at the same
+//! spots. The borrow checker catches a missed one there.
+//!
+//! [`Regs`] stays valid as long as nothing reallocates or writes the stack through
 //! `self.stack` between taking it and using it. The loop takes a new one
 //! whenever that might have happened: on every frame switch, and after every
 //! helper call or direct stack write that comes back into the same frame.

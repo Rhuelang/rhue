@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.14.2] - 2026-12-23
+
+Calling into a script from Rust costs less than half of what it did.
 
 - Fix: `Context::call` and `Context::call_value` skip work that was already done, like wiping the whole register stack before and after every call. Calling a script function from Rust takes about 59% less time, and a native calling back into a script about 47% less.
 - Fix: Passing a table, function or object to a native is 14 to 21% faster, keeping it alive doesn't go through a hash map anymore.
@@ -15,6 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: A call that was still going when its module got reloaded keeps everything its old code uses until it's done. The collector could take some of it before.
 - Fix: Reloading a module that had one function in two fields gives each field its own new function when the new code has different ones. Both used to get the same one. The other way round, two old functions that became one both run it.
 - Fix: The same goes for tables, one table in two fields comes apart on a reload when the new code has different functions in each. Both start with what the old one held. Objects your script put in two spots while it ran stay one object.
+- Fix: The default build takes 0.5 to 6.7% fewer instructions on every benchmark (loops get the most), it borrows a function's registers once instead of on every instruction. Still no `unsafe` without `unsafe-dispatch`.
 
 ## [3.14.1] - 2026-12-23
 
