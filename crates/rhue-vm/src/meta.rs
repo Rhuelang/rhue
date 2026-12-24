@@ -118,37 +118,39 @@ impl Events {
     }
 }
 
-/// `t[key]` for a string key, going through any `__index` *tables* (classes
-/// and what they inherit from). `None` means take the slow path, something in
-/// there isn't a table. `hint` ends up at the key's position in whichever table
-/// had it, so calling the same method again doesn't search the class for it.
+/// What `t[key]` finds through `meta`, `t`'s metatable, going through any
+/// `__index` *tables* (classes and what they inherit from). `None` means take
+/// the slow path, something in there isn't a table. `hint` ends up at the
+/// key's position in the class that had it, so calling the same method again
+/// doesn't search for it.
 ///
-/// It's a free function so it only borrows the heap and the event names, and
-/// out of line since the dispatch loop checks for a hit on `t` itself first.
+/// It's a free function so it only borrows the heap and the event names. Out
+/// of line, inlining it makes every other instruction in the loop slower.
 #[inline(never)]
-pub(crate) fn lookup(
+pub(crate) fn class_lookup(
     heap: &crate::Heap,
     events: &Events,
-    t: TableRef,
+    meta: TableRef,
     key: StrRef,
     hint: &Cell<u32>,
 ) -> Option<Value> {
-    let mut table = heap.table(t);
-    // the loop just looked at `hint` in this one
-    let mut v = table.find_str(key, hint);
+    let mut meta = meta;
     for _ in 0..MAX_CHAIN {
-        if !v.is_nil() {
-            return Some(v);
-        }
-        let Some(meta) = table.meta() else {
-            return Some(Value::Nil);
-        };
         match heap.table(meta).index_field(events.get(Event::Index)) {
-            Value::Table(class) => table = heap.table(class),
+            Value::Table(class) => {
+                let class = heap.table(class);
+                let v = class.get_str_hinted(key, hint);
+                if !v.is_nil() {
+                    return Some(v);
+                }
+                match class.meta() {
+                    Some(m) => meta = m,
+                    None => return Some(Value::Nil),
+                }
+            }
             Value::Nil => return Some(Value::Nil),
             _ => return None,
         }
-        v = table.get_str_hinted(key, hint);
     }
     None
 }

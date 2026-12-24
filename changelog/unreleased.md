@@ -1,2 +1,3 @@
 - Fix: Making a closure that captures something reuses memory from collected ones, so code that makes a lot of callbacks spends about 60% less time on that. It holds on to a bit over 1 MB at most.
 - Fix: Calling a method remembers where in the class it was, and goes through parent classes without starting over. Inherited methods and ones from big classes are about 15 to 20% faster to call. Fields read through a class go the same way.
+- Fix: Arithmetic and comparing numbers is faster, a loop that's mostly math takes about 9% less time.

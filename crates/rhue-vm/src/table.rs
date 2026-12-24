@@ -329,6 +329,10 @@ impl Table {
     /// `t[key]` for a string key, trying the hash slot in `hint` first and
     /// updating it after a miss (see `rhue_bytecode::InlineCache`).
     #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "array indices are checked against the array's length first"
+    )]
     pub fn get_str_hinted(&self, key: StrRef, hint: &Cell<u32>) -> Value {
         let k = Key::String(key);
         if let Some((found, v)) = self.hash.get_index(hint.get() as usize)
@@ -336,17 +340,7 @@ impl Table {
         {
             return *v;
         }
-        self.find_str(key, hint)
-    }
-
-    /// [`get_str_hinted`](Self::get_str_hinted) when it's not at `hint`.
-    #[inline]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "array indices are checked against the array's length first"
-    )]
-    pub(crate) fn find_str(&self, key: StrRef, hint: &Cell<u32>) -> Value {
-        match self.hash.get_index_of(&Key::String(key)) {
+        match self.hash.get_index_of(&k) {
             Some(i) => {
                 hint.set(i as u32);
                 *self.hash.get_index(i).expect("index just found").1

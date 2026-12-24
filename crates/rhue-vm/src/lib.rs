@@ -4242,26 +4242,31 @@ impl Vm {
                 }
                 macro_rules! less {
                     ($pc:expr, $op:ident, $l:expr, $r:expr, $cmp:tt) => {{
-                        let (l, r) = ($l, $r);
-                        match (l, r) {
-                            (Value::Number(x), Value::Number(y)) => x $cmp y,
-                            (Value::String(x), Value::String(y)) => {
-                                // as far as the shorter one goes, and that's
-                                // quicker than copying
-                                let n = self.heap.bytes(x).len().min(self.heap.bytes(y).len());
-                                if n >= 4 * BYTES_PER_INSTRUCTION {
-                                    spend!((n / (4 * BYTES_PER_INSTRUCTION)) as u64);
+                        if let Value::Number(x) = $l
+                            && let Value::Number(y) = $r
+                        {
+                            x $cmp y
+                        } else {
+                            let (l, r) = ($l, $r);
+                            match (l, r) {
+                                (Value::String(x), Value::String(y)) => {
+                                    // as far as the shorter one goes, and that's
+                                    // quicker than copying
+                                    let n = self.heap.bytes(x).len().min(self.heap.bytes(y).len());
+                                    if n >= 4 * BYTES_PER_INSTRUCTION {
+                                        spend!((n / (4 * BYTES_PER_INSTRUCTION)) as u64);
+                                    }
+                                    match compare(Op::$op, l, r, &self.heap) {
+                                        Ok(b) => b,
+                                        Err(m) => fail!($pc, "{m}"),
+                                    }
                                 }
-                                match compare(Op::$op, l, r, &self.heap) {
-                                    Ok(b) => b,
-                                    Err(m) => fail!($pc, "{m}"),
+                                // `__lt` / `__le`, or the error
+                                _ => {
+                                    f.set_pc(pc);
+                                    self.compare_meta(f, $pc, Op::$op, (l, r), ins.a() != 0)?;
+                                    continue 'frame;
                                 }
-                            }
-                            // `__lt` / `__le`, or the error
-                            _ => {
-                                f.set_pc(pc);
-                                self.compare_meta(f, $pc, Op::$op, (l, r), ins.a() != 0)?;
-                                continue 'frame;
                             }
                         }
                     }};
@@ -4303,19 +4308,19 @@ impl Vm {
                     };
                 }
                 // arithmetic on two numbers inline, anything else (metamethods,
-                // errors) out of line
+                // errors) out of line. the operands only get copied whole for
+                // that, matching on a copy moves their padding around too
                 macro_rules! arith {
                     ($op:ident, $l:expr, $r:expr) => {{
-                        let (l, r) = ($l, $r);
-                        match (l, r) {
-                            (Value::Number(x), Value::Number(y)) => {
-                                regs!()[a] = Value::Number(arith(ArithOp::$op, x, y))
-                            }
-                            _ => {
-                                sync!();
-                                self.arith_meta(f, at, ArithOp::$op, (l, r), base + a)?;
-                                continue 'frame;
-                            }
+                        if let Value::Number(x) = $l
+                            && let Value::Number(y) = $r
+                        {
+                            regs!()[a] = Value::Number(arith(ArithOp::$op, x, y));
+                        } else {
+                            let operands = ($l, $r);
+                            sync!();
+                            self.arith_meta(f, at, ArithOp::$op, operands, base + a)?;
+                            continue 'frame;
                         }
                     }};
                 }
@@ -4674,10 +4679,18 @@ impl Vm {
                         }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                match meta::lookup(&self.heap, &self.events, t, s, &cache[at]) {
-                                    Some(v) => regs!()[a] = v,
-                                    None => index_slow!(obj, key),
+                                let hint = &cache[at];
+                                let table = self.heap.table(t);
+                                let mut v = table.get_str_hinted(s, hint);
+                                if v.is_nil()
+                                    && let Some(m) = table.meta()
+                                {
+                                    match meta::class_lookup(&self.heap, &self.events, m, s, hint) {
+                                        Some(found) => v = found,
+                                        None => index_slow!(obj, key),
+                                    }
                                 }
+                                regs!()[a] = v;
                             }
                             _ => index_slow!(obj, key),
                         }
@@ -4748,15 +4761,24 @@ impl Vm {
                         }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let Some(method) =
-                                    meta::lookup(&self.heap, &self.events, t, s, &cache[at])
-                                else {
+                                let hint = &cache[at];
+                                let table = self.heap.table(t);
+                                let mut method = table.get_str_hinted(s, hint);
+                                let class_method = match (method, table.meta()) {
+                                    (Value::Nil, Some(m)) => {
+                                        meta::class_lookup(&self.heap, &self.events, m, s, hint)
+                                    }
+                                    _ => Some(method),
+                                };
+                                if let Some(found) = class_method {
+                                    method = found;
+                                } else {
                                     sync!();
                                     self.stack[base + a + 1] = obj;
                                     self.index_meta(f, at, obj, key, base + a)?;
                                     gc!();
                                     continue 'frame;
-                                };
+                                }
                                 regs!()[a] = method;
                                 regs!()[a + 1] = obj;
                             }
