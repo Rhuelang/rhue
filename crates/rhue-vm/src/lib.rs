@@ -3299,8 +3299,14 @@ impl Vm {
         let mut f = entry;
         let mut top = top;
         loop {
-            match self.dispatch(&mut f, &mut top) {
-                Ok(values) => return Ok(values),
+            let step = if self.hooks.hook.is_some() {
+                self.dispatch::<true>(&mut f, &mut top)
+            } else {
+                self.dispatch::<false>(&mut f, &mut top)
+            };
+            match step {
+                Ok(Some(values)) => return Ok(values),
+                Ok(None) => {}
                 // a coroutine suspends, its frame waits for the next resume
                 Err(thrown) if thrown.yielding => {
                     // a pause starts its instruction over, which might read top
@@ -3928,7 +3934,15 @@ impl Vm {
         self.index_meta(f, at, global, Value::String(field), dest)
     }
 
-    fn dispatch(&mut self, f: &mut Frame, top: &mut usize) -> Result<Rets, Thrown> {
+    /// Runs `f` until it returns from the frame `run` started with. There are
+    /// two copies of this, `HOOKED` is the one that asks the debug hook about
+    /// every instruction. `Ok(None)` means a hook got set or cleared, so it's
+    /// the other one's turn.
+    fn dispatch<const HOOKED: bool>(
+        &mut self,
+        f: &mut Frame,
+        top: &mut usize,
+    ) -> Result<Option<Rets>, Thrown> {
         macro_rules! fail {
             ($pc:expr, $($msg:tt)*) => {{
                 let msg = format!($($msg)*);
@@ -3951,10 +3965,11 @@ impl Vm {
         // instructions never touch `f` at all, and `f.pc()` only gets written
         // back before something that reads it
         'frame: loop {
-            // debug hooks: one flag on the fast path, the details are in
-            // `debug.rs`
-            let hooked = self.hooks.hook.is_some();
-            if hooked && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
+            // debug hooks, the details are in `debug.rs`
+            if self.hooks.hook.is_some() != HOOKED {
+                return Ok(None);
+            }
+            if HOOKED && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
                 f.call_reported = true;
                 self.call_event(f)?;
                 continue 'frame;
@@ -4004,7 +4019,7 @@ impl Vm {
                         self.budget -= n;
                     }};
                 }
-                if hooked {
+                if HOOKED {
                     if let Some(event) = self.hook_due(&f.cl.proto, at) {
                         self.hook_event(f, at, event)?;
                         continue 'frame;
@@ -4748,14 +4763,14 @@ impl Vm {
                                 for (i, slot) in buf.iter_mut().enumerate().take(n) {
                                     *slot = self.stack[a + i];
                                 }
-                                return Ok(Rets::from_buf_and_len(buf, n));
+                                return Ok(Some(Rets::from_buf_and_len(buf, n)));
                             }
                             let mut values = Rets::with_capacity(n + 1);
                             if f.protected {
                                 values.push(Value::Bool(true));
                             }
                             values.extend_from_slice(&self.stack[a..end]);
-                            return Ok(values);
+                            return Ok(Some(values));
                         }
                         // results move down to the callee's slot, which is
                         // below them, so a forward copy never overwrites one
