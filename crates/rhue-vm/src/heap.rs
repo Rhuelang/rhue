@@ -135,7 +135,7 @@ pub enum ThreadEnd {
 pub(crate) struct ThreadState {
     pub(crate) stack: Vec<Value>,
     pub(crate) stack_top: usize,
-    pub(crate) frames: Vec<crate::Frame>,
+    pub(crate) frames: crate::frames::Frames,
     /// Continuations waiting on `call_then` frames, innermost last. Unlike
     /// the rest these stay here while the thread runs, so resuming doesn't
     /// move them (almost every thread has none).
@@ -1480,7 +1480,7 @@ impl Heap {
                 for &v in &st.stack[..st.stack_top] {
                     marks.value(v);
                 }
-                for frame in &st.frames {
+                for frame in st.frames.iter() {
                     frame.for_each_root(|v| marks.value(v));
                     if self.swapped_out(frame) {
                         frame.cl.mark(epoch, marks);

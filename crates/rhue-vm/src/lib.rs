@@ -39,6 +39,7 @@ mod debug;
 mod debuglib;
 mod envname;
 mod fastcall;
+mod frames;
 pub mod hash;
 mod hashpart;
 pub mod heap;
@@ -67,6 +68,7 @@ pub use coroutine::Pause;
 use debug::Spot;
 pub use debug::{DebugCtx, DebugEvent, DebugHook, FrameInfo, HookMask};
 pub use envname::EnvName;
+use frames::Frames;
 pub use heap::{
     BufRef, CoStatus, Constants, Fast, FastFn, FnRef, Function, GcRoot, Heap, HeapStats,
     LuaClosure, Native, NativeFn, Rets, Special, StrRef, TableRef, Thread, ThreadEnd, ThreadRef,
@@ -334,7 +336,7 @@ impl Drop for NativeCtx<'_> {
         if self.parked
             && let Some(f) = self.caller.as_deref_mut()
         {
-            *f = self.vm.frames.pop().expect("the native's parked caller");
+            self.vm.unpark(f);
         }
     }
 }
@@ -363,8 +365,7 @@ impl Parker<'_> {
 
 #[inline(never)]
 fn park_frame(vm: &mut Vm, f: &mut Frame) {
-    let placeholder = vm.placeholder_frame(f.closure);
-    vm.frames.push(std::mem::replace(f, placeholder));
+    vm.park(f);
 }
 
 impl NativeCtx<'_> {
@@ -550,14 +551,30 @@ struct Import {
     epoch: u64,
 }
 
-/// A call in progress.
-pub(crate) struct Frame {
+/// A call in progress. Boxed so calls and returns swap a pointer, the frame
+/// itself never moves. [`Frames`] has the waiting ones and reuses the rest.
+pub(crate) struct Frame(Box<FrameData>);
+
+impl std::ops::Deref for Frame {
+    type Target = FrameData;
+
+    #[inline(always)]
+    fn deref(&self) -> &FrameData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Frame {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut FrameData {
+        &mut self.0
+    }
+}
+
+pub(crate) struct FrameData {
     closure: FnRef,
-    /// The closure's prototype, constants and upvalues (one `Rc`, so entering
-    /// and leaving a frame is cheap. frames are kept small since every call
-    /// moves one).
+    /// The closure's prototype, constants and upvalues.
     cl: Rc<LuaClosure>,
-    /// `u32`s (like `ret_to`) so the frame stays small, every call moves one.
     pc: u32,
     /// Absolute stack index of register 0.
     base: u32,
@@ -578,6 +595,10 @@ pub(crate) struct Frame {
     after: After,
     /// The debug hook was told about this call.
     call_reported: bool,
+    /// `RETURN` can take its short way out: the caller wants one result, and
+    /// there's nothing to do besides handing it over. Only `push_plain` sets
+    /// this, so there's always a caller in the same `run`.
+    plain: bool,
     /// Set when this frame got entered by tail calls: where they came from, for
     /// tracebacks (their frames are gone). Reused, not reallocated, by each
     /// tail call after.
@@ -636,7 +657,7 @@ fn take_scratch(scratch: &mut String) -> String {
     out
 }
 
-impl Frame {
+impl FrameData {
     /// The values this frame keeps alive besides its registers.
     pub(crate) fn for_each_root(&self, mut mark: impl FnMut(Value)) {
         mark(Value::Function(self.closure));
@@ -1176,7 +1197,7 @@ pub struct Vm {
     /// and aren't collector roots. Every slot gets written before `stack_top`
     /// grows over it.
     stack_top: usize,
-    frames: Vec<Frame>,
+    frames: Frames,
     /// Open upvalues sorted by stack index (new ones are almost always above
     /// the old ones, so it's a push).
     open_upvalues: Vec<(usize, UpvalRef)>,
@@ -1242,7 +1263,7 @@ pub struct Vm {
     /// Stacks and frame lists of threads that finished, for new threads to
     /// start on instead of growing their own from nothing (see
     /// [`Vm::new_thread`]).
-    spare_stacks: Vec<(Vec<Value>, Vec<Frame>)>,
+    spare_stacks: Vec<(Vec<Value>, Frames)>,
     /// How many interpreter loops are nested on the Rust stack (natives calling
     /// back, nested metamethods, resumes). A coroutine can only yield from the
     /// depth it was resumed at.
@@ -1375,7 +1396,7 @@ impl Vm {
             import_ids: FxHashMap::default(),
             stack: Vec::new(),
             stack_top: 0,
-            frames: Vec::new(),
+            frames: Frames::default(),
             open_upvalues: Vec::new(),
             next_fn: None,
             ipairs_fn: None,
@@ -1694,9 +1715,20 @@ impl Vm {
     }
 
     fn collect(&mut self, current: Option<&Frame>) {
+        self.drop_spare_frames();
         let roots = self.gc_roots(current);
         self.heap.collect(roots);
         self.drop_dead_env_data();
+    }
+
+    /// Finished calls' frames still have their closures, which would keep dead
+    /// ones around outside the heap's count. Threads that yielded did this when
+    /// they stopped.
+    fn drop_spare_frames(&mut self) {
+        self.frames.drop_spares();
+        for &t in &self.resumers {
+            self.heap.thread_state_mut(t).frames.drop_spares();
+        }
     }
 
     /// The heap's in one piece again, so whatever the host's `Drop`s do is fine.
@@ -1706,6 +1738,7 @@ impl Vm {
 
     fn step(&mut self, current: Option<&Frame>, work: usize) -> bool {
         if self.heap.idle() {
+            self.drop_spare_frames();
             let roots = self.gc_roots(current);
             self.heap.start(roots);
         }
@@ -2582,7 +2615,7 @@ impl Vm {
                 }
             }
             Function::Lua(_) => {
-                let frame = match self.enter_lua(callee, slot, nargs, None, false) {
+                let frame = match self.enter_lua(callee, slot, nargs, None) {
                     Ok(frame) => frame,
                     Err(m) => return Err(self.throw_here(m)),
                 };
@@ -2645,24 +2678,30 @@ impl Vm {
         result
     }
 
-    /// A frame holding nothing, swapped in for the current frame while that one
-    /// waits in `frames` (so tracebacks and the collector see it).
+    /// Puts `f` in `frames`, so tracebacks and the collector see it while
+    /// something else runs. A frame holding nothing stands in for it until
+    /// [`unpark`](Self::unpark).
     #[inline]
-    fn placeholder_frame(&self, closure: FnRef) -> Frame {
-        Frame {
-            closure,
-            cl: self.placeholder.clone(),
-            pc: 0,
-            base: 0,
-            varargs: None,
-            ret_to: 0,
-            ret_want: ALL_RESULTS,
-            protected: false,
-            xpcall: false,
-            after: After::Nothing,
-            call_reported: false,
-            trail: None,
+    fn park(&mut self, f: &mut Frame) {
+        let stand_in = self.frames.next_for(f.closure, &self.placeholder);
+        stand_in.base = 0;
+        stand_in.ret_to = 0;
+        stand_in.ret_want = ALL_RESULTS;
+        self.frames.enter_next(f);
+    }
+
+    #[inline]
+    fn unpark(&mut self, f: &mut Frame) {
+        self.frames.leave_plain(f);
+    }
+
+    /// Goes back to the calling frame from a finished one.
+    #[inline(never)]
+    fn leave(&mut self, f: &mut Frame) {
+        if let Some(trail) = f.trail.take() {
+            self.recycle_trail(trail);
         }
+        self.frames.leave(f);
     }
 
     /// Runs a native called from `f` (parked in `frames` if it needs to be).
@@ -2685,99 +2724,29 @@ impl Vm {
         func_slot: usize,
         nargs: usize,
         want: Option<usize>,
-        protected: bool,
     ) -> Result<Frame, String> {
-        let Function::Lua(closure) = self.heap.function(callee) else {
+        let Function::Lua(cl) = self.heap.function(callee) else {
             unreachable!("enter_lua on a native")
         };
-        let cl = closure.clone();
-        self.enter_closure(callee, cl, func_slot, nargs, want, protected)
-    }
-
-    /// [`enter_lua`](Self::enter_lua) for a caller that already has the
-    /// closure.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "stack slots and pcs stay far under u32 (the stack and code are capped), opcodes are a byte"
-    )]
-    fn enter_closure(
-        &mut self,
-        callee: FnRef,
-        cl: Rc<LuaClosure>,
-        func_slot: usize,
-        nargs: usize,
-        want: Option<usize>,
-        protected: bool,
-    ) -> Result<Frame, String> {
-        let varargs = self.frame_setup(&cl.proto, func_slot, nargs)?;
-        Ok(Frame {
-            closure: callee,
-            cl,
-            pc: 0,
-            base: (func_slot + 1) as u32,
-            varargs,
-            ret_to: func_slot as u32,
-            ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
-            protected,
-            xpcall: false,
-            after: After::Nothing,
-            call_reported: false,
-            trail: None,
-        })
-    }
-
-    /// A plain call of Lua closure `callee`: its frame becomes `f`, and the
-    /// caller's goes on the frame stack. Built in place, not returned, since
-    /// every call moves a frame and that's most of what a call costs.
-    #[inline]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "stack slots and pcs stay far under u32 (the stack and code are capped), opcodes are a byte"
-    )]
-    fn push_closure(
-        &mut self,
-        f: &mut Frame,
-        callee: FnRef,
-        cl: Rc<LuaClosure>,
-        func_slot: usize,
-        nargs: usize,
-        want: Option<usize>,
-    ) -> Result<(), String> {
-        let varargs = self.frame_setup(&cl.proto, func_slot, nargs)?;
-        let caller = std::mem::replace(
-            f,
-            Frame {
-                closure: callee,
-                cl,
-                pc: 0,
-                base: (func_slot + 1) as u32,
-                varargs,
-                ret_to: func_slot as u32,
-                ret_want: want.map_or(ALL_RESULTS, |w| w as u32),
-                protected: false,
-                xpcall: false,
-                after: After::Nothing,
-                call_reported: false,
-                trail: None,
-            },
-        );
-        self.frames.push(caller);
-        Ok(())
+        let mut frame = self.frames.take(callee, cl);
+        let varargs = self.frame_setup(&frame.cl.proto, func_slot, nargs, 1)?;
+        frame.start(func_slot, want, varargs);
+        Ok(frame)
     }
 
     /// The stack side of entering a frame for `proto` at `func_slot + 1`:
     /// room for its registers, nil in the ones the arguments don't fill, and
-    /// any arguments past its parameters, for `...`.
+    /// any arguments past its parameters, for `...`. `waiting` is 1 if the
+    /// caller isn't in `frames` yet.
     #[inline(always)]
     fn frame_setup(
         &mut self,
         proto: &Proto,
         func_slot: usize,
         nargs: usize,
+        waiting: usize,
     ) -> Result<Option<Box<Box<[Value]>>>, String> {
-        if self.frames.len() + 1 >= self.max_frames {
+        if self.frames.len() + waiting >= self.max_frames {
             return Err("stack overflow".into());
         }
         let new_base = func_slot + 1;
@@ -2804,8 +2773,8 @@ impl Vm {
     }
 
     /// Starts a call to a Lua function that isn't variadic, with nothing special
-    /// about it (no `pcall`, no metamethod). `false` when the stack's
-    /// full.
+    /// about it (no `pcall`, no metamethod), in the next spare frame. That one
+    /// already has the callee's `cl`. `false` when the stack's full.
     #[inline]
     #[expect(
         clippy::cast_possible_truncation,
@@ -2815,15 +2784,21 @@ impl Vm {
         &mut self,
         f: &mut Frame,
         callee: FnRef,
-        cl: Rc<LuaClosure>,
         func_slot: usize,
         nargs: usize,
         ret_want: u32,
     ) -> bool {
         let base = func_slot + 1;
-        let used = (cl.proto.max_stack as usize).max(nargs);
-        let clean = nargs.min(cl.proto.num_params as usize);
-        if self.frames.len() + 1 >= self.max_frames || base + used > MAX_STACK {
+        if self.frames.len() + 1 >= self.max_frames {
+            return false;
+        }
+        let Some(new) = self.frames.next() else {
+            return false;
+        };
+        let proto = &new.cl.proto;
+        let used = (proto.max_stack as usize).max(nargs);
+        let clean = nargs.min(proto.num_params as usize);
+        if base + used > MAX_STACK {
             return false;
         }
         self.stack_top = self.stack_top.max(base + used);
@@ -2832,24 +2807,13 @@ impl Vm {
         }
         // missing parameters are nil, registers above them start clean
         self.stack[base + clean..base + used].fill(Value::Nil);
-        let caller = std::mem::replace(
-            f,
-            Frame {
-                closure: callee,
-                cl,
-                pc: 0,
-                base: base as u32,
-                varargs: None,
-                ret_to: func_slot as u32,
-                ret_want,
-                protected: false,
-                xpcall: false,
-                after: After::Nothing,
-                call_reported: false,
-                trail: None,
-            },
-        );
-        self.frames.push(caller);
+        new.closure = callee;
+        new.pc = 0;
+        new.base = base as u32;
+        new.ret_to = func_slot as u32;
+        new.ret_want = ret_want;
+        new.plain = ret_want == 1;
+        self.frames.enter_next(f);
         true
     }
 
@@ -3371,7 +3335,8 @@ impl Vm {
     /// `JMP` after it, or takes it, like the dispatch loop would.
     fn finish_cond(&mut self, f: &mut Frame, result: bool, expect: bool) -> Result<(), Thrown> {
         if result != expect {
-            f.set_pc(f.pc() + 1);
+            let next = f.pc() + 1;
+            f.set_pc(next);
             return Ok(());
         }
         let jump = f.cl.proto.code.get(f.pc()).copied();
@@ -3386,7 +3351,8 @@ impl Vm {
                     self.budget -= n;
                 }
             }
-            f.set_pc(offset(f.pc() + 1, by));
+            let next = f.pc() + 1;
+            f.set_pc(offset(next, by));
         }
         Ok(())
     }
@@ -3466,7 +3432,10 @@ impl Vm {
                 self.dispatch::<false>(&mut f, &mut top)
             };
             match step {
-                Ok(Some(values)) => return Ok(values),
+                Ok(Some(values)) => {
+                    self.frames.keep(f);
+                    return Ok(values);
+                }
                 Ok(None) => {}
                 // a coroutine suspends, its frame waits for the next resume
                 Err(thrown) if thrown.yielding => {
@@ -3507,16 +3476,13 @@ impl Vm {
                     .pop()
                     .expect("a call_then frame's continuation");
                 if wait.dest.catch != coroutine::Catch::None {
-                    *f = self.frames.pop().expect("a call_then frame has a caller");
+                    self.leave(f);
                     return self.catch_then(f, wait.dest, thrown, top);
                 }
             }
             if f.protected {
                 let (dest, want, xpcall) = (f.ret_to(), f.ret_want(), f.xpcall);
-                *f = self
-                    .frames
-                    .pop()
-                    .expect("a protected frame always has a caller");
+                self.leave(f);
                 let values = if xpcall {
                     let handler = self.stack[dest];
                     self.run_handler(f, handler, thrown.value)?
@@ -3532,7 +3498,7 @@ impl Vm {
             if self.frames.len() == self.boundary {
                 return Err(thrown);
             }
-            *f = self.frames.pop().expect("frames above the boundary");
+            self.leave(f);
         }
     }
 
@@ -3577,19 +3543,20 @@ impl Vm {
         protected: bool,
     ) -> Result<(), Thrown> {
         match self.heap.function(callee) {
-            Function::Lua(closure) if !protected => {
-                let cl = closure.clone();
-                self.push_closure(f, callee, cl, func_slot, nargs, want)
-                    .map_err(|m| self.throw(f, pc, m))
-            }
-            Function::Lua(closure) => {
-                let cl = closure.clone();
-                match self.enter_closure(callee, cl, func_slot, nargs, want, protected) {
-                    Ok(callee_frame) => {
-                        self.frames.push(std::mem::replace(f, callee_frame));
+            Function::Lua(cl) => {
+                // `f` waits, and is the new frame from here
+                self.frames.next_for(callee, cl);
+                self.frames.enter_next(f);
+                match self.frame_setup(&f.cl.proto, func_slot, nargs, 0) {
+                    Ok(varargs) => {
+                        f.start(func_slot, want, varargs);
+                        f.protected = protected;
                         Ok(())
                     }
-                    Err(m) => Err(self.throw(f, pc, m)),
+                    Err(m) => {
+                        self.unpark(f);
+                        Err(self.throw(f, pc, m))
+                    }
                 }
             }
             Function::Native(native) if native.special == Some(Special::Pcall) => {
@@ -3724,32 +3691,32 @@ impl Vm {
         let Value::Function(callee) = self.stack[func_slot] else {
             unreachable!("resolve_call leaves a function")
         };
-        if !matches!(self.heap.function(callee), Function::Lua(_)) {
+        let Function::Lua(cl) = self.heap.function(callee) else {
             return self.call(f, pc, func_slot, nargs, None, top, false);
-        }
+        };
+        let cl = cl.clone();
         self.close_upvalues(f.base());
         let own_slot = f.base() - 1;
         self.stack
             .copy_within(func_slot..func_slot + 1 + nargs, own_slot);
-        let mut frame = self
-            .enter_lua(callee, own_slot, nargs, None, false)
+        let varargs = self
+            .frame_setup(&cl.proto, own_slot, nargs, 1)
             .map_err(|m| self.throw(f, pc, m))?;
-        frame.ret_to = f.ret_to;
-        frame.ret_want = f.ret_want;
-        frame.protected = f.protected;
-        frame.xpcall = f.xpcall;
-        frame.after = f.after;
-        let mut trail = f
-            .trail
-            .take()
-            .or_else(|| self.trail_pool.pop())
-            .unwrap_or_default();
-        trail.push(TailSite {
+        let site = TailSite {
             closure: f.closure,
             pc: f.pc() as u32,
-        });
-        frame.trail = Some(trail);
-        *f = frame;
+        };
+        // the callee gets this frame. where it returns to and what happens
+        // then stay the way they are
+        f.closure = callee;
+        f.cl = cl;
+        f.varargs = varargs;
+        f.pc = 0;
+        f.call_reported = false;
+        f.plain = false;
+        f.trail
+            .get_or_insert_with(|| self.trail_pool.pop().unwrap_or_default())
+            .push(site);
         Ok(())
     }
 
@@ -3939,10 +3906,9 @@ impl Vm {
                 // the other specials (pcall itself included) run nested, to
                 // the end
                 _ => {
-                    let placeholder = self.placeholder_frame(f.closure);
-                    self.frames.push(std::mem::replace(f, placeholder));
+                    self.park(f);
                     let result = self.invoke_at(target_slot, nargs);
-                    *f = self.frames.pop().expect("pcall's caller");
+                    self.unpark(f);
                     match result {
                         Ok(mut values) => {
                             values.insert(0, Value::Bool(true));
@@ -3979,10 +3945,9 @@ impl Vm {
     /// `xpcall` returns: `false` and the handler's results, or `false` and the
     /// handler's own error if it failed too.
     fn run_handler(&mut self, f: &mut Frame, handler: Value, value: Value) -> Result<Rets, Thrown> {
-        let placeholder = self.placeholder_frame(f.closure);
-        self.frames.push(std::mem::replace(f, placeholder));
+        self.park(f);
         let result = self.call_top_thrown(handler, &[value]);
-        *f = self.frames.pop().expect("xpcall's caller");
+        self.unpark(f);
         let mut out = smallvec![Value::Bool(false)];
         match result {
             Ok(values) => out.extend(values),
@@ -4134,6 +4099,7 @@ impl Vm {
             }
             if HOOKED && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
                 f.call_reported = true;
+                f.plain = false;
                 self.call_event(f)?;
                 continue 'frame;
             }
@@ -4985,13 +4951,17 @@ impl Vm {
                             && let Value::Function(callee) = regs!()[a]
                             && let Function::Lua(cl) = self.heap.function(callee)
                             && !cl.proto.is_vararg
+                            && let Some(spare) = self.frames.next()
                         {
-                            let cl = cl.clone();
+                            // recursion mostly gets the same one back
+                            if !Rc::ptr_eq(&spare.cl, cl) {
+                                frames::set_closure(spare, cl);
+                            }
                             charge!(at, 1);
                             sync!();
                             // 0 (all of them) wraps around to `ALL_RESULTS`
                             let want = u32::from(ins.c()).wrapping_sub(1);
-                            if !self.push_plain(f, callee, cl, base + a, b - 1, want) {
+                            if !self.push_plain(f, callee, base + a, b - 1, want) {
                                 return Err(self.throw(f, at, "stack overflow".into()));
                             }
                             continue 'frame;
@@ -5008,18 +4978,12 @@ impl Vm {
 
                     Op::Return => {
                         // one result to a caller that wants one
-                        if b == 1
-                            && c == 0
-                            && f.ret_want == 1
-                            && !f.protected
-                            && f.after == After::Nothing
-                            && f.trail.is_none()
-                            && self.frames.len() != self.boundary
-                        {
+                        if b == 1 && c == 0 && f.plain {
+                            debug_assert!(self.frames.len() > self.boundary);
                             let v = regs!()[a];
                             self.close_upvalues(base);
                             self.stack[f.ret_to()] = v;
-                            *f = self.frames.pop().expect("frames above the boundary");
+                            self.frames.leave_plain(f);
                             continue 'frame;
                         }
                         let a = base + a;
@@ -5071,10 +5035,7 @@ impl Vm {
                             None => *top = ret_to + count,
                         }
                         let after = f.after;
-                        if let Some(trail) = f.trail.take() {
-                            self.recycle_trail(trail);
-                        }
-                        *f = self.frames.pop().expect("frames above the boundary");
+                        self.leave(f);
                         if after != After::Nothing {
                             self.after_return(f, after, ret_to, top)?;
                         }

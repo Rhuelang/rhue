@@ -187,12 +187,11 @@ impl Vm {
         if self.native_depth >= MAX_NATIVE_DEPTH {
             return Err(self.throw(f, pc, "metamethods nested too deeply".into()));
         }
-        let placeholder = self.placeholder_frame(f.closure);
-        self.frames.push(std::mem::replace(f, placeholder));
+        self.park(f);
         self.native_depth += 1;
         let result = self.call_top_thrown(func, args);
         self.native_depth -= 1;
-        *f = self.frames.pop().expect("the metamethod's caller");
+        self.unpark(f);
         result
     }
 

@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Set a debug hook before loading scripts if it needs to hear about every call. Ones compiled without a hook can have small functions inlined, and those don't get call events.
 - Fix: Setting an array's elements to nil while looping over it works, it used to stop with "invalid key to 'next'".
 - Fix: The VM takes instructions apart with less work, so everything runs up to 5% fewer machine instructions.
+- Fix: Calling functions is faster. Code that's mostly calls takes 10 to 18% less time, depending on the CPU.
 
 ## [3.14.3] - 2026-12-24
 

@@ -61,10 +61,10 @@ impl Vm {
             && matches!(self.heap.function(r), Function::Lua(_))
         {
             let mut frame = self
-                .enter_lua(r, slot, nargs, None, false)
+                .enter_lua(r, slot, nargs, None)
                 .map_err(|m| self.throw(f, pc, m))?;
             frame.after = After::Then;
-            self.frames.push(std::mem::replace(f, frame));
+            self.frames.enter(f, frame);
             let depth = self.frames.len();
             self.thens().push(ThenWait {
                 then,
@@ -75,10 +75,9 @@ impl Vm {
             return Ok(());
         }
         // a native (or a special) runs nested, to the end
-        let placeholder = self.placeholder_frame(f.closure);
-        self.frames.push(std::mem::replace(f, placeholder));
+        self.park(f);
         let result = self.invoke_at(slot, nargs);
-        *f = self.frames.pop().expect("the native's caller");
+        self.unpark(f);
         let wait = ThenWait {
             then,
             dest,
@@ -224,10 +223,9 @@ impl Vm {
             let Some(then) = then else {
                 return Err(self.throw(f, pc, SPENT_THEN.into()));
             };
-            let placeholder = self.placeholder_frame(f.closure);
-            self.frames.push(std::mem::replace(f, placeholder));
+            self.park(f);
             let values = self.invoke(func, &args);
-            *f = self.frames.pop().expect("the native's caller");
+            self.unpark(f);
             match self.run_then(then, &values?, Some(&mut *f)) {
                 Err(NativeError::CallThen(next)) => ct = *next,
                 r => return r.map_err(|e| self.native_throw(f, pc, e)),

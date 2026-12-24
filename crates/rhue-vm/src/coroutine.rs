@@ -155,6 +155,7 @@ impl Vm {
         if self.spare_stacks.len() < SPARE_STACKS && state.stack.len() <= SPARE_STACK_SLOTS {
             let mut frames = state.frames;
             frames.clear();
+            frames.trim_spares(&self.placeholder);
             self.spare_stacks.push((state.stack, frames));
         }
     }
@@ -271,7 +272,7 @@ impl Vm {
         let t = self.heap.thread_state_mut(r);
         std::mem::swap(&mut self.stack, &mut t.stack);
         std::mem::swap(&mut self.stack_top, &mut t.stack_top);
-        std::mem::swap(&mut self.frames, &mut t.frames);
+        self.frames.swap(&mut t.frames);
         std::mem::swap(&mut self.open_upvalues, &mut t.open_upvalues);
         std::mem::swap(&mut self.boundary, &mut t.boundary);
     }
@@ -370,6 +371,8 @@ impl Vm {
                 self.finish_thread(co, end);
             }
             None => {
+                // it might stay parked for good, and spares hold closures
+                self.frames.trim_spares(&self.placeholder);
                 self.swap_state(co);
                 self.heap.thread_state_mut(co).pending = self.yield_dest.take();
                 self.heap.account_thread(co);
@@ -401,7 +404,7 @@ impl Vm {
                 match self.heap.function(callee) {
                     Function::Lua(_) => {
                         let frame = self
-                            .enter_lua(callee, 0, n, None, false)
+                            .enter_lua(callee, 0, n, None)
                             .map_err(|m| self.throw_here(m))?;
                         self.run(frame, 0)
                     }
@@ -773,15 +776,14 @@ impl Vm {
     ) -> Result<Rets, Thrown> {
         // the caller waits in `frames` (now part of its thread's state), where
         // the collector and tracebacks can see it
-        let placeholder = self.placeholder_frame(f.closure);
-        self.frames.push(std::mem::replace(f, placeholder));
+        self.park(f);
         let outcome = if by == Resumer::Outer && self.heap.thread(co).status == CoStatus::Dead {
             // same as if it got killed while it ran
             Ok(Err(self.killed_thrown(co)))
         } else {
             self.resume_thread(co, args, by)
         };
-        *f = self.frames.pop().expect("resume's caller");
+        self.unpark(f);
         match &outcome {
             Ok(Ok(_)) if self.pausing => {
                 if let Some(why) = self.thread_paused(co) {
