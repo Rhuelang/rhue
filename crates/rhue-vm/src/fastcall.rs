@@ -19,6 +19,7 @@
     reason = "script numbers as indices, checked to be whole and in range first"
 )]
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use crate::heap::{Fast, FastFn, FnRef};
@@ -251,7 +252,7 @@ fn next(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
     else {
         return None;
     };
-    let (entry, skipped) = vm.heap.table(t).step(key).ok()?;
+    let (entry, skipped) = vm.heap.table(t).step(key, &Cell::new(0)).ok()?;
     if skipped >= SKIPS_PER_INSTRUCTION {
         vm.spend((skipped / SKIPS_PER_INSTRUCTION) as u64);
     }

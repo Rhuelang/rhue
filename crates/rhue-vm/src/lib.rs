@@ -1180,6 +1180,10 @@ pub struct Vm {
     /// Open upvalues sorted by stack index (new ones are almost always above
     /// the old ones, so it's a push).
     open_upvalues: Vec<(usize, UpvalRef)>,
+    /// What `pairs` and `ipairs` hand out as iterators. The loop does their
+    /// steps itself instead of calling them.
+    next_fn: Option<FnRef>,
+    ipairs_fn: Option<FnRef>,
     /// Trails from returned frames, so tail calls don't malloc a new one each
     /// time
     #[expect(
@@ -1373,6 +1377,8 @@ impl Vm {
             stack_top: 0,
             frames: Vec::new(),
             open_upvalues: Vec::new(),
+            next_fn: None,
+            ipairs_fn: None,
             trail_pool: Vec::new(),
             scratch: String::new(),
             instruction_limit: None,
@@ -4844,6 +4850,48 @@ impl Vm {
                     Op::Data => fail!(at, "executed a DATA word"),
                     Op::TForCall => {
                         let nvars = ins.c() as usize;
+                        // the table it's going through, if it's a plain one or
+                        // comes from `pairs` or `ipairs`. those cost what the
+                        // call would
+                        let (walk, cost) = match regs!()[a] {
+                            Value::Table(t) if self.heap.table(t).meta().is_none() => (Some(t), 0),
+                            Value::Function(it) if !HOOKED => {
+                                let is_next = self.next_fn == Some(it);
+                                match regs!()[a + 1] {
+                                    Value::Table(t)
+                                        if is_next
+                                            || (self.ipairs_fn == Some(it)
+                                                && matches!(regs!()[a + 2], Value::Number(_))) =>
+                                    {
+                                        (Some(t), 1)
+                                    }
+                                    _ => (None, 0),
+                                }
+                            }
+                            _ => (None, 0),
+                        };
+                        if let Some(t) = walk
+                            && nvars <= 2
+                        {
+                            let table = self.heap.table(t);
+                            if let Some((i, &v)) = table.element_after(&regs!()[a + 2]) {
+                                charge!(at, cost);
+                                regs!()[a + 3] = Value::Number(i);
+                                if nvars == 2 {
+                                    regs!()[a + 4] = v;
+                                }
+                                continue;
+                            }
+                            if let Some((key, &v)) = table.entry_after(&regs!()[a + 2], &cache[at])
+                            {
+                                charge!(at, cost);
+                                regs!()[a + 3] = key;
+                                if nvars == 2 {
+                                    regs!()[a + 4] = v;
+                                }
+                                continue;
+                            }
+                        }
                         match regs!()[a] {
                             // `__iter` gives the iterator triple once on the
                             // first step, then the loop calls it
@@ -4876,19 +4924,22 @@ impl Vm {
                                 continue 'frame;
                             }
                             // luau's generalized iteration, `for k, v in t`
-                            Value::Table(t) => match self.heap.table(t).step(regs!()[a + 2]) {
-                                Ok((entry, skipped)) => {
-                                    if skipped >= table::SKIPS_PER_INSTRUCTION {
-                                        spend!((skipped / table::SKIPS_PER_INSTRUCTION) as u64);
+                            Value::Table(t) => {
+                                match self.heap.table(t).step(regs!()[a + 2], &cache[at]) {
+                                    Ok((entry, skipped)) => {
+                                        if skipped >= table::SKIPS_PER_INSTRUCTION {
+                                            spend!((skipped / table::SKIPS_PER_INSTRUCTION) as u64);
+                                        }
+                                        let (key, v) = entry.unwrap_or((Value::Nil, Value::Nil));
+                                        regs!()[a + 3] = key;
+                                        for i in 1..nvars {
+                                            regs!()[a + 3 + i] =
+                                                if i == 1 { v } else { Value::Nil };
+                                        }
                                     }
-                                    let (key, v) = entry.unwrap_or((Value::Nil, Value::Nil));
-                                    regs!()[a + 3] = key;
-                                    for i in 1..nvars {
-                                        regs!()[a + 3 + i] = if i == 1 { v } else { Value::Nil };
-                                    }
+                                    Err(table::InvalidKey) => fail!(at, "invalid key to 'next'"),
                                 }
-                                Err(table::InvalidKey) => fail!(at, "invalid key to 'next'"),
-                            },
+                            }
                             Value::Function(_) => {
                                 regs!()[a + 3] = regs!()[a];
                                 regs!()[a + 4] = regs!()[a + 1];

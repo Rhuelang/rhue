@@ -789,3 +789,76 @@ fn only_real_array_slots_take_the_array_path() {
         assert_eq!(eval_str(e, src), "2 4 1 back new false false");
     });
 }
+
+#[test]
+fn every_way_through_a_table_agrees() {
+    each(|e| {
+        // arrays, holes, hashes small and big, both parts, and keys that look
+        // like slots
+        let src = "
+            local big, half = {}, { 1, 2, 3 }
+            for i = 1, 40 do big['k' .. i] = i end
+            for i = 1, 40, 3 do big['k' .. i] = nil end
+            half.x = 'x' half[0] = 'zero' half[1.5] = 'float' half[true] = 'bool'
+            local bad = 0
+            for _, t in { {}, { 1, 2, 3 }, { 1, nil, 3 }, { nil, nil, 3 }, { a = 1, b = 2, c = 3 }, big, half } do
+                local want, k, v = {}, next(t)
+                while k ~= nil do
+                    table.insert(want, `{k}={v}`)
+                    k, v = next(t, k)
+                end
+                local want = table.concat(want, ' ')
+                local a, b, c, d = {}, {}, {}, {}
+                for k, v in t do table.insert(a, `{k}={v}`) end
+                for k, v in pairs(t) do table.insert(b, `{k}={v}`) end
+                for k, v in next, t do table.insert(c, `{k}={v}`) end
+                for k in t do table.insert(d, `{k}={t[k]}`) end
+                for _, got in { a, b, c, d } do
+                    if table.concat(got, ' ') ~= want then bad += 1 end
+                end
+            end
+            local n = 0
+            for i, v in ipairs({ 1, 2, nil, 4 }) do n += i * v end
+            local three = {}
+            for k, v, extra in pairs({ 7 }) do table.insert(three, `{k} {v} {extra}`) end
+            return bad, n, three[1]";
+        assert_eq!(eval_str(e, src), "0 5 1 7 nil");
+    });
+}
+
+#[test]
+fn loops_put_up_with_the_table_changing() {
+    each(|e| {
+        let src = "
+            -- clearing as it goes
+            local t, n = {}, 0
+            for i = 1, 30 do t['k' .. i] = i end
+            for k in t do t[k] = nil n += 1 end
+            -- the same loop at different spots in different tables
+            local function walk(node)
+                local sum = 0
+                for k, v in node do
+                    sum += if type(v) == 'table' then walk(v) else v
+                end
+                return sum
+            end
+            local tree = walk({ a = 1, b = { a = 2, x = { q = 3 }, c = 4 }, c = { 5, { z = 6 } }, d = 7 })
+            -- `__iter` still wins, and `pairs` doesn't ask it
+            local o = setmetatable({ 1, 2 }, { __iter = function() return next, { 'it' } end })
+            local got = {}
+            for _, v in o do table.insert(got, v) end
+            for _, v in pairs(o) do table.insert(got, v) end
+            return n, next(t), tree, table.concat(got, ' ')";
+        assert_eq!(eval_str(e, src), "30 nil 28 it 1 2");
+        let err = e
+            .eval("local t = { a = 1 } for k in next, t, 'nope' do end")
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid key to 'next'"), "{err}");
+        // `ipairs`' own iterator only counts
+        for from in ["nil", "'a'"] {
+            let src = format!("for k in ipairs({{}}), {{ a = 1, b = 2 }}, {from} do end");
+            let err = e.eval(&src).unwrap_err();
+            assert!(err.to_string().contains("ipairs"), "{err}");
+        }
+    });
+}
