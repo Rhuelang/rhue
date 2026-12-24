@@ -664,7 +664,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rhue"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "proptest",
  "regex",
@@ -684,14 +684,14 @@ dependencies = [
 
 [[package]]
 name = "rhue-bytecode"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "rhue-common",
 ]
 
 [[package]]
 name = "rhue-cli"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "rhue",
  "rhue-fmt",
@@ -700,14 +700,14 @@ dependencies = [
 
 [[package]]
 name = "rhue-common"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "ariadne",
 ]
 
 [[package]]
 name = "rhue-compiler"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "rhue-bytecode",
  "rhue-common",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-dap"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "rhue",
  "serde_json",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-derive"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-fmt"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "proptest",
  "rhue-common",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-lexer"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "logos",
  "rhue-common",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-lsp"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-parser"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "rhue-common",
  "rhue-lexer",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-types"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "foldhash",
  "rhue-common",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "rhue-vm"
-version = "3.14.2"
+version = "3.14.3"
 dependencies = [
  "foldhash",
  "hashbrown",
