@@ -300,9 +300,11 @@ fn add_value(
     if let Some(r) = repl_text {
         grow(ctx, m.meter, out.len() + r.len(), paid)?;
         // a long one can be a lot of captures that don't add up to much
-        m.meter
-            .charge(r.len() as u64 / 16)
-            .map_err(|e| m.meter.fail(e))?;
+        if r.len() >= 16 {
+            m.meter
+                .charge(r.len() as u64 / 16)
+                .map_err(|e| m.meter.fail(e))?;
+        }
         let mut k = 0;
         while k < r.len() {
             let c = r[k];
