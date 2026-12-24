@@ -168,6 +168,9 @@ pub struct Table {
     meta: Option<TableRef>,
     /// Set by `table.freeze`, every write fails from then on.
     frozen: bool,
+    /// Where `__index` was the last time something looked, for metatables.
+    /// Gets checked like an inline cache's hint.
+    index_at: Cell<u8>,
 }
 
 /// What a metatable's `__mode` makes weak, see [`crate::Heap::weak_mode`].
@@ -190,6 +193,7 @@ impl Table {
             tombstones: 0,
             meta: None,
             frozen: false,
+            index_at: Cell::new(0),
         }
     }
 
@@ -202,6 +206,7 @@ impl Table {
             tombstones: 0,
             meta: None,
             frozen: false,
+            index_at: Cell::new(0),
         }
     }
 
@@ -221,6 +226,7 @@ impl Table {
             hash: HashPart::with_nil_keys(hash, keys.map(Key::String), spare),
             meta: None,
             frozen: false,
+            index_at: Cell::new(0),
         }
     }
 
@@ -323,10 +329,6 @@ impl Table {
     /// `t[key]` for a string key, trying the hash slot in `hint` first and
     /// updating it after a miss (see `rhue_bytecode::InlineCache`).
     #[inline]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "array indices are checked against the array's length first"
-    )]
     pub fn get_str_hinted(&self, key: StrRef, hint: &Cell<u32>) -> Value {
         let k = Key::String(key);
         if let Some((found, v)) = self.hash.get_index(hint.get() as usize)
@@ -334,13 +336,41 @@ impl Table {
         {
             return *v;
         }
-        match self.hash.get_index_of(&k) {
+        self.find_str(key, hint)
+    }
+
+    /// [`get_str_hinted`](Self::get_str_hinted) when it's not at `hint`.
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "array indices are checked against the array's length first"
+    )]
+    pub(crate) fn find_str(&self, key: StrRef, hint: &Cell<u32>) -> Value {
+        match self.hash.get_index_of(&Key::String(key)) {
             Some(i) => {
                 hint.set(i as u32);
                 *self.hash.get_index(i).expect("index just found").1
             }
             None => Value::Nil,
         }
+    }
+
+    /// The `__index` field (`name` is that string), remembering where it is.
+    #[inline]
+    pub(crate) fn index_field(&self, name: StrRef) -> Value {
+        let k = Key::String(name);
+        if let Some((found, v)) = self.hash.get_index(self.index_at.get().into())
+            && *found == k
+        {
+            return *v;
+        }
+        let Some(i) = self.hash.get_index_of(&k) else {
+            return Value::Nil;
+        };
+        if let Ok(at) = u8::try_from(i) {
+            self.index_at.set(at);
+        }
+        *self.hash.get_index(i).expect("index just found").1
     }
 
     /// The value at `hint`, if that's where string key `key` is and it isn't

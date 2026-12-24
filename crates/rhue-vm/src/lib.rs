@@ -4674,18 +4674,10 @@ impl Vm {
                         }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = &cache[at];
-                                let table = self.heap.table(t);
-                                let mut v = table.get_str_hinted(s, hint);
-                                if v.is_nil()
-                                    && let Some(m) = table.meta()
-                                {
-                                    match meta::class_lookup(&self.heap, &self.events, m, s) {
-                                        Some(found) => v = found,
-                                        None => index_slow!(obj, key),
-                                    }
+                                match meta::lookup(&self.heap, &self.events, t, s, &cache[at]) {
+                                    Some(v) => regs!()[a] = v,
+                                    None => index_slow!(obj, key),
                                 }
-                                regs!()[a] = v;
                             }
                             _ => index_slow!(obj, key),
                         }
@@ -4756,24 +4748,15 @@ impl Vm {
                         }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = &cache[at];
-                                let table = self.heap.table(t);
-                                let mut method = table.get_str_hinted(s, hint);
-                                let class_method = match (method, table.meta()) {
-                                    (Value::Nil, Some(m)) => {
-                                        meta::class_lookup(&self.heap, &self.events, m, s)
-                                    }
-                                    _ => Some(method),
-                                };
-                                if let Some(found) = class_method {
-                                    method = found;
-                                } else {
+                                let Some(method) =
+                                    meta::lookup(&self.heap, &self.events, t, s, &cache[at])
+                                else {
                                     sync!();
                                     self.stack[base + a + 1] = obj;
                                     self.index_meta(f, at, obj, key, base + a)?;
                                     gc!();
                                     continue 'frame;
-                                }
+                                };
                                 regs!()[a] = method;
                                 regs!()[a + 1] = obj;
                             }
