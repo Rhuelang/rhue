@@ -1,0 +1,3 @@
+- Fix: Script functions calling each other is faster, and so is reading and writing fields and array elements. Recursive calls take about 12% less time.
+- Fix: Small tables with fields reuse memory from collected ones instead of asking the system for it every time, so code that makes a lot of objects runs about 10% faster. It holds on to 1 MB at most.
+- Fix: Scripts don't check for a debug hook on every instruction anymore when there isn't one.

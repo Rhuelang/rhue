@@ -21,6 +21,13 @@ pub enum Value {
 }
 
 impl Value {
+    /// Just the tag. `== Value::Nil` goes through the derived comparison, which
+    /// has every other kind in it too.
+    #[inline]
+    pub fn is_nil(self) -> bool {
+        matches!(self, Value::Nil)
+    }
+
     /// The name `type()` returns, also used in error messages.
     pub fn type_name(self) -> &'static str {
         match self {

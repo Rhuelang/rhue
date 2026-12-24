@@ -55,9 +55,14 @@ impl InlineCache {
     /// The slot for instruction `pc` of a prototype with `len` instructions.
     #[inline]
     pub fn slot(&self, pc: usize, len: usize) -> &Cell<u32> {
-        &self
-            .0
-            .get_or_init(|| (0..len).map(|_| Cell::new(0)).collect())[pc]
+        &self.slots(len)[pc]
+    }
+
+    /// Every slot of a prototype with `len` instructions.
+    #[inline]
+    pub fn slots(&self, len: usize) -> &[Cell<u32>] {
+        self.0
+            .get_or_init(|| (0..len).map(|_| Cell::new(0)).collect())
     }
 }
 

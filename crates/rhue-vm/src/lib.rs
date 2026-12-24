@@ -2737,6 +2737,56 @@ impl Vm {
         Ok(varargs)
     }
 
+    /// Starts a call to a Lua function that isn't variadic, with nothing special
+    /// about it (no `pcall`, no metamethod). `false` when the stack's
+    /// full.
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "stack slots stay far under u32, the stack is capped"
+    )]
+    fn push_plain(
+        &mut self,
+        f: &mut Frame,
+        callee: FnRef,
+        cl: Rc<LuaClosure>,
+        func_slot: usize,
+        nargs: usize,
+        ret_want: u32,
+    ) -> bool {
+        let base = func_slot + 1;
+        let used = (cl.proto.max_stack as usize).max(nargs);
+        let clean = nargs.min(cl.proto.num_params as usize);
+        if self.frames.len() + 1 >= self.max_frames || base + used > MAX_STACK {
+            return false;
+        }
+        self.stack_top = self.stack_top.max(base + used);
+        if self.stack.len() < base + REG_WINDOW {
+            self.stack.resize(base + REG_WINDOW, Value::Nil);
+        }
+        // missing parameters are nil, registers above them start clean
+        self.stack[base + clean..base + used].fill(Value::Nil);
+        let caller = std::mem::replace(
+            f,
+            Frame {
+                closure: callee,
+                cl,
+                pc: 0,
+                base: base as u32,
+                varargs: None,
+                ret_to: func_slot as u32,
+                ret_want,
+                protected: false,
+                xpcall: false,
+                after: After::Nothing,
+                call_reported: false,
+                trail: None,
+            },
+        );
+        self.frames.push(caller);
+        true
+    }
+
     /// Closes open upvalues at `from` and above. Most frames don't have any, so
     /// that check is inline and the loop isn't.
     #[inline]
@@ -3299,8 +3349,14 @@ impl Vm {
         let mut f = entry;
         let mut top = top;
         loop {
-            match self.dispatch(&mut f, &mut top) {
-                Ok(values) => return Ok(values),
+            let step = if self.hooks.hook.is_some() {
+                self.dispatch::<true>(&mut f, &mut top)
+            } else {
+                self.dispatch::<false>(&mut f, &mut top)
+            };
+            match step {
+                Ok(Some(values)) => return Ok(values),
+                Ok(None) => {}
                 // a coroutine suspends, its frame waits for the next resume
                 Err(thrown) if thrown.yielding => {
                     // a pause starts its instruction over, which might read top
@@ -3928,7 +3984,15 @@ impl Vm {
         self.index_meta(f, at, global, Value::String(field), dest)
     }
 
-    fn dispatch(&mut self, f: &mut Frame, top: &mut usize) -> Result<Rets, Thrown> {
+    /// Runs `f` until it returns from the frame `run` started with. There are
+    /// two copies of this, `HOOKED` is the one that asks the debug hook about
+    /// every instruction. `Ok(None)` means a hook got set or cleared, so it's
+    /// the other one's turn.
+    fn dispatch<const HOOKED: bool>(
+        &mut self,
+        f: &mut Frame,
+        top: &mut usize,
+    ) -> Result<Option<Rets>, Thrown> {
         macro_rules! fail {
             ($pc:expr, $($msg:tt)*) => {{
                 let msg = format!($($msg)*);
@@ -3951,17 +4015,18 @@ impl Vm {
         // instructions never touch `f` at all, and `f.pc()` only gets written
         // back before something that reads it
         'frame: loop {
-            // debug hooks: one flag on the fast path, the details are in
-            // `debug.rs`
-            let hooked = self.hooks.hook.is_some();
-            if hooked && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
+            // debug hooks, the details are in `debug.rs`
+            if self.hooks.hook.is_some() != HOOKED {
+                return Ok(None);
+            }
+            if HOOKED && self.hook_mask().call && f.pc() == 0 && !f.call_reported {
                 f.call_reported = true;
                 self.call_event(f)?;
                 continue 'frame;
             }
             let base = f.base();
             let code: &[Instr] = &f.cl.proto.code;
-            let cache = &f.cl.proto.cache;
+            let cache = f.cl.proto.cache.slots(code.len());
             let k: &[Value] = &f.cl.constants;
             let mut pc = f.pc();
             // the frame's registers, taken again after anything below that
@@ -4004,7 +4069,7 @@ impl Vm {
                         self.budget -= n;
                     }};
                 }
-                if hooked {
+                if HOOKED {
                     if let Some(event) = self.hook_due(&f.cl.proto, at) {
                         self.hook_event(f, at, event)?;
                         continue 'frame;
@@ -4171,7 +4236,7 @@ impl Vm {
                             regs!()[a] = Self::env_get(&self.heap, &self.globals, env, name);
                             continue;
                         }
-                        let hint = cache.slot(at, code.len());
+                        let hint = &cache[at];
                         regs!()[a] = match self.globals.get_index(hint.get() as usize) {
                             Some((&key, &v)) if key == name => v,
                             _ => match self.globals.get_full(&name) {
@@ -4204,7 +4269,7 @@ impl Vm {
                     Op::GetImport => {
                         // `pc` is on the DATA word already
                         let field = k[code[pc].sax() as usize];
-                        let slot = cache.slot(at, code.len()).get();
+                        let slot = cache[at].get();
                         match self.imports.get(slot.wrapping_sub(1) as usize) {
                             Some(import)
                                 if import.epoch == self.globals_epoch
@@ -4447,9 +4512,7 @@ impl Vm {
                     }
 
                     Op::NewTable => {
-                        let t = self
-                            .heap
-                            .alloc_table(Table::with_capacity(ins.b() as usize, ins.c() as usize));
+                        let t = self.heap.new_table(ins.b() as usize, ins.c() as usize);
                         regs!()[a] = Value::Table(t);
                         gc!();
                     }
@@ -4459,8 +4522,10 @@ impl Vm {
                             Value::String(s) => s,
                             _ => unreachable!("the verifier checks template keys are strings"),
                         });
-                        let table = Table::from_template(t.array as usize, t.hash as usize, keys);
-                        regs!()[a] = Value::Table(self.heap.alloc_table(table));
+                        let t =
+                            self.heap
+                                .new_from_template(t.array as usize, t.hash as usize, keys);
+                        regs!()[a] = Value::Table(t);
                         gc!();
                     }
                     Op::GetTable => {
@@ -4468,8 +4533,11 @@ impl Vm {
                         match obj {
                             Value::Table(t) => {
                                 let table = self.heap.table(t);
-                                let v = table.get(key);
-                                if v == Value::Nil && table.meta().is_some() {
+                                let v = match table.element(key) {
+                                    Some(v) => v,
+                                    None => table.get(key),
+                                };
+                                if v.is_nil() && table.meta().is_some() {
                                     index_slow!(obj, key);
                                 }
                                 regs!()[a] = v;
@@ -4479,12 +4547,18 @@ impl Vm {
                     }
                     Op::GetField => {
                         let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
+                        {
+                            regs!()[a] = v;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 let table = self.heap.table(t);
                                 let mut v = table.get_str_hinted(s, hint);
-                                if v == Value::Nil
+                                if v.is_nil()
                                     && let Some(m) = table.meta()
                                 {
                                     match meta::class_lookup(&self.heap, &self.events, m, s) {
@@ -4500,6 +4574,9 @@ impl Vm {
                     Op::SetTable => {
                         let (obj, key, v) = (regs!()[a], regs!()[b], regs!()[c]);
                         match obj {
+                            Value::Table(t)
+                                if self.heap.table(t).meta().is_none()
+                                    && self.heap.table_mut(t).set_element(key, v) => {}
                             Value::Table(t) if self.heap.table(t).meta().is_none() => {
                                 if let Err(e) = self.heap.with_table(t, |tbl| tbl.set(key, v)) {
                                     fail!(at, "{}", e.message());
@@ -4517,9 +4594,17 @@ impl Vm {
                     Op::SetField => {
                         let (obj, key) = (regs!()[a], k[ins.b() as usize]);
                         let v = regs!()[c];
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && !v.is_nil()
+                            && let Some(slot) =
+                                self.heap.table_mut(t).cached_mut(s, cache[at].get())
+                        {
+                            *slot = v;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 if !self.heap.table_mut(t).set_existing_str(s, v, hint) {
                                     if self.heap.table(t).meta().is_some() {
                                         sync!();
@@ -4543,9 +4628,16 @@ impl Vm {
                     }
                     Op::SelfOp => {
                         let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                            && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
+                        {
+                            regs!()[a] = v;
+                            regs!()[a + 1] = obj;
+                            continue;
+                        }
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
-                                let hint = cache.slot(at, code.len());
+                                let hint = &cache[at];
                                 let table = self.heap.table(t);
                                 let mut method = table.get_str_hinted(s, hint);
                                 let class_method = match (method, table.meta()) {
@@ -4567,25 +4659,21 @@ impl Vm {
                                 regs!()[a + 1] = obj;
                             }
                             // a match instead of an `if let` guard, those need a newer Rust than the MSRV
-                            (Value::UserData(u), Value::String(s)) => match ud_method(
-                                &self.heap,
-                                &self.ud_types,
-                                u,
-                                s,
-                                cache.slot(at, code.len()),
-                            ) {
-                                Some(m) => {
-                                    regs!()[a] = m;
-                                    regs!()[a + 1] = obj;
+                            (Value::UserData(u), Value::String(s)) => {
+                                match ud_method(&self.heap, &self.ud_types, u, s, &cache[at]) {
+                                    Some(m) => {
+                                        regs!()[a] = m;
+                                        regs!()[a + 1] = obj;
+                                    }
+                                    None => {
+                                        sync!();
+                                        self.stack[base + a + 1] = obj;
+                                        self.index_meta(f, at, obj, key, base + a)?;
+                                        gc!();
+                                        continue 'frame;
+                                    }
                                 }
-                                None => {
-                                    sync!();
-                                    self.stack[base + a + 1] = obj;
-                                    self.index_meta(f, at, obj, key, base + a)?;
-                                    gc!();
-                                    continue 'frame;
-                                }
-                            },
+                            }
                             _ => {
                                 sync!();
                                 self.stack[base + a + 1] = obj;
@@ -4675,7 +4763,7 @@ impl Vm {
                         }
                     }
                     Op::TForLoop => {
-                        if regs!()[a + 3] != Value::Nil {
+                        if !regs!()[a + 3].is_nil() {
                             charge!(at, ins.sbx().unsigned_abs());
                             regs!()[a + 2] = regs!()[a + 3];
                             pc = offset(pc, ins.sbx() as i32);
@@ -4698,6 +4786,21 @@ impl Vm {
                         continue 'frame;
                     }
                     Op::Call => {
+                        if b != 0
+                            && let Value::Function(callee) = regs!()[a]
+                            && let Function::Lua(cl) = self.heap.function(callee)
+                            && !cl.proto.is_vararg
+                        {
+                            let cl = cl.clone();
+                            charge!(at, 1);
+                            sync!();
+                            // 0 (all of them) wraps around to `ALL_RESULTS`
+                            let want = u32::from(ins.c()).wrapping_sub(1);
+                            if !self.push_plain(f, callee, cl, base + a, b - 1, want) {
+                                return Err(self.throw(f, at, "stack overflow".into()));
+                            }
+                            continue 'frame;
+                        }
                         let a = base + a;
                         let nargs = if b == 0 { *top - a - 1 } else { b - 1 };
                         let want = if ins.c() == 0 {
@@ -4713,6 +4816,21 @@ impl Vm {
                     }
 
                     Op::Return => {
+                        // one result to a caller that wants one
+                        if b == 1
+                            && c == 0
+                            && f.ret_want == 1
+                            && !f.protected
+                            && f.after == After::Nothing
+                            && f.trail.is_none()
+                            && self.frames.len() != self.boundary
+                        {
+                            let v = regs!()[a];
+                            self.close_upvalues(base);
+                            self.stack[f.ret_to()] = v;
+                            *f = self.frames.pop().expect("frames above the boundary");
+                            continue 'frame;
+                        }
                         let a = base + a;
                         let end = if c != 0 { *top } else { a + b };
                         self.close_upvalues(base);
@@ -4725,14 +4843,14 @@ impl Vm {
                                 for (i, slot) in buf.iter_mut().enumerate().take(n) {
                                     *slot = self.stack[a + i];
                                 }
-                                return Ok(Rets::from_buf_and_len(buf, n));
+                                return Ok(Some(Rets::from_buf_and_len(buf, n)));
                             }
                             let mut values = Rets::with_capacity(n + 1);
                             if f.protected {
                                 values.push(Value::Bool(true));
                             }
                             values.extend_from_slice(&self.stack[a..end]);
-                            return Ok(values);
+                            return Ok(Some(values));
                         }
                         // results move down to the callee's slot, which is
                         // below them, so a forward copy never overwrites one

@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use rhue_bytecode::Proto;
 
+use crate::hashpart::Spare;
 use crate::table::{Table, WEAK_KEYS, WEAK_VALUES};
 use crate::{EnvName, FxHashMap};
 use crate::{NativeCtx, NativeError, Value};
@@ -375,6 +376,13 @@ impl<T> Default for Slab<T> {
     }
 }
 
+/// Out of line, so looking up a handle is one compare in the dispatch loop.
+#[cold]
+#[inline(never)]
+fn stale(what: &str) -> ! {
+    panic!("stale {what} handle (a VM or GC bug)")
+}
+
 impl<T> Slab<T> {
     fn alloc(&mut self, value: T) -> (u32, u32) {
         match self.free.pop() {
@@ -395,12 +403,12 @@ impl<T> Slab<T> {
         }
     }
 
-    fn get(&self, index: u32, generation: u32, what: &str) -> &T {
+    #[inline]
+    fn get(&self, index: u32, generation: u32, what: &'static str) -> &T {
         let slot = &self.slots[index as usize];
-        assert_eq!(
-            slot.generation, generation,
-            "stale {what} handle (a VM or GC bug)"
-        );
+        if slot.generation != generation {
+            stale(what);
+        }
         slot.value.as_ref().expect("live slot")
     }
 
@@ -414,12 +422,12 @@ impl<T> Slab<T> {
         }
     }
 
-    fn get_mut(&mut self, index: u32, generation: u32, what: &str) -> &mut T {
+    #[inline]
+    fn get_mut(&mut self, index: u32, generation: u32, what: &'static str) -> &mut T {
         let slot = &mut self.slots[index as usize];
-        assert_eq!(
-            slot.generation, generation,
-            "stale {what} handle (a VM or GC bug)"
-        );
+        if slot.generation != generation {
+            stale(what);
+        }
         slot.value.as_mut().expect("live slot")
     }
 
@@ -600,6 +608,8 @@ pub struct Heap {
     strings: Slab<StrData>,
     interned: InternTable,
     tables: Slab<Table>,
+    /// Storage from collected tables, not part of `bytes`.
+    spare: Box<Spare>,
     functions: Slab<Function>,
     userdata: Slab<UserData>,
     threads: Slab<Thread>,
@@ -665,6 +675,7 @@ impl Default for Heap {
             strings: Slab::default(),
             interned: InternTable::default(),
             tables: Slab::default(),
+            spare: Box::default(),
             functions: Slab::default(),
             userdata: Slab::default(),
             threads: Slab::default(),
@@ -932,6 +943,26 @@ impl Heap {
 
     // ─ Tables ────────────────────────────────────────────────────────────────
 
+    /// A new table with room for `array` and `hash` entries.
+    #[inline(never)]
+    pub(crate) fn new_table(&mut self, array: usize, hash: usize) -> TableRef {
+        let table = Table::reusing(array, hash, &mut self.spare);
+        self.alloc_table(table)
+    }
+
+    /// A new table from a constructor's template (see
+    /// [`Table::from_template`]).
+    #[inline(never)]
+    pub(crate) fn new_from_template(
+        &mut self,
+        array: usize,
+        hash: usize,
+        keys: impl ExactSizeIterator<Item = StrRef>,
+    ) -> TableRef {
+        let table = Table::from_template(array, hash, keys, &mut self.spare);
+        self.alloc_table(table)
+    }
+
     pub fn alloc_table(&mut self, table: Table) -> TableRef {
         self.bytes += table.bytes();
         let (index, generation) = self.tables.alloc(table);
@@ -941,6 +972,7 @@ impl Heap {
         TableRef { index, generation }
     }
 
+    #[inline]
     pub fn table(&self, r: TableRef) -> &Table {
         self.tables.get(r.index, r.generation, "table")
     }
@@ -984,6 +1016,7 @@ impl Heap {
         FnRef { index, generation }
     }
 
+    #[inline]
     pub fn function(&self, r: FnRef) -> &Function {
         self.functions.get(r.index, r.generation, "function")
     }
@@ -1469,9 +1502,14 @@ impl Heap {
                             interned.remove(&s);
                         })
                 }
-                1 => self
-                    .tables
-                    .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| freed_bytes += t.bytes()),
+                1 => {
+                    let spare = &mut self.spare;
+                    self.tables
+                        .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| {
+                            freed_bytes += t.bytes();
+                            t.recycle(spare);
+                        })
+                }
                 2 => self
                     .functions
                     .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
@@ -1690,6 +1728,35 @@ mod tests {
         assert_ne!(a, c);
         assert_eq!(h.get(c), "world");
         assert_eq!(h.stats().strings, 2);
+    }
+
+    #[test]
+    fn tables_from_reused_storage_start_empty() {
+        let mut h = Heap::new();
+        let keys: Vec<StrRef> = (0..8).map(|i| h.intern(&format!("k{i}"))).collect();
+        let roots: Vec<_> = keys
+            .iter()
+            .map(|&k| GcRoot::Value(Value::String(k)))
+            .collect();
+        for round in 0..3 {
+            for n in 0..=8 {
+                let plain = h.new_table(0, n);
+                let shaped = h.new_from_template(0, n, keys[..n].iter().copied());
+                for t in [plain, shaped] {
+                    assert!(h.table(t).is_empty(), "round {round}, {n} fields");
+                    assert_eq!(h.table(t).next(Value::Nil).unwrap(), None);
+                }
+                assert_eq!(h.table(plain).bytes(), h.table(shaped).bytes());
+                for &k in &keys {
+                    for t in [plain, shaped] {
+                        h.with_table(t, |t| t.set(Value::String(k), Value::Bool(true)))
+                            .unwrap();
+                    }
+                }
+            }
+            h.collect(roots.iter().cloned());
+            assert_eq!(h.stats().tables, 0);
+        }
     }
 
     #[test]
