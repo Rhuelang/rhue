@@ -318,7 +318,8 @@ impl Session {
                 return;
             }
         };
-        let mut engine = Engine::new();
+        // so stepping into a small function has something to step into
+        let mut engine = Engine::with_options(rhue::CompileOptions::new().inline_functions(false));
         let print_out = out.clone();
         engine.on_print(move |line| {
             print_out.event(

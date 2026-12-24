@@ -287,7 +287,9 @@ pub(crate) fn compile_ast(
     if !checked.errors.is_empty() {
         return Err(Error::new(ErrorKind::Type, checked.errors, file));
     }
-    let options = host(vm).options;
+    let mut options = host(vm).options;
+    // a hook wants to hear about every call
+    options.inline_functions &= !vm.has_debug_hook();
     let proto = rhue_compiler::compile_resolved(chunk, &res, file, options)
         .map(Rc::new)
         .map_err(|d| Error::new(ErrorKind::Compile, d, file))?;

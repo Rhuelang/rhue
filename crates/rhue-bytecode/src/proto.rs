@@ -133,6 +133,34 @@ pub struct TableTemplate {
     pub keys: Vec<u32>,
 }
 
+/// A call the compiler swapped for the called function's body, so tracebacks
+/// and debuggers can still show it as one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InlinedCall {
+    /// The body's instructions, `start_pc..end_pc`.
+    pub start_pc: u32,
+    pub end_pc: u32,
+    /// The function's declared name.
+    pub name: Option<Rc<str>>,
+    pub num_params: u8,
+    /// It was a tail call (`return f()`), so its returns are the caller's.
+    pub tail: bool,
+    /// Where the call was.
+    pub call: Span,
+}
+
+impl InlinedCall {
+    /// The name shown in listings and tracebacks.
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or("<anonymous>")
+    }
+
+    /// Whether `pc` is in the body.
+    pub fn contains(&self, pc: u32) -> bool {
+        (self.start_pc..self.end_pc).contains(&pc)
+    }
+}
+
 /// A compiled function prototype, what the VM actually runs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Proto {
@@ -152,6 +180,9 @@ pub struct Proto {
     pub upvalues: Vec<UpvalDesc>,
     /// Debug info, each local's register and live range.
     pub locals: Vec<LocalVar>,
+    /// Debug info, the calls that got inlined. They never overlap, and they're
+    /// in code order.
+    pub inlined: Vec<InlinedCall>,
     /// Where the function is defined in the source.
     pub span: Span,
     /// The source every span in here points into.
@@ -172,6 +203,13 @@ impl Proto {
     /// The name shown in listings and tracebacks.
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or("<anonymous>")
+    }
+
+    /// The inlined call the instruction at `pc` belongs to.
+    pub fn inlined_at(&self, pc: usize) -> Option<&InlinedCall> {
+        let pc = u32::try_from(pc).ok()?;
+        let after = self.inlined.partition_point(|c| c.start_pc <= pc);
+        self.inlined[..after].last().filter(|c| c.contains(pc))
     }
 
     /// A readable listing, used by `rhue --dump` and the snapshot tests. Nested

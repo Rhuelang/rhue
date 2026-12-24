@@ -21,6 +21,7 @@ mod functions;
 #[cfg(feature = "tooling")]
 mod half_typed;
 mod hot_reload;
+mod inlining;
 mod instance_paths;
 mod lints;
 mod metatables;

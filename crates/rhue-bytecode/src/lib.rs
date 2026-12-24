@@ -17,7 +17,9 @@ mod verify;
 pub use arith::{ArithOp, arith, floor, format_number, is_integer, write_number};
 pub use instr::Instr;
 pub use op::Op;
-pub use proto::{Constant, InlineCache, LocalVar, Proto, TableTemplate, UpvalDesc, Verified};
+pub use proto::{
+    Constant, InlineCache, InlinedCall, LocalVar, Proto, TableTemplate, UpvalDesc, Verified,
+};
 pub use serial::{
     ChunkTypes, FORMAT_VERSION, LoadError, MAGIC, OLDEST_FORMAT, is_chunk, read_chunk, write_chunk,
 };

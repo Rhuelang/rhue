@@ -17,7 +17,11 @@ fn engines() -> [Engine; 4] {
     stepped.set_gc_step_stress(true);
     [
         Engine::with_options(CompileOptions::new().fold_constants(true)),
-        Engine::with_options(CompileOptions::new().fold_constants(false)),
+        Engine::with_options(
+            CompileOptions::new()
+                .fold_constants(false)
+                .inline_functions(false),
+        ),
         stressed,
         stepped,
     ]

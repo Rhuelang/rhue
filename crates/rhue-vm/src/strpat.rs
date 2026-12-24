@@ -184,7 +184,7 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         None | Some(Value::Nil) => usize::MAX,
         Some(_) => opt_int(args, 3, "gsub", 0)?.max(0) as usize,
     };
-    let (anchor, p) = if pat.as_slice().first() == Some(&b'^') {
+    let (anchor, p) = if pat.first() == Some(&b'^') {
         (true, 1)
     } else {
         (false, 0)

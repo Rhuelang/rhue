@@ -10,6 +10,7 @@ const SAVED: &[(&str, u8, &[u8])] = &[
     ("3.0.0", 4, include_bytes!("../chunks/v3.0.0.rhuec")),
     ("3.1.0", 5, include_bytes!("../chunks/v3.1.0.rhuec")),
     ("3.2.0", 6, include_bytes!("../chunks/v3.2.0.rhuec")),
+    ("3.14.3", 7, include_bytes!("../chunks/v3.14.3.rhuec")),
 ];
 
 const RAN: &str = "6 6,7,8 -1 3 done";
