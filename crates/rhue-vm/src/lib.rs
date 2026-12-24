@@ -4658,14 +4658,18 @@ impl Vm {
                         gc!();
                     }
                     Op::GetTable => {
+                        if let Value::Table(t) = regs!()[b]
+                            && let Value::Number(n) = regs!()[c]
+                            && let Some(v) = self.heap.table(t).element(n)
+                        {
+                            regs!()[a] = *v;
+                            continue;
+                        }
                         let (obj, key) = (regs!()[b], regs!()[c]);
                         match obj {
                             Value::Table(t) => {
                                 let table = self.heap.table(t);
-                                let v = match table.element(key) {
-                                    Some(v) => v,
-                                    None => table.get(key),
-                                };
+                                let v = table.get(key);
                                 if v.is_nil() && table.meta().is_some() {
                                     index_slow!(obj, key);
                                 }
@@ -4675,13 +4679,14 @@ impl Vm {
                         }
                     }
                     Op::GetField => {
-                        let (obj, key) = (regs!()[b], k[ins.c() as usize]);
-                        if let (Value::Table(t), Value::String(s)) = (obj, key)
+                        if let Value::Table(t) = regs!()[b]
+                            && let Value::String(s) = k[ins.c() as usize]
                             && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
                         {
-                            regs!()[a] = v;
+                            regs!()[a] = *v;
                             continue;
                         }
+                        let (obj, key) = (regs!()[b], k[ins.c() as usize]);
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
                                 let hint = &cache[at];
@@ -4701,11 +4706,14 @@ impl Vm {
                         }
                     }
                     Op::SetTable => {
+                        if let Value::Table(t) = regs!()[a]
+                            && let Value::Number(n) = regs!()[b]
+                            && self.heap.table_mut(t).set_element(n, &regs!()[c])
+                        {
+                            continue;
+                        }
                         let (obj, key, v) = (regs!()[a], regs!()[b], regs!()[c]);
                         match obj {
-                            Value::Table(t)
-                                if self.heap.table(t).meta().is_none()
-                                    && self.heap.table_mut(t).set_element(key, v) => {}
                             Value::Table(t) if self.heap.table(t).meta().is_none() => {
                                 if let Err(e) = self.heap.with_table(t, |tbl| tbl.set(key, v)) {
                                     fail!(at, "{}", e.message());
@@ -4721,14 +4729,18 @@ impl Vm {
                         }
                     }
                     Op::SetField => {
-                        let (obj, key) = (regs!()[a], k[ins.b() as usize]);
-                        let v = regs!()[c];
-                        if let (Value::Table(t), Value::String(s)) = (obj, key)
-                            && !v.is_nil()
-                            && self.heap.table_mut(t).set_cached(s, cache[at].get(), v)
+                        if let Value::Table(t) = regs!()[a]
+                            && let Value::String(s) = k[ins.b() as usize]
+                            && !regs!()[c].is_nil()
+                            && self
+                                .heap
+                                .table_mut(t)
+                                .set_cached(s, cache[at].get(), &regs!()[c])
                         {
                             continue;
                         }
+                        let (obj, key) = (regs!()[a], k[ins.b() as usize]);
+                        let v = regs!()[c];
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
                                 let hint = &cache[at];
@@ -4756,7 +4768,7 @@ impl Vm {
                     Op::SelfOp => {
                         let (obj, key) = (regs!()[b], k[ins.c() as usize]);
                         if let (Value::Table(t), Value::String(s)) = (obj, key)
-                            && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
+                            && let Some(&v) = self.heap.table(t).cached(s, cache[at].get())
                         {
                             regs!()[a] = v;
                             regs!()[a + 1] = obj;

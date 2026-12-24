@@ -750,3 +750,42 @@ fn objects_from_reused_memory_start_clean() {
         assert_eq!(eval_str(e, src), "0");
     });
 }
+
+#[test]
+fn only_real_array_slots_take_the_array_path() {
+    each(|e| {
+        // near misses for slots 1 to 3, they're all keys of their own
+        let src = "
+            local t, out = { 'a', 'b', 'c' }, {}
+            local keys = { 0, -0, -1, 1.5, 3.0000001, 4294967296, 4294967297, 4294967298, 2^53, 1e300, math.huge, -math.huge }
+            for _, k in keys do if t[k] ~= nil then table.insert(out, `read {k}`) end end
+            if t[0/0] ~= nil then table.insert(out, 'read nan') end
+            for _, k in keys do t[k] = k end
+            for _, k in keys do if t[k] ~= k then table.insert(out, `lost {k}`) end end
+            if pcall(function() t[0/0] = 1 end) then table.insert(out, 'wrote nan') end
+            return t[1], t[2], t[3], #t, #out";
+        assert_eq!(eval_str(e, src), "a b c 3 0");
+        // holes and the ends ask the metatable, slots that hold something don't
+        let src = "
+            local log = {}
+            local t = setmetatable({ 1, nil, 3 }, {
+                __index = function(_, k) return 'i' .. k end,
+                __newindex = function(_, k, v) table.insert(log, `{k}={v}`) end,
+            })
+            local r = `{t[1]} {t[2]} {t[3]} {t[4]} {t[0]}`
+            t[1] = 10 t[2] = 20 t[4] = 40 t[0] = 0
+            return r, t[1], table.concat(log, ' ')";
+        assert_eq!(eval_str(e, src), "1 i2 3 i4 i0 10 2=20 4=40 0=0");
+        // nil takes one out, and frozen tables don't change
+        let src = "
+            local t = { 1, 2, 3 }
+            t[3] = nil
+            local n = #t
+            t[3] = 'back' t[4] = 'new'
+            table.freeze(t)
+            local ok = pcall(function() t[1] = 5 end)
+            local ok2 = pcall(function() t[5] = 5 end)
+            return n, #t, t[1], t[3], t[4], ok, ok2";
+        assert_eq!(eval_str(e, src), "2 4 1 back new false false");
+    });
+}
