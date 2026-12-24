@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Calling a method remembers where in the class it was, and goes through parent classes without starting over. Inherited methods and ones from big classes are about 15 to 20% faster to call. Fields read through a class go the same way.
 - Fix: Arithmetic and comparing numbers is faster, a loop that's mostly math takes about 9% less time.
 - Fix: Making small tables and objects is about 30% faster, and calls to builtins like `rawequal` and `setmetatable` are a bit faster too. It holds on to about 2 MB of memory from collected tables at most, up from 1 MB.
+- Fix: Reading `t[i]` takes about half as long, and writing it or using a field like `t.x` takes about 40% less time.
 - Feat: Small local functions get compiled right into the code calling them, like Luau does at `-O2`. Calling a little helper takes about 60% less time, and tracebacks still show it. It's for functions that never get reassigned and don't have calls or loops in them. `CompileOptions::inline_functions(false)` turns it off.
 - Fix: Set a debug hook before loading scripts if it needs to hear about every call. Ones compiled without a hook can have small functions inlined, and those don't get call events.
 

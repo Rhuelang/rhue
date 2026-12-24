@@ -159,6 +159,19 @@ fn array_index(v: Value) -> Option<usize> {
     }
 }
 
+/// Where `n` would be in the array part, if it's a whole number. Zero comes out
+/// as a slot no array has.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a number that doesn't fit isn't equal to what it got cut to"
+)]
+#[inline]
+fn slot_of(n: f64) -> Option<usize> {
+    let i = n as u32;
+    (f64::from(i) == n).then(|| (i as usize).wrapping_sub(1))
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Table {
     array: Vec<Value>,
@@ -365,13 +378,13 @@ impl Table {
     /// nil. Only the cache hit in a small hash part, short enough to go right
     /// in the dispatch loop.
     #[inline]
-    pub(crate) fn cached(&self, key: StrRef, hint: u32) -> Option<Value> {
+    pub(crate) fn cached(&self, key: StrRef, hint: u32) -> Option<&Value> {
         if let HashPart::Small(v) = &self.hash
             && let Some((Key::String(found), v)) = v.get(hint as usize)
             && *found == key
             && !v.is_nil()
         {
-            return Some(*v);
+            return Some(v);
         }
         None
     }
@@ -383,7 +396,7 @@ impl Table {
     /// The slot can be nil if there's no metatable, that's a constructor
     /// filling in a new object.
     #[inline]
-    pub(crate) fn set_cached(&mut self, key: StrRef, hint: u32, value: Value) -> bool {
+    pub(crate) fn set_cached(&mut self, key: StrRef, hint: u32, value: &Value) -> bool {
         if !self.frozen
             && let HashPart::Small(v) = &mut self.hash
             && let Some((Key::String(found), slot)) = v.get_mut(hint as usize)
@@ -395,36 +408,37 @@ impl Table {
                 }
                 self.tombstones -= 1;
             }
-            *slot = value;
+            *slot = *value;
             return true;
         }
         false
     }
 
-    /// The array element at `key`, if there is one.
+    /// What's at `n` in the array part, if there is something. Takes the number
+    /// and hands out a reference so the loop doesn't copy a `Value` just to look
+    /// at it.
     #[inline]
-    pub(crate) fn element(&self, key: Value) -> Option<Value> {
-        self.array.get(array_index(key)? - 1).copied()
+    pub(crate) fn element(&self, n: f64) -> Option<&Value> {
+        self.array.get(slot_of(n)?).filter(|v| !v.is_nil())
     }
 
-    /// Overwrites an array element, or appends one there's room for already.
-    /// Neither changes how many bytes the table counts as. `false` changes
-    /// nothing and means use [`set`](Self::set).
+    /// Writes `n` in the array part of a table with no metatable, or adds it at
+    /// the end if there's room already, so the table counts as many bytes as
+    /// before. `false` changes nothing and means use [`set`](Self::set).
     #[inline]
-    pub(crate) fn set_element(&mut self, key: Value, value: Value) -> bool {
-        if self.frozen || value.is_nil() {
+    pub(crate) fn set_element(&mut self, n: f64, value: &Value) -> bool {
+        if self.frozen || self.meta.is_some() || value.is_nil() {
             return false;
         }
-        let Some(i) = array_index(key) else {
+        let Some(i) = slot_of(n) else {
             return false;
         };
-        if let Some(slot) = self.array.get_mut(i - 1) {
-            *slot = value;
+        if let Some(slot) = self.array.get_mut(i) {
+            *slot = *value;
             return true;
         }
-        let n = self.array.len();
-        if i == n + 1 && n < self.array.capacity() && self.hash.len() == 0 {
-            self.array.push(value);
+        if i == self.array.len() && i < self.array.capacity() && self.hash.len() == 0 {
+            self.array.push(*value);
             return true;
         }
         false
