@@ -154,16 +154,28 @@ impl<'a> Matcher<'a> {
                 let (chunk, cost) = (SCAN_CHUNK * 16, SCAN_CHUNK / SCAN);
                 self.scan(s, chunk, cost, |_, c| c == b)?
             }
-            Start::Class(class) => {
-                let (chunk, cost) = scan_cost(1);
-                self.scan(s, chunk, cost, |_, c| match_class(c, class))?
-            }
+            Start::Class(class) => self.scan_class(s, class, true)?,
             Start::Set(p, ep) => {
                 let (chunk, cost) = scan_cost(ep - p);
                 self.scan(s, chunk, cost, |m, c| m.match_bracket(c, p, ep - 1))?
             }
         };
         Ok((at < self.src.len()).then_some(at))
+    }
+
+    /// [`scan`](Self::scan) for the first byte that's in the class `%x` (or
+    /// isn't).
+    fn scan_class(&mut self, s: usize, class: u8, inside: bool) -> Result<usize, String> {
+        let (chunk, cost) = scan_cost(1);
+        match class_bit(class) {
+            Some((bit, not)) => {
+                let want = inside != not;
+                self.scan(s, chunk, cost, |_, c| {
+                    (CLASSES[c as usize] & bit != 0) == want
+                })
+            }
+            None => self.scan(s, chunk, cost, |_, c| (c == class) == inside),
+        }
     }
 
     /// The first byte from `s` on that `stop` is true for, or the end of the
@@ -445,10 +457,7 @@ impl<'a> Matcher<'a> {
         let (chunk, cost) = scan_cost(ep - p);
         let end = match self.pat[p] {
             b'.' => self.src.len().max(s),
-            ESC => {
-                let class = self.pat[p + 1];
-                self.scan(s, chunk, cost, |_, c| !match_class(c, class))?
-            }
+            ESC => self.scan_class(s, self.pat[p + 1], false)?,
             b'[' => self.scan(s, chunk, cost, |m, c| !m.match_bracket(c, p, ep - 1))?,
             b => self.scan(s, chunk, cost, |_, c| c != b)?,
         };
@@ -574,25 +583,61 @@ fn check_cost(len: usize) -> usize {
     if len < LONG_SET { 0 } else { len / SCAN }
 }
 
-/// `%x` classes (C locale: ASCII only).
-fn match_class(c: u8, class: u8) -> bool {
-    let res = match class.to_ascii_lowercase() {
-        b'a' => c.is_ascii_alphabetic(),
-        b'c' => c.is_ascii_control(),
-        b'd' => c.is_ascii_digit(),
-        b'g' => c.is_ascii_graphic(),
-        b'l' => c.is_ascii_lowercase(),
-        b'p' => c.is_ascii_punctuation(),
-        b's' => matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c),
-        b'u' => c.is_ascii_uppercase(),
-        b'w' => c.is_ascii_alphanumeric(),
-        b'x' => c.is_ascii_hexdigit(),
-        _ => return class == c,
+/// The letters `%x` classes go by, in the order of their bits in [`CLASSES`].
+const CLASS_LETTERS: &[u8; 10] = b"acdglpsuwx";
+
+/// Which classes each byte is in (C locale: ASCII only), a bit for each.
+static CLASSES: [u16; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < 128 {
+        #[expect(clippy::cast_possible_truncation, reason = "under 128")]
+        let c = i as u8;
+        let is = [
+            c.is_ascii_alphabetic(),
+            c.is_ascii_control(),
+            c.is_ascii_digit(),
+            c.is_ascii_graphic(),
+            c.is_ascii_lowercase(),
+            c.is_ascii_punctuation(),
+            matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c),
+            c.is_ascii_uppercase(),
+            c.is_ascii_alphanumeric(),
+            c.is_ascii_hexdigit(),
+        ];
+        let mut bit = 0;
+        while bit < is.len() {
+            table[i] |= (is[bit] as u16) << bit;
+            bit += 1;
+        }
+        i += 1;
+    }
+    table
+};
+
+/// A class by its letter: its bit, and whether it's the complement (upper
+/// case). `None` for an escaped character that's just itself (`%.`).
+fn class_bit(class: u8) -> Option<(u16, bool)> {
+    static BITS: [u16; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < CLASS_LETTERS.len() {
+            let c = CLASS_LETTERS[i];
+            table[c as usize] = 1 << i;
+            table[c.to_ascii_uppercase() as usize] = 1 << i;
+            i += 1;
+        }
+        table
     };
-    if class.is_ascii_uppercase() {
-        !res
-    } else {
-        res
+    let bit = BITS[class as usize];
+    (bit != 0).then_some((bit, class.is_ascii_uppercase()))
+}
+
+/// Whether `c` is in the class `%x`, or is that character.
+fn match_class(c: u8, class: u8) -> bool {
+    match class_bit(class) {
+        Some((bit, not)) => (CLASSES[c as usize] & bit != 0) != not,
+        None => class == c,
     }
 }
 
