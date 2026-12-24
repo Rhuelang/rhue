@@ -609,7 +609,7 @@ pub struct Heap {
     interned: InternTable,
     tables: Slab<Table>,
     /// Storage from collected tables, not part of `bytes`.
-    spare: Spare,
+    spare: Box<Spare>,
     functions: Slab<Function>,
     userdata: Slab<UserData>,
     threads: Slab<Thread>,
@@ -675,7 +675,7 @@ impl Default for Heap {
             strings: Slab::default(),
             interned: InternTable::default(),
             tables: Slab::default(),
-            spare: Spare::default(),
+            spare: Box::default(),
             functions: Slab::default(),
             userdata: Slab::default(),
             threads: Slab::default(),
@@ -944,6 +944,7 @@ impl Heap {
     // ─ Tables ────────────────────────────────────────────────────────────────
 
     /// A new table with room for `array` and `hash` entries.
+    #[inline(never)]
     pub(crate) fn new_table(&mut self, array: usize, hash: usize) -> TableRef {
         let table = Table::reusing(array, hash, &mut self.spare);
         self.alloc_table(table)
@@ -951,6 +952,7 @@ impl Heap {
 
     /// A new table from a constructor's template (see
     /// [`Table::from_template`]).
+    #[inline(never)]
     pub(crate) fn new_from_template(
         &mut self,
         array: usize,
@@ -1726,6 +1728,35 @@ mod tests {
         assert_ne!(a, c);
         assert_eq!(h.get(c), "world");
         assert_eq!(h.stats().strings, 2);
+    }
+
+    #[test]
+    fn tables_from_reused_storage_start_empty() {
+        let mut h = Heap::new();
+        let keys: Vec<StrRef> = (0..8).map(|i| h.intern(&format!("k{i}"))).collect();
+        let roots: Vec<_> = keys
+            .iter()
+            .map(|&k| GcRoot::Value(Value::String(k)))
+            .collect();
+        for round in 0..3 {
+            for n in 0..=8 {
+                let plain = h.new_table(0, n);
+                let shaped = h.new_from_template(0, n, keys[..n].iter().copied());
+                for t in [plain, shaped] {
+                    assert!(h.table(t).is_empty(), "round {round}, {n} fields");
+                    assert_eq!(h.table(t).next(Value::Nil).unwrap(), None);
+                }
+                assert_eq!(h.table(plain).bytes(), h.table(shaped).bytes());
+                for &k in &keys {
+                    for t in [plain, shaped] {
+                        h.with_table(t, |t| t.set(Value::String(k), Value::Bool(true)))
+                            .unwrap();
+                    }
+                }
+            }
+            h.collect(roots.iter().cloned());
+            assert_eq!(h.stats().tables, 0);
+        }
     }
 
     #[test]

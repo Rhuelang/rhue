@@ -309,3 +309,53 @@ fn dropped_chunks_get_forgotten() {
     }
     assert!(vm.checked.len() <= 65, "{}", vm.checked.len());
 }
+
+// there's a separate loop for when a hook is set, so one that comes or goes in
+// the middle of a script has to switch over
+#[test]
+fn a_native_can_set_and_clear_the_hook_mid_script() {
+    let seen = Rc::new(std::cell::Cell::new(0));
+    let mut vm = Vm::new();
+    let count = seen.clone();
+    vm.register_native(
+        "hook",
+        Rc::new(move |ctx, _| {
+            let count = count.clone();
+            let hook: DebugHook = Box::new(move |_, _| {
+                count.set(count.get() + 1);
+                Ok(())
+            });
+            ctx.vm()
+                .set_debug_hook(HookMask::new().ret(true), Some(hook));
+            Ok(Rets::new())
+        }),
+    );
+    vm.register_native(
+        "unhook",
+        Rc::new(|ctx, _| {
+            ctx.vm().set_debug_hook(HookMask::default(), None);
+            Ok(Rets::new())
+        }),
+    );
+    let calls = |names: &[&str]| {
+        let mut code = Vec::new();
+        for i in 0..u16::try_from(names.len()).unwrap() {
+            code.push(Instr::abx(Op::GetGlobal, 0, i));
+            code.push(Instr::abc(Op::Call, 0, 1, 1));
+        }
+        code.push(Instr::asbx(Op::LoadN, 0, 7));
+        code.push(Instr::abc(Op::Return, 0, 1, 0));
+        let names = names.iter().map(|&n| Constant::String(n.into())).collect();
+        proto(code, names, 2)
+    };
+    let mut run = |names: &[&str]| {
+        assert_eq!(vm.execute(&calls(names)).unwrap(), [Value::Number(7.0)]);
+        seen.replace(0)
+    };
+    assert_eq!(run(&["hook"]), 1);
+    // still set from last time
+    assert_eq!(run(&[]), 1);
+    assert_eq!(run(&["unhook"]), 0);
+    assert_eq!(run(&["hook", "unhook"]), 0);
+    assert_eq!(run(&["hook", "unhook", "hook"]), 1);
+}

@@ -2737,6 +2737,56 @@ impl Vm {
         Ok(varargs)
     }
 
+    /// Starts a call to a Lua function that isn't variadic, with nothing special
+    /// about it (no `pcall`, no metamethod). `false` when the stack's
+    /// full.
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "stack slots stay far under u32, the stack is capped"
+    )]
+    fn push_plain(
+        &mut self,
+        f: &mut Frame,
+        callee: FnRef,
+        cl: Rc<LuaClosure>,
+        func_slot: usize,
+        nargs: usize,
+        ret_want: u32,
+    ) -> bool {
+        let base = func_slot + 1;
+        let used = (cl.proto.max_stack as usize).max(nargs);
+        let clean = nargs.min(cl.proto.num_params as usize);
+        if self.frames.len() + 1 >= self.max_frames || base + used > MAX_STACK {
+            return false;
+        }
+        self.stack_top = self.stack_top.max(base + used);
+        if self.stack.len() < base + REG_WINDOW {
+            self.stack.resize(base + REG_WINDOW, Value::Nil);
+        }
+        // missing parameters are nil, registers above them start clean
+        self.stack[base + clean..base + used].fill(Value::Nil);
+        let caller = std::mem::replace(
+            f,
+            Frame {
+                closure: callee,
+                cl,
+                pc: 0,
+                base: base as u32,
+                varargs: None,
+                ret_to: func_slot as u32,
+                ret_want,
+                protected: false,
+                xpcall: false,
+                after: After::Nothing,
+                call_reported: false,
+                trail: None,
+            },
+        );
+        self.frames.push(caller);
+        true
+    }
+
     /// Closes open upvalues at `from` and above. Most frames don't have any, so
     /// that check is inline and the loop isn't.
     #[inline]
@@ -4736,6 +4786,21 @@ impl Vm {
                         continue 'frame;
                     }
                     Op::Call => {
+                        if b != 0
+                            && let Value::Function(callee) = regs!()[a]
+                            && let Function::Lua(cl) = self.heap.function(callee)
+                            && !cl.proto.is_vararg
+                        {
+                            let cl = cl.clone();
+                            charge!(at, 1);
+                            sync!();
+                            // 0 (all of them) wraps around to `ALL_RESULTS`
+                            let want = u32::from(ins.c()).wrapping_sub(1);
+                            if !self.push_plain(f, callee, cl, base + a, b - 1, want) {
+                                return Err(self.throw(f, at, "stack overflow".into()));
+                            }
+                            continue 'frame;
+                        }
                         let a = base + a;
                         let nargs = if b == 0 { *top - a - 1 } else { b - 1 };
                         let want = if ins.c() == 0 {
@@ -4751,6 +4816,21 @@ impl Vm {
                     }
 
                     Op::Return => {
+                        // one result to a caller that wants one
+                        if b == 1
+                            && c == 0
+                            && f.ret_want == 1
+                            && !f.protected
+                            && f.after == After::Nothing
+                            && f.trail.is_none()
+                            && self.frames.len() != self.boundary
+                        {
+                            let v = regs!()[a];
+                            self.close_upvalues(base);
+                            self.stack[f.ret_to()] = v;
+                            *f = self.frames.pop().expect("frames above the boundary");
+                            continue 'frame;
+                        }
                         let a = base + a;
                         let end = if c != 0 { *top } else { a + b };
                         self.close_upvalues(base);
