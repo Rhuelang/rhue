@@ -587,6 +587,41 @@ fn raw_functions_and_next() {
 }
 
 #[test]
+fn arrays_can_be_cleared_while_looping() {
+    for iter in ["t", "pairs(t)", "next, t"] {
+        let count = |body: &str| {
+            run(&format!(
+                "local t, n = {{ 1, 2, 3, 4, 5, x = 6 }}, 0 for k in {iter} do n += 1 {body} end return n"
+            ))
+        };
+        // the one it's on, the ones ahead, all of them, and from the end
+        assert_eq!(count("t[k] = nil"), ["6"], "{iter}");
+        assert_eq!(
+            count("if k ~= 'x' then t[6 - k] = nil end"),
+            ["4"],
+            "{iter}"
+        );
+        assert_eq!(count("for i = 1, 5 do t[i] = nil end"), ["2"], "{iter}");
+        assert_eq!(
+            count("if k == 5 then t[5] = nil t[4] = nil end"),
+            ["6"],
+            "{iter}"
+        );
+    }
+    // 3 was never in the array part here, so it doesn't start the rest over
+    assert_eq!(
+        run(
+            "local t, n = table.create(8), 0 t[1] = 1 t.a = 1 t.b = 1 t[3] = 1 t.c = 1 for k in t do n += 1 if k == 3 then t[3] = nil end if n > 20 then break end end return n"
+        ),
+        ["5"]
+    );
+    assert_eq!(
+        err("next({ 1, 2 }, 1000)").to_string(),
+        "invalid key to 'next'"
+    );
+}
+
+#[test]
 fn tables_compare_by_identity_and_print_as_addresses() {
     assert_eq!(
         run("local a, b = {}, {} return a == b, a == a"),

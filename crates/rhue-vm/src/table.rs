@@ -736,6 +736,15 @@ impl Table {
             Value::Nil => Some(0),
             k => match array_index(k) {
                 Some(i) if i <= self.array.len() => Some(i),
+                // setting the last element to nil shortens the array, so a loop
+                // that clears as it goes can be past the end of it. keys from the
+                // hash part stay there when they're cleared
+                Some(i)
+                    if i <= self.array.capacity()
+                        && matches!(Key::from_value(k), Ok(Some(k)) if self.hash.get_index_of(&k).is_none()) =>
+                {
+                    Some(self.array.len())
+                }
                 _ => {
                     let Ok(Some(hk)) = Key::from_value(k) else {
                         return Err(InvalidKey);

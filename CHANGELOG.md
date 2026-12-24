@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Looping over a table is faster. Arrays take about 40% less time per step and string keys 30 to 55%, `pairs` and `ipairs` included.
 - Feat: Small local functions get compiled right into the code calling them, like Luau does at `-O2`. Calling a little helper takes about 60% less time, and tracebacks still show it. It's for functions that never get reassigned and don't have calls or loops in them. `CompileOptions::inline_functions(false)` turns it off.
 - Fix: Set a debug hook before loading scripts if it needs to hear about every call. Ones compiled without a hook can have small functions inlined, and those don't get call events.
+- Fix: Setting an array's elements to nil while looping over it works, it used to stop with "invalid key to 'next'".
 
 ## [3.14.3] - 2026-12-24
 
