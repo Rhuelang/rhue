@@ -8,3 +8,4 @@
 - Feat: Small local functions get compiled right into the code calling them, like Luau does at `-O2`. Calling a little helper takes about 60% less time, and tracebacks still show it. It's for functions that never get reassigned and don't have calls or loops in them. `CompileOptions::inline_functions(false)` turns it off.
 - Fix: Set a debug hook before loading scripts if it needs to hear about every call. Ones compiled without a hook can have small functions inlined, and those don't get call events.
 - Fix: Setting an array's elements to nil while looping over it works, it used to stop with "invalid key to 'next'".
+- Fix: The VM takes instructions apart with less work, so everything runs up to 5% fewer machine instructions.

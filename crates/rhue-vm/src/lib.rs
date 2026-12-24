@@ -4217,7 +4217,14 @@ impl Vm {
                 // operands index a fixed-size window over the frame's
                 // registers. a `u8` (plus a small offset) always fits, so the
                 // compiler drops the bounds checks
-                let (a, b, c) = (ins.a() as usize, ins.b() as usize, ins.c() as usize);
+                // one copy of each, masked out of the word. through `u8`s (or an
+                // `i16`) the compiler keeps the unmasked ones around too, and
+                // that's two registers gone in every instruction
+                let (a, b, c) = (
+                    ((ins.0 >> 8) & 0xff) as usize,
+                    ((ins.0 >> 16) & 0xff) as usize,
+                    (ins.0 >> 24) as usize,
+                );
                 #[cfg(all(feature = "unsafe-dispatch", debug_assertions))]
                 win.check(&self.stack, base);
                 // the registers, for one use at a time. every spot below that
@@ -4275,7 +4282,7 @@ impl Vm {
                                 // `__lt` / `__le`, or the error
                                 _ => {
                                     f.set_pc(pc);
-                                    self.compare_meta(f, $pc, Op::$op, (l, r), ins.a() != 0)?;
+                                    self.compare_meta(f, $pc, Op::$op, (l, r), a != 0)?;
                                     continue 'frame;
                                 }
                             }
@@ -4286,7 +4293,7 @@ impl Vm {
                 // it or take it here without dispatching it
                 macro_rules! cond {
                     ($pc:expr, $result:expr) => {{
-                        if $result != (ins.a() != 0) {
+                        if $result != (a != 0) {
                             pc += 1;
                         } else if let Some(j) = code.get(pc).filter(|j| j.op() == Some(Op::Jmp)) {
                             let by = j.sax();
@@ -4349,12 +4356,12 @@ impl Vm {
                 match op {
                     Op::LoadNil => regs!()[a] = Value::Nil,
                     Op::LoadB => {
-                        regs!()[a] = Value::Bool(ins.b() != 0);
-                        if ins.c() != 0 {
+                        regs!()[a] = Value::Bool(b != 0);
+                        if c != 0 {
                             pc += 1;
                         }
                     }
-                    Op::LoadN => regs!()[a] = Value::Number(ins.sbx() as f64),
+                    Op::LoadN => regs!()[a] = Value::Number(ins.by() as f64),
                     Op::LoadK => regs!()[a] = k[ins.bx() as usize],
                     Op::Move => regs!()[a] = regs!()[b],
                     Op::GetGlobal => {
@@ -4423,13 +4430,13 @@ impl Vm {
                     Op::IDiv => arith!(IDiv, regs!()[b], regs!()[c]),
                     Op::Mod => arith!(Mod, regs!()[b], regs!()[c]),
                     Op::Pow => arith!(Pow, regs!()[b], regs!()[c]),
-                    Op::AddK => arith!(Add, regs!()[b], k[ins.c() as usize]),
-                    Op::SubK => arith!(Sub, regs!()[b], k[ins.c() as usize]),
-                    Op::MulK => arith!(Mul, regs!()[b], k[ins.c() as usize]),
-                    Op::DivK => arith!(Div, regs!()[b], k[ins.c() as usize]),
-                    Op::IDivK => arith!(IDiv, regs!()[b], k[ins.c() as usize]),
-                    Op::ModK => arith!(Mod, regs!()[b], k[ins.c() as usize]),
-                    Op::PowK => arith!(Pow, regs!()[b], k[ins.c() as usize]),
+                    Op::AddK => arith!(Add, regs!()[b], k[c]),
+                    Op::SubK => arith!(Sub, regs!()[b], k[c]),
+                    Op::MulK => arith!(Mul, regs!()[b], k[c]),
+                    Op::DivK => arith!(Div, regs!()[b], k[c]),
+                    Op::IDivK => arith!(IDiv, regs!()[b], k[c]),
+                    Op::ModK => arith!(Mod, regs!()[b], k[c]),
+                    Op::PowK => arith!(Pow, regs!()[b], k[c]),
                     Op::Unm => match regs!()[b] {
                         Value::Number(n) => regs!()[a] = Value::Number(-n),
                         other => {
@@ -4495,7 +4502,7 @@ impl Vm {
                         if !equal {
                             if self.may_have_eq(l, r) {
                                 sync!();
-                                self.eq_meta(f, at, (l, r), ins.a() != 0)?;
+                                self.eq_meta(f, at, (l, r), a != 0)?;
                                 continue 'frame;
                             }
                             refresh!();
@@ -4520,14 +4527,14 @@ impl Vm {
                     }
                     Op::JmpIf => {
                         if regs!()[a].is_truthy() {
-                            back_edge!(at, ins.sbx());
-                            pc = offset(pc, ins.sbx() as i32);
+                            back_edge!(at, ins.by());
+                            pc = offset(pc, ins.by());
                         }
                     }
                     Op::JmpIfNot => {
                         if !regs!()[a].is_truthy() {
-                            back_edge!(at, ins.sbx());
-                            pc = offset(pc, ins.sbx() as i32);
+                            back_edge!(at, ins.by());
+                            pc = offset(pc, ins.by());
                         }
                     }
 
@@ -4555,8 +4562,8 @@ impl Vm {
                         match run {
                             Ok(true) => regs!()[a + 3] = regs!()[a],
                             Ok(false) => {
-                                back_edge!(at, ins.sbx());
-                                pc = offset(pc, ins.sbx() as i32);
+                                back_edge!(at, ins.by());
+                                pc = offset(pc, ins.by());
                             }
                             Err(m) => fail!(at, "{m}"),
                         }
@@ -4575,10 +4582,10 @@ impl Vm {
                         } else {
                             next >= limit
                         } {
-                            charge!(at, ins.sbx().unsigned_abs());
+                            charge!(at, ins.by().unsigned_abs());
                             regs!()[a] = Value::Number(next);
                             regs!()[a + 3] = Value::Number(next);
-                            pc = offset(pc, ins.sbx() as i32);
+                            pc = offset(pc, ins.by());
                         }
                     }
 
@@ -4625,11 +4632,7 @@ impl Vm {
                         gc!();
                     }
                     Op::Vararg => {
-                        let n = if ins.b() == 0 {
-                            f.varargs().len()
-                        } else {
-                            ins.b() as usize - 1
-                        };
+                        let n = if b == 0 { f.varargs().len() } else { b - 1 };
                         let a = base + a;
                         if !self.ensure_stack(a + n) {
                             fail!(at, "stack overflow");
@@ -4641,13 +4644,13 @@ impl Vm {
                         if n >= 16 {
                             spend!(n as u64 / 16);
                         }
-                        if ins.b() == 0 {
+                        if b == 0 {
                             *top = a + n;
                         }
                     }
 
                     Op::NewTable => {
-                        let t = self.heap.new_table(ins.b() as usize, ins.c() as usize);
+                        let t = self.heap.new_table(b, c);
                         regs!()[a] = Value::Table(t);
                         gc!();
                     }
@@ -4686,13 +4689,13 @@ impl Vm {
                     }
                     Op::GetField => {
                         if let Value::Table(t) = regs!()[b]
-                            && let Value::String(s) = k[ins.c() as usize]
+                            && let Value::String(s) = k[c]
                             && let Some(v) = self.heap.table(t).cached(s, cache[at].get())
                         {
                             regs!()[a] = *v;
                             continue;
                         }
-                        let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        let (obj, key) = (regs!()[b], k[c]);
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
                                 let hint = &cache[at];
@@ -4736,7 +4739,7 @@ impl Vm {
                     }
                     Op::SetField => {
                         if let Value::Table(t) = regs!()[a]
-                            && let Value::String(s) = k[ins.b() as usize]
+                            && let Value::String(s) = k[b]
                             && !regs!()[c].is_nil()
                             && self
                                 .heap
@@ -4745,7 +4748,7 @@ impl Vm {
                         {
                             continue;
                         }
-                        let (obj, key) = (regs!()[a], k[ins.b() as usize]);
+                        let (obj, key) = (regs!()[a], k[b]);
                         let v = regs!()[c];
                         match (obj, key) {
                             (Value::Table(t), Value::String(s)) => {
@@ -4772,7 +4775,7 @@ impl Vm {
                         }
                     }
                     Op::SelfOp => {
-                        let (obj, key) = (regs!()[b], k[ins.c() as usize]);
+                        let (obj, key) = (regs!()[b], k[c]);
                         if let (Value::Table(t), Value::String(s)) = (obj, key)
                             && let Some(&v) = self.heap.table(t).cached(s, cache[at].get())
                         {
@@ -4848,7 +4851,7 @@ impl Vm {
                     }
                     Op::Data => fail!(at, "executed a DATA word"),
                     Op::TForCall => {
-                        let nvars = ins.c() as usize;
+                        let nvars = c;
                         // the table it's going through, if it's a plain one or
                         // comes from `pairs` or `ipairs`. those cost what the
                         // call would
@@ -4956,9 +4959,9 @@ impl Vm {
                     }
                     Op::TForLoop => {
                         if !regs!()[a + 3].is_nil() {
-                            charge!(at, ins.sbx().unsigned_abs());
+                            charge!(at, ins.by().unsigned_abs());
                             regs!()[a + 2] = regs!()[a + 3];
-                            pc = offset(pc, ins.sbx() as i32);
+                            pc = offset(pc, ins.by());
                         }
                     }
 
@@ -4995,11 +4998,7 @@ impl Vm {
                         }
                         let a = base + a;
                         let nargs = if b == 0 { *top - a - 1 } else { b - 1 };
-                        let want = if ins.c() == 0 {
-                            None
-                        } else {
-                            Some(ins.c() as usize - 1)
-                        };
+                        let want = if c == 0 { None } else { Some(c - 1) };
                         charge!(at, 1);
                         sync!();
                         self.call(f, at, a, nargs, want, top, false)?;

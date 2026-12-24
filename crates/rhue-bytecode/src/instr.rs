@@ -71,6 +71,12 @@ impl Instr {
         self.bx() as i16
     }
 
+    /// [`sbx`](Self::sbx) in one shift of the word, for the dispatch loop.
+    #[inline]
+    pub const fn by(self) -> i32 {
+        (self.0 as i32) >> 16
+    }
+
     /// arithmetic shift sign-extends the top 24 bits
     #[inline]
     pub const fn sax(self) -> i32 {
