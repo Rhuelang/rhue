@@ -532,3 +532,80 @@ return f() + f()",
         assert_eq!(b.run(&chunk).unwrap(), [Value::Number(2.0)]);
     }
 }
+
+// ─ Reused Closures ───────────────────────────────────────────────────────────
+
+/// Makes piles of closures that die, keeps a few, and checks the kept ones
+/// still have their own variables after the rest got reused.
+#[test]
+fn new_closures_dont_disturb_old_ones() {
+    each(|e| {
+        let src = "
+            local kept = {}
+            local function pair(n)
+                local shared = n
+                return function(by) shared += by return shared end, function() return shared end
+            end
+            local bad = 0
+            for i = 1, 300 do
+                local a, b, c = i, i * 2, i * 3
+                local copies = function() return a + b + c end
+                local n = i
+                local count = function() n += 1 return n end
+                local add, get = pair(i)
+                add(1)
+                if i % 60 == 0 then
+                    kept[#kept + 1] = { copies, count, add, get, i }
+                end
+                if copies() ~= i * 6 or count() ~= i + 1 or n ~= i + 1 or get() ~= i + 1 then
+                    bad += 1
+                end
+                if i % 50 == 0 then collectgarbage() end
+            end
+            for _, k in kept do
+                local i = k[5]
+                k[3](10)
+                if k[1]() ~= i * 6 or k[2]() ~= i + 2 or k[4]() ~= i + 11 then bad += 1 end
+            end
+            return bad, #kept";
+        assert_eq!(eval_str(e, src), "0 5");
+    });
+}
+
+/// Same, with variables that are still on a coroutine's stack when the
+/// closures around them come and go.
+#[test]
+fn reused_closures_with_variables_on_a_paused_stack() {
+    each(|e| {
+        let src = "
+            local bad = 0
+            for i = 1, 40 do
+                local get, set
+                local co = coroutine.create(function()
+                    local x, y = i, 0
+                    get = function() return x + y end
+                    set = function(v) y = v end
+                    coroutine.yield()
+                    y += 1
+                    coroutine.yield()
+                end)
+                coroutine.resume(co)
+                for j = 1, 20 do
+                    local z = j
+                    local f = function() z += 1 return z end
+                    if f() ~= j + 1 then bad += 1 end
+                end
+                collectgarbage()
+                set(100)
+                if get() ~= i + 100 then bad += 1 end
+                coroutine.resume(co)
+                if get() ~= i + 101 then bad += 1 end
+                coroutine.resume(co)
+                co = nil
+                collectgarbage()
+                if get() ~= i + 101 then bad += 1 end
+            end
+            return bad";
+        assert_eq!(eval_str(e, src), "0");
+    });
+}

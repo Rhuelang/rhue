@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use rhue_bytecode::Proto;
 
+use crate::closures::SpareClosures;
 use crate::hashpart::Spare;
 use crate::table::{Table, WEAK_KEYS, WEAK_VALUES};
 use crate::{EnvName, FxHashMap};
@@ -611,6 +612,8 @@ pub struct Heap {
     /// Storage from collected tables, not part of `bytes`.
     spare: Box<Spare>,
     functions: Slab<Function>,
+    /// Parts of collected closures, not part of `bytes` either.
+    pub(crate) spare_closures: Box<SpareClosures>,
     userdata: Slab<UserData>,
     threads: Slab<Thread>,
     buffers: Slab<Box<[u8]>>,
@@ -677,6 +680,7 @@ impl Default for Heap {
             tables: Slab::default(),
             spare: Box::default(),
             functions: Slab::default(),
+            spare_closures: Box::default(),
             userdata: Slab::default(),
             threads: Slab::default(),
             buffers: Slab::default(),
@@ -1510,15 +1514,17 @@ impl Heap {
                             t.recycle(spare);
                         })
                 }
-                2 => self
-                    .functions
-                    .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
-                        freed_bytes += FUNCTION_BYTES
-                            + match &f {
-                                Function::Lua(c) => closure_bytes(c),
-                                Function::Native(_) => 0,
+                2 => {
+                    let spare = &mut self.spare_closures;
+                    self.functions
+                        .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
+                            freed_bytes += FUNCTION_BYTES;
+                            if let Function::Lua(c) = f {
+                                freed_bytes += closure_bytes(&c);
+                                spare.give(c);
                             }
-                    }),
+                        })
+                }
                 3 => {
                     let objects = &mut self.objects;
                     self.userdata

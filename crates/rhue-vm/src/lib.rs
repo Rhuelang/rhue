@@ -33,6 +33,7 @@ mod callthen;
 #[cfg(feature = "unsafe-dispatch")]
 mod checked;
 mod clock;
+mod closures;
 mod coroutine;
 mod debug;
 mod debuglib;
@@ -2314,30 +2315,47 @@ impl Vm {
             return r;
         }
         let mut reusable = child.shared;
-        let upvalues: Rc<[UpvalRef]> = child
-            .upvalues
-            .iter()
-            .map(|d| {
+        let mut spare = self.heap.spare_closures.list(child.upvalues.len());
+        let upvalues = if let Some(list) = spare.as_mut().and_then(Rc::get_mut) {
+            for (slot, d) in list.iter_mut().zip(&child.upvalues) {
                 if !d.in_stack {
-                    parent.upvalues[d.index as usize].clone()
+                    *slot = parent.upvalues[d.index as usize].clone();
                 } else if d.by_value {
                     let v = self.stack[base + d.index as usize];
-                    self.heap.alloc_upvalue(Upvalue::Closed(v))
+                    closures::reuse_cell(slot, Upvalue::Closed(v));
                 } else {
                     reusable = false;
-                    self.find_upvalue(base + d.index as usize)
+                    self.find_upvalue_in(base + d.index as usize, slot);
                 }
-            })
-            .collect();
+            }
+            spare.unwrap_or_default()
+        } else {
+            child
+                .upvalues
+                .iter()
+                .map(|d| {
+                    if !d.in_stack {
+                        parent.upvalues[d.index as usize].clone()
+                    } else if d.by_value {
+                        let v = self.stack[base + d.index as usize];
+                        self.heap.alloc_upvalue(Upvalue::Closed(v))
+                    } else {
+                        reusable = false;
+                        self.find_upvalue(base + d.index as usize)
+                    }
+                })
+                .collect()
+        };
         let tree = tree.clone();
-        let r = self.heap.alloc_function(Function::Lua(Rc::new(LuaClosure {
+        let closure = self.heap.spare_closures.closure(LuaClosure {
             proto: child.clone(),
             upvalues,
             constants: tree.values.clone(),
             tree: tree.clone(),
             env: parent.env,
             main: false,
-        })));
+        });
+        let r = self.heap.alloc_function(Function::Lua(closure));
         if reusable {
             tree.last_closure.set(Some(r));
         }
@@ -2868,6 +2886,26 @@ impl Vm {
                 });
                 self.open_upvalues.insert(at, (index, u.clone()));
                 u
+            }
+        }
+    }
+
+    /// [`find_upvalue`](Self::find_upvalue) into `slot`, whose old cell gets
+    /// used if it takes a new one.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "stack slots stay far under u32 (the stack is capped)"
+    )]
+    fn find_upvalue_in(&mut self, index: usize, slot: &mut UpvalRef) {
+        match self.open_upvalues.binary_search_by_key(&index, |&(i, _)| i) {
+            Ok(at) => *slot = self.open_upvalues[at].1.clone(),
+            Err(at) => {
+                let open = Upvalue::Open {
+                    index: index as u32,
+                    thread: self.current,
+                };
+                closures::reuse_cell(slot, open);
+                self.open_upvalues.insert(at, (index, slot.clone()));
             }
         }
     }

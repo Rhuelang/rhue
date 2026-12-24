@@ -233,6 +233,71 @@ fn pins_are_shared_and_their_allocations_reused() {
 }
 
 #[test]
+fn collected_closures_leave_their_parts() {
+    use heap::Upvalue::Closed;
+    let mut vm = Vm::new();
+    let code = proto(vec![Instr::abc(Op::Return, 0, 1, 0)], vec![], 1);
+    let make = |vm: &mut Vm, upvalues: Rc<[UpvalRef]>| {
+        let tree = Rc::new(Constants::default());
+        let c = vm.heap.spare_closures.closure(LuaClosure {
+            proto: code.clone(),
+            upvalues,
+            constants: tree.values.clone(),
+            tree,
+            env: None,
+            main: false,
+        });
+        vm.heap.alloc_function(Function::Lua(c))
+    };
+    let cell = |n| Rc::new(Cell::new(Closed(Value::Number(n))));
+
+    let shared = cell(1.0);
+    make(&mut vm, Rc::from([shared.clone(), cell(2.0)]));
+    make(
+        &mut vm,
+        Rc::from([cell(0.0), cell(0.0), cell(0.0), cell(0.0), cell(0.0)]),
+    );
+    make(&mut vm, Rc::from([]));
+    vm.collect_garbage();
+    // five's too many to keep and none is nothing to keep
+    assert_eq!(vm.heap.spare_closures.kept(), ([0, 1, 0, 0], 3));
+    // and the empty ones let go of the code
+    assert_eq!(Rc::strong_count(&code), 1);
+
+    // a cell something else still has gets replaced, not written to
+    let mut list = vm.heap.spare_closures.list(2).unwrap();
+    let old = Rc::as_ptr(&list[1]);
+    for (slot, n) in Rc::get_mut(&mut list).unwrap().iter_mut().zip([8.0, 9.0]) {
+        closures::reuse_cell(slot, Closed(Value::Number(n)));
+    }
+    assert_eq!(shared.get(), Closed(Value::Number(1.0)));
+    assert_eq!(list[0].get(), Closed(Value::Number(8.0)));
+    assert_eq!(list[1].get(), Closed(Value::Number(9.0)));
+    assert_eq!(Rc::as_ptr(&list[1]), old);
+
+    // one that's still in use somewhere (a call that outlived a reload) stays whole
+    let f = make(&mut vm, list);
+    assert_eq!(vm.heap.spare_closures.kept(), ([0; 4], 2));
+    let Function::Lua(running) = vm.heap.function(f) else {
+        unreachable!()
+    };
+    let running = running.clone();
+    vm.collect_garbage();
+    assert_eq!(vm.heap.spare_closures.kept(), ([0; 4], 2));
+    assert_eq!(running.upvalues[0].get(), Closed(Value::Number(8.0)));
+
+    // there's a limit
+    for _ in 0..5000 {
+        make(
+            &mut vm,
+            Rc::from([cell(0.0), cell(0.0), cell(0.0), cell(0.0)]),
+        );
+    }
+    vm.collect_garbage();
+    assert_eq!(vm.heap.spare_closures.kept(), ([0, 0, 0, 1024], 4096));
+}
+
+#[test]
 fn pins_outlive_their_vm() {
     let mut vm = Vm::new();
     let t = vm.heap.alloc_table(Table::default());
