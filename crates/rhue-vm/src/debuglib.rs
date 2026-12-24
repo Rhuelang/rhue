@@ -14,7 +14,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::heap::{Function, ThreadRef};
 use crate::stdlib::{bad_arg, num, text_arg};
-use crate::{Frame, NativeCtx, NativeError, Rets, RuntimeError, TraceEntry, Value, Vm};
+use crate::{Frame, NativeCtx, NativeError, Rets, RuntimeError, TRACE_COST, TraceEntry, Value, Vm};
 
 type R = Result<Rets, NativeError>;
 
@@ -71,6 +71,8 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         });
         entries.extend(vm.trail_trace(f));
     }
+    // same as what an error's traceback costs
+    vm.spend(entries.len() as u64 * TRACE_COST);
     // level 1 is the innermost Lua frame (0, this native, isn't one)
     let skip = (level.max(1) - 1) as usize;
     let entries: Vec<TraceEntry> = entries.into_iter().skip(skip).collect();
@@ -171,6 +173,8 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             } else {
                 let own = thread.is_none_or(|t| t == vm.current);
                 let index = if own { level - 1 } else { level } as usize;
+                let depth = frames(vm, thread).len();
+                vm.spend(depth as u64 / 8);
                 let Some(f) = frames(vm, thread).get(index).copied() else {
                     // past the end of the stack, nothing
                     return Ok(SmallVec::new());

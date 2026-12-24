@@ -432,6 +432,20 @@ impl NativeCtx<'_> {
         self.vm.charge(n)
     }
 
+    /// [`charge`](Self::charge) for work that's bounded by something already in
+    /// memory (one pass over a string or a table). It never fails, the next
+    /// instruction stops instead.
+    #[inline]
+    pub(crate) fn spend(&mut self, n: u64) {
+        self.vm.spend(n);
+    }
+
+    /// Spends what going over `n` bytes once costs.
+    #[inline]
+    pub(crate) fn spend_bytes(&mut self, n: usize) {
+        self.vm.spend_bytes(n);
+    }
+
     /// Takes the rest of the script's budget out of the VM, for a loop that
     /// counts its own steps (see [`Meter`]). Give it back with
     /// [`return_budget`](Self::return_budget) before calling anything.
@@ -480,11 +494,13 @@ impl NativeCtx<'_> {
     }
 
     pub fn string(&mut self, text: &str) -> Value {
+        self.spend_bytes(text.len());
         Value::String(self.vm.heap.intern(text))
     }
 
     /// A string with these bytes, which don't have to be UTF-8.
     pub fn string_from_bytes(&mut self, bytes: &[u8]) -> Value {
+        self.spend_bytes(bytes.len());
         Value::String(self.vm.heap.intern_bytes(bytes))
     }
 
@@ -904,6 +920,13 @@ fn limit_message(limit: Option<u64>) -> String {
 /// How many steps a [`Meter`] takes between looks at the interrupt flag.
 const METER_CHECK: u64 = 1 << 12;
 
+/// What a frame in a traceback costs, they all get their names and positions
+/// looked up.
+pub(crate) const TRACE_COST: u64 = 4;
+
+/// How many bytes a built-in goes over for one instruction's worth of budget.
+pub(crate) const BYTES_PER_INSTRUCTION: usize = 64;
+
 /// Instruction budget a native takes out of the VM (see [`NativeCtx::meter`])
 /// to count steps of its own long loop without going through the
 /// [`NativeCtx`] every time, the pattern matcher's backtracking say. Hand it
@@ -977,6 +1000,18 @@ impl Meter {
         self.rest.set(rest - take);
         // this step comes out of the new chunk
         self.chunk.set(take - 1);
+        Ok(())
+    }
+
+    /// Spends `n` steps at once, fails like [`tick`](Self::tick).
+    pub fn charge(&self, mut n: u64) -> Result<(), String> {
+        while n > self.chunk.get() {
+            n -= self.chunk.replace(0);
+            // this one takes a step too
+            self.next_chunk()?;
+            n -= 1;
+        }
+        self.chunk.set(self.chunk.get() - n);
         Ok(())
     }
 
@@ -2457,6 +2492,12 @@ impl Vm {
 
     /// Runs the function at `slot` (arguments above it) to the end.
     fn invoke_at(&mut self, slot: usize, nargs: usize) -> Result<Rets, Thrown> {
+        // natives and coroutines count themselves (and get there first), this
+        // is for what nests without either, like an `xpcall` handler that ends
+        // up in its own `xpcall`
+        if self.depth > MAX_NATIVE_DEPTH {
+            return Err(self.throw_here("stack overflow (calls nested too deeply)".into()));
+        }
         // a native that calls back into the VM nests a whole interpreter loop
         // on the Rust stack, so grow it in segments instead of counting on the
         // host thread's stack size
@@ -2981,6 +3022,9 @@ impl Vm {
     /// position: 0 when a script called the native that raised, 1 when another
     /// native (or the host) did, like in `pcall(error, "x")`.
     fn raise(&mut self, mut error: RuntimeError, e: NativeError, skip: u32) -> Thrown {
+        // the traceback has every frame in it, or catching errors deep down in
+        // a loop is nearly free for the script and slow for us
+        self.spend(error.traceback.len() as u64 * TRACE_COST);
         let positioned = |error: &RuntimeError, text: &str| {
             if error.traceback.is_empty() {
                 text.to_string()
@@ -3020,6 +3064,7 @@ impl Vm {
                 }
             }
             NativeError::Message(m) => {
+                self.spend_bytes(m.len());
                 let text = positioned(&error, &m);
                 error.message = m;
                 Thrown {
@@ -3030,6 +3075,9 @@ impl Vm {
                 }
             }
             NativeError::Raise { value, level } => {
+                if let Value::String(s) = value {
+                    self.spend_bytes(self.heap.bytes(s).len());
+                }
                 // level 1 is where `error` was called, level 2 the call site of
                 // the function that called `error`
                 let at = level
@@ -3070,6 +3118,21 @@ impl Vm {
     fn reset_budget(&mut self) {
         self.budget = 0;
         self.reserve = self.instruction_limit.unwrap_or(u64::MAX);
+    }
+
+    /// Takes `n` off the budget without failing. If that's all of it, the next
+    /// instruction is the one that stops.
+    pub(crate) fn spend(&mut self, n: u64) {
+        take_budget(&mut self.budget, &mut self.reserve, n);
+    }
+
+    /// Spends what copying, hashing or comparing `n` bytes costs, an
+    /// instruction for every 64 (nothing for short strings).
+    #[inline]
+    pub(crate) fn spend_bytes(&mut self, n: usize) {
+        if n >= BYTES_PER_INSTRUCTION {
+            self.spend((n / BYTES_PER_INSTRUCTION) as u64);
+        }
     }
 
     /// The current slice can't pay for `n`, so stop for an interrupt or the
@@ -3923,6 +3986,7 @@ impl Vm {
                 other => out.push_str(&self.display(other)),
             }
         }
+        self.spend_bytes(out.len());
         self.stack[dest] = Value::String(self.heap.intern(&out));
         self.scratch = out;
         Ok(())
@@ -4133,12 +4197,23 @@ impl Vm {
                 }
                 // `l < r` / `l <= r`, numbers inline, strings and errors out of
                 // line
+                macro_rules! spend {
+                    ($n:expr) => {
+                        take_budget(&mut self.budget, &mut self.reserve, $n)
+                    };
+                }
                 macro_rules! less {
                     ($pc:expr, $op:ident, $l:expr, $r:expr, $cmp:tt) => {{
                         let (l, r) = ($l, $r);
                         match (l, r) {
                             (Value::Number(x), Value::Number(y)) => x $cmp y,
-                            (Value::String(_), Value::String(_)) => {
+                            (Value::String(x), Value::String(y)) => {
+                                // as far as the shorter one goes, and that's
+                                // quicker than copying
+                                let n = self.heap.bytes(x).len().min(self.heap.bytes(y).len());
+                                if n >= 4 * BYTES_PER_INSTRUCTION {
+                                    spend!((n / (4 * BYTES_PER_INSTRUCTION)) as u64);
+                                }
                                 match compare(Op::$op, l, r, &self.heap) {
                                     Ok(b) => b,
                                     Err(m) => fail!($pc, "{m}"),
@@ -4352,6 +4427,9 @@ impl Vm {
                                 }
                             }
                         }
+                        if out.len() >= BYTES_PER_INSTRUCTION {
+                            spend!((out.len() / BYTES_PER_INSTRUCTION) as u64);
+                        }
                         regs!()[a] = Value::String(self.heap.intern(&out));
                         self.scratch = out;
                         gc!();
@@ -4506,6 +4584,9 @@ impl Vm {
                             self.stack[a + i] = f.varargs().get(i).copied().unwrap_or(Value::Nil);
                         }
                         refresh!();
+                        if n >= 16 {
+                            spend!(n as u64 / 16);
+                        }
                         if ins.b() == 0 {
                             *top = a + n;
                         }
@@ -4737,8 +4818,11 @@ impl Vm {
                                 continue 'frame;
                             }
                             // luau's generalized iteration, `for k, v in t`
-                            Value::Table(t) => match self.heap.table(t).next(regs!()[a + 2]) {
-                                Ok(entry) => {
+                            Value::Table(t) => match self.heap.table(t).step(regs!()[a + 2]) {
+                                Ok((entry, skipped)) => {
+                                    if skipped >= table::SKIPS_PER_INSTRUCTION {
+                                        spend!((skipped / table::SKIPS_PER_INSTRUCTION) as u64);
+                                    }
                                     let (key, v) = entry.unwrap_or((Value::Nil, Value::Nil));
                                     regs!()[a + 3] = key;
                                     for i in 1..nvars {
@@ -4990,8 +5074,18 @@ impl Vm {
                 other => out.extend_from_slice(self.display(other).as_bytes()),
             }
         }
+        self.spend_bytes(out.len());
         Value::String(self.heap.intern_bytes(&out))
     }
+}
+
+/// [`Vm::spend`] on the fields alone, for the dispatch loop (it has the
+/// registers borrowed).
+#[inline]
+fn take_budget(budget: &mut u64, reserve: &mut u64, n: u64) {
+    let rest = n.saturating_sub(*budget);
+    *budget = budget.saturating_sub(n);
+    *reserve = reserve.saturating_sub(rest);
 }
 
 fn compare(op: Op, l: Value, r: Value, heap: &Heap) -> Result<bool, String> {

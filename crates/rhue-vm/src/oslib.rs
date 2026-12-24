@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use smallvec::smallvec;
 
-use crate::stdlib::{bad_arg, bytes_arg, opt_int, text_arg};
+use crate::stdlib::{bad_arg, opt_int, str_arg, text_arg};
 use crate::{NativeCtx, NativeError, Rets, Table, Value, Vm};
 
 type R = Result<Rets, NativeError>;
@@ -226,6 +226,7 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     }
     let mut out = String::new();
     let mut chars = fmt.chars();
+    ctx.spend(fmt.len() as u64 / 4);
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
@@ -234,6 +235,8 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         let day_name = DAYS[(d.wday - 1) as usize];
         let month_name = MONTHS[(d.month - 1) as usize];
         let hour12 = if d.hour % 12 == 0 { 12 } else { d.hour % 12 };
+        // some of these are a lot longer than what they're written as
+        ctx.reserve(out.len())?;
         match chars.next() {
             Some('a') => out.push_str(&day_name[..3]),
             Some('A') => out.push_str(day_name),
@@ -327,7 +330,8 @@ fn rel(i: i64, len: usize) -> i64 {
 }
 
 fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = bytes_arg(ctx, args, 0, "codepoint")?;
+    let s = str_arg(ctx, args, 0, "codepoint")?;
+    let s = ctx.heap().bytes(s);
     let i = opt_int(args, 1, "codepoint", 1)?;
     let i0 = rel(i, s.len());
     let j0 = rel(opt_int(args, 2, "codepoint", i)?, s.len());
@@ -340,19 +344,21 @@ fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut out = Rets::new();
     let mut k = i0 as usize;
     while (k as i64) <= j0 {
-        let Some(c) = char_at(&s, k) else {
+        let Some(c) = char_at(s, k) else {
             return Err("invalid UTF-8 code".into());
         };
         out.push(Value::Number(c as u32 as f64));
         k += c.len_utf8();
     }
+    ctx.spend(out.len() as u64 / 8);
     Ok(out)
 }
 
 /// `utf8.len(s [, i [, j]])`, characters starting in bytes `i..=j`, or `nil,
 /// position` if `i` is inside a character.
 fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = bytes_arg(ctx, args, 0, "len")?;
+    let s = str_arg(ctx, args, 0, "len")?;
+    let s = ctx.heap().bytes(s);
     let i0 = rel(opt_int(args, 1, "len", 1)?, s.len());
     let j0 = rel(opt_int(args, 2, "len", -1)?, s.len());
     if i0 < 0 || i0 > s.len() as i64 {
@@ -361,25 +367,29 @@ fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     if j0 >= s.len() as i64 {
         return Err("bad argument #3 to 'len' (final position out of bounds)".into());
     }
-    let mut n = 0;
+    let mut n = 0u64;
     let mut k = i0 as usize;
     while (k as i64) <= j0 {
-        match char_at(&s, k) {
+        match char_at(s, k) {
             Some(c) => {
                 n += 1;
                 k += c.len_utf8();
             }
-            None => return Ok(smallvec![Value::Nil, Value::Number((k + 1) as f64)]),
+            None => {
+                ctx.spend(n / 8);
+                return Ok(smallvec![Value::Nil, Value::Number((k + 1) as f64)]);
+            }
         }
     }
+    ctx.spend(n / 8);
     Ok(smallvec![Value::Number(n as f64)])
 }
 
 /// `utf8.offset(s, n [, i])`, the byte position where the `n`-th character
 /// (counting from the one at `i`) starts.
 fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = bytes_arg(ctx, args, 0, "offset")?;
-    let b = &s[..];
+    let s = str_arg(ctx, args, 0, "offset")?;
+    let b = ctx.heap().bytes(s);
     let len = b.len() as i64;
     let mut n = crate::stdlib::int(args, 1, "offset")?;
     let default = if n >= 0 { 1 } else { len + 1 };
@@ -388,10 +398,12 @@ fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         return Err("bad argument #3 to 'offset' (position out of bounds)".into());
     }
     let cont = |i: i64| i < len && (b[i as usize] & 0xC0) == 0x80;
+    let from = i;
     if n == 0 {
         while i > 0 && cont(i) {
             i -= 1;
         }
+        ctx.spend(from.abs_diff(i) / 8);
         return Ok(smallvec![Value::Number((i + 1) as f64)]);
     }
     if cont(i) {
@@ -415,6 +427,7 @@ fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             n -= 1;
         }
     }
+    ctx.spend(from.abs_diff(i) / 8);
     Ok(if n == 0 {
         smallvec![Value::Number((i + 1) as f64)]
     } else {
@@ -431,17 +444,18 @@ fn utf8_codes(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let iter = ctx.vm().native(
         "codes_iter",
         Rc::new(|ctx: &mut NativeCtx<'_>, args: &[Value]| -> R {
-            let s = bytes_arg(ctx, args, 0, "codes")?;
+            let s = str_arg(ctx, args, 0, "codes")?;
+            let s = ctx.heap().bytes(s);
             let pos = crate::stdlib::int(args, 1, "codes")?;
             // skip the character at `pos` (1-based), then report the next
             let mut k = pos.max(0) as usize;
             if pos > 0 {
-                let Some(c) = char_at(&s, k - 1) else {
+                let Some(c) = char_at(s, k - 1) else {
                     return Err("invalid UTF-8 code".into());
                 };
                 k = k - 1 + c.len_utf8();
             }
-            match char_at(&s, k) {
+            match char_at(s, k) {
                 Some(c) => Ok(smallvec![
                     Value::Number((k + 1) as f64),
                     Value::Number(c as u32 as f64)

@@ -15,9 +15,10 @@ use std::rc::Rc;
 use smallvec::smallvec;
 
 use crate::pattern::{self, Capture, Matcher, Start};
-use crate::{Meter, NativeCtx, NativeError, Rets, Value};
+use crate::{BYTES_PER_INSTRUCTION, Meter, NativeCtx, NativeError, Rets, Value};
 
-use crate::stdlib::{bad_arg, bytes_arg, opt_int};
+use crate::heap::StrRef;
+use crate::stdlib::{bad_arg, bytes_arg, find_bytes, opt_int, str_arg};
 
 type R = Result<Rets, NativeError>;
 
@@ -29,6 +30,17 @@ fn str_value(ctx: &mut NativeCtx<'_>, bytes: &[u8]) -> Value {
 fn capture_value(ctx: &mut NativeCtx<'_>, src: &[u8], c: Capture) -> Value {
     match c {
         Capture::Str(a, b) => str_value(ctx, &src[a..b]),
+        Capture::Pos(p) => Value::Number((p + 1) as f64),
+    }
+}
+
+/// [`capture_value`] out of a string the VM has.
+fn capture_of(ctx: &mut NativeCtx<'_>, s: StrRef, c: Capture) -> Value {
+    match c {
+        Capture::Str(a, b) => {
+            ctx.spend_bytes(b - a);
+            Value::String(ctx.heap_mut().intern_slice(s, a, b))
+        }
         Capture::Pos(p) => Value::Number((p + 1) as f64),
     }
 }
@@ -49,31 +61,28 @@ fn start_index(len: usize, init: i64) -> Option<usize> {
 
 fn find_aux(ctx: &mut NativeCtx<'_>, args: &[Value], find: bool) -> R {
     let fname = if find { "find" } else { "match" };
-    let s = bytes_arg(ctx, args, 0, fname)?;
-    let pat = bytes_arg(ctx, args, 1, fname)?;
+    // neither gets copied, a script can go through a big string with a lot of
+    // these. nothing in here runs the collector
+    let s = str_arg(ctx, args, 0, fname)?;
+    let pat = str_arg(ctx, args, 1, fname)?;
     let init = opt_int(args, 2, fname, 1)?;
-    let Some(start) = start_index(s.len(), init) else {
+    let Some(start) = start_index(ctx.heap().bytes(s).len(), init) else {
         return Ok(smallvec![Value::Nil]);
     };
+    ctx.spend_bytes(ctx.heap().bytes(pat).len());
     let plain = find && args.get(3).is_some_and(|v| v.is_truthy());
-    if find && (plain || !pattern::has_specials(pat.as_slice())) {
-        return Ok(
-            match s.as_slice()[start..]
-                .windows(pat.len().max(1))
-                .position(|w| w == pat.as_slice())
-                .or_else(|| pat.is_empty().then_some(0))
-            {
-                Some(i) => smallvec![
-                    Value::Number((start + i + 1) as f64),
-                    Value::Number((start + i + pat.len()) as f64),
-                ],
-                None => smallvec![Value::Nil],
-            },
-        );
-    }
-    let src = s.as_slice();
     let meter = ctx.meter();
-    let found = pattern::find(src, pat.as_slice(), start, &meter);
+    let (src, p) = (ctx.heap().bytes(s), ctx.heap().bytes(pat));
+    let found = if find && (plain || !pattern::has_specials(p)) {
+        let at = if p.is_empty() {
+            Ok(Some(start))
+        } else {
+            find_bytes(src, p, start, |n| meter.charge(n))
+        };
+        at.map(|at| at.map(|a| (a, a + p.len(), Vec::new())))
+    } else {
+        pattern::find(src, p, start, &meter)
+    };
     ctx.return_budget(&meter);
     match found.map_err(|e| meter.fail(e))? {
         Some((a, b, mut caps)) => {
@@ -85,7 +94,7 @@ fn find_aux(ctx: &mut NativeCtx<'_>, args: &[Value], find: bool) -> R {
                 caps.push(Capture::Str(a, b));
             }
             for c in caps {
-                out.push(capture_value(ctx, src, c));
+                out.push(capture_of(ctx, s, c));
             }
             Ok(out)
         }
@@ -146,7 +155,7 @@ fn next_match(
     let start = m.start(0);
     let mut s = from;
     while s <= src.len() {
-        match m.next_start(start, s) {
+        match m.next_start(start, s)? {
             Some(next) => s = next,
             None => break,
         }
@@ -218,11 +227,12 @@ fn gsub_loop(
     let mut m = Matcher::new(src, pat, meter);
     let start = if anchor { Start::Anywhere } else { m.start(p) };
     let mut out: Vec<u8> = Vec::with_capacity(src.len());
+    let mut paid = src.len();
     let (mut i, mut n) = (0usize, 0usize);
     let mut last: Option<usize> = None;
     while n < max {
         // copy over what can't start a match in one go
-        match m.next_start(start, i) {
+        match m.next_start(start, i).map_err(|e| meter.fail(e))? {
             Some(next) => {
                 out.extend_from_slice(&src[i..next.min(src.len())]);
                 i = next;
@@ -237,7 +247,7 @@ fn gsub_loop(
         match found {
             Some(e) if Some(e) != last => {
                 n += 1;
-                add_value(ctx, &m, src, i, e, repl, repl_text, &mut out)?;
+                add_value(ctx, &m, src, i, e, repl, repl_text, &mut out, &mut paid)?;
                 i = e;
                 last = Some(e);
             }
@@ -255,6 +265,26 @@ fn gsub_loop(
     Ok((out, n))
 }
 
+/// `gsub`'s result is about to be `len` bytes long. A short replacement can
+/// make it a lot bigger than the subject, so it's checked against the memory
+/// limit and charged while it grows. `paid` is how much of it already was.
+fn grow(
+    ctx: &NativeCtx<'_>,
+    meter: &Meter,
+    len: usize,
+    paid: &mut usize,
+) -> Result<(), NativeError> {
+    let new = len.saturating_sub(*paid);
+    if new >= 4096 {
+        ctx.reserve(len)?;
+        meter
+            .charge((new / BYTES_PER_INSTRUCTION) as u64)
+            .map_err(|e| meter.fail(e))?;
+        *paid = len;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn add_value(
     ctx: &mut NativeCtx<'_>,
@@ -265,8 +295,16 @@ fn add_value(
     repl: Value,
     repl_text: Option<&[u8]>,
     out: &mut Vec<u8>,
+    paid: &mut usize,
 ) -> Result<(), NativeError> {
     if let Some(r) = repl_text {
+        grow(ctx, m.meter, out.len() + r.len(), paid)?;
+        // a long one can be a lot of captures that don't add up to much
+        if r.len() >= 16 {
+            m.meter
+                .charge(r.len() as u64 / 16)
+                .map_err(|e| m.meter.fail(e))?;
+        }
         let mut k = 0;
         while k < r.len() {
             let c = r[k];
@@ -286,7 +324,10 @@ fn add_value(
                     m.capture_or_whole((d - b'1') as usize, s, e)?
                 };
                 match cap {
-                    Capture::Str(a, b) => out.extend_from_slice(&src[a..b]),
+                    Capture::Str(a, b) => {
+                        grow(ctx, m.meter, out.len() + b - a, paid)?;
+                        out.extend_from_slice(&src[a..b]);
+                    }
                     Capture::Pos(p) => out.extend_from_slice((p + 1).to_string().as_bytes()),
                 }
             } else {
@@ -316,7 +357,11 @@ fn add_value(
     };
     match value {
         Value::Nil | Value::Bool(false) => out.extend_from_slice(&src[s..e]),
-        Value::String(r) => out.extend_from_slice(ctx.heap().bytes(r)),
+        Value::String(r) => {
+            let len = ctx.heap().bytes(r).len();
+            grow(ctx, m.meter, out.len() + len, paid)?;
+            out.extend_from_slice(ctx.heap().bytes(r));
+        }
         Value::Number(x) => out.extend_from_slice(rhue_bytecode::format_number(x).as_bytes()),
         other => {
             return Err(NativeError::Message(format!(

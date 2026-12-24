@@ -563,12 +563,20 @@ impl Vm {
                 continue;
             }
             match self.call_meta1(f, pc, handler, &[v])? {
-                Value::String(s) => out.push_str(self.heap.get(s)),
+                Value::String(s) => {
+                    // each piece can be big, so check as it grows
+                    let text = self.heap.get(s);
+                    if self.heap.would_exceed(out.len() + text.len()) {
+                        return Err(self.out_of_memory(f, pc));
+                    }
+                    out.push_str(text);
+                }
                 _ => {
                     return Err(self.throw(f, pc, "'__tostring' must return a string".into()));
                 }
             }
         }
+        self.spend_bytes(out.len());
         Ok(Value::String(self.heap.intern_owned(out)))
     }
 
