@@ -422,6 +422,39 @@ impl Table {
         self.array.get(slot_of(n)?).filter(|v| !v.is_nil())
     }
 
+    /// The array slot a loop at `key` goes to next and what's in it, if there is
+    /// something. `None` means use [`step`](Self::step).
+    #[inline]
+    pub(crate) fn element_after(&self, key: &Value) -> Option<(f64, &Value)> {
+        let n = match *key {
+            Value::Nil => 1.0,
+            // 0 could be a key of its own
+            Value::Number(n) if n >= 1.0 => n + 1.0,
+            _ => return None,
+        };
+        Some((n, self.element(n)?))
+    }
+
+    /// Same for the hash part, when `key` is a string and still where `hint`
+    /// says, or for the first step through a table that's all hash.
+    #[inline]
+    pub(crate) fn entry_after(&self, key: &Value, hint: &Cell<u32>) -> Option<(Value, &Value)> {
+        let i = match *key {
+            Value::Nil if self.array.is_empty() => 0,
+            Value::String(s) => match self.hash.get_index(hint.get() as usize) {
+                Some((Key::String(k), _)) if *k == s => hint.get() + 1,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (k, v) = self.hash.get_index(i as usize)?;
+        if v.is_nil() {
+            return None;
+        }
+        hint.set(i);
+        Some((k.to_value(), v))
+    }
+
     /// Writes `n` in the array part of a table with no metatable, or adds it at
     /// the end if there's room already, so the table counts as many bytes as
     /// before. `false` changes nothing and means use [`set`](Self::set).
@@ -682,14 +715,21 @@ impl Table {
     /// Lua's `next`: the entry after `key` (nil means the first), or `None` at
     /// the end. `Err` if `key` isn't in the table.
     pub fn next(&self, key: Value) -> Result<Option<(Value, Value)>, InvalidKey> {
-        self.step(key).map(|(entry, _)| entry)
+        self.step(key, &Cell::new(0)).map(|(entry, _)| entry)
     }
 
     /// [`next`](Self::next), and how many empty slots it went past to get
     /// there. A table that got emptied can have a lot of them.
     #[inline]
     #[allow(clippy::type_complexity)]
-    pub(crate) fn step(&self, key: Value) -> Result<(Option<(Value, Value)>, usize), InvalidKey> {
+    ///
+    /// `hint` is where in the hash part the last step ended up, so a loop doesn't
+    /// look its key up again every time. Any number is fine, it gets checked.
+    pub(crate) fn step(
+        &self,
+        key: Value,
+        hint: &Cell<u32>,
+    ) -> Result<(Option<(Value, Value)>, usize), InvalidKey> {
         let mut skipped = 0;
         let mut start_hash = 0;
         let array_from = match key {
@@ -700,7 +740,11 @@ impl Table {
                     let Ok(Some(hk)) = Key::from_value(k) else {
                         return Err(InvalidKey);
                     };
-                    start_hash = self.hash.get_index_of(&hk).ok_or(InvalidKey)? + 1;
+                    let last = hint.get() as usize;
+                    start_hash = match self.hash.get_index(last) {
+                        Some((k, _)) if *k == hk => last + 1,
+                        _ => self.hash.get_index_of(&hk).ok_or(InvalidKey)? + 1,
+                    };
                     None
                 }
             },
@@ -716,6 +760,7 @@ impl Table {
         for i in start_hash..self.hash.len() {
             let (k, v) = self.hash.get_index(i).expect("index in range");
             if *v != Value::Nil {
+                hint.set(u32::try_from(i).unwrap_or(u32::MAX));
                 return Ok((Some((k.to_value(), *v)), skipped));
             }
             skipped += 1;

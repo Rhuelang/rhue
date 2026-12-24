@@ -51,6 +51,9 @@ pub(crate) fn install(vm: &mut Vm) {
 
     let next_fn = vm.native("next", Rc::new(next));
     vm.keep_alive(next_fn);
+    if let Value::Function(f) = next_fn {
+        vm.next_fn = Some(f);
+    }
     vm.set_global("next", next_fn);
     vm.register_native(
         "pairs",
@@ -66,6 +69,7 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.keep_alive(ipairs_iter);
     if let Value::Function(f) = ipairs_iter {
         vm.heap_mut().set_fast(f, crate::fastcall::ipairs_iter);
+        vm.ipairs_fn = Some(f);
     }
     vm.register_native(
         "ipairs",
@@ -746,7 +750,7 @@ fn next_entry(
     let (entry, skipped) = ctx
         .heap()
         .table(t)
-        .step(key)
+        .step(key, &std::cell::Cell::new(0))
         .map_err(|InvalidKey| NativeError::from("invalid key to 'next'"))?;
     ctx.spend((skipped / SKIPS_PER_INSTRUCTION) as u64);
     Ok(entry)
