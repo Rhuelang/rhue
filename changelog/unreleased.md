@@ -1,0 +1,1 @@
+- Fix: Making a closure that captures something reuses memory from collected ones, so code that makes a lot of callbacks spends about 60% less time on that. It holds on to a bit over 1 MB at most.
