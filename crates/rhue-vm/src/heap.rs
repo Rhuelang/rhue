@@ -257,11 +257,11 @@ impl fmt::Debug for Native {
     }
 }
 
-/// A builtin's fast path. Given up to three arguments it returns its results,
-/// or `None` to run the full native instead (for anything unusual, every error
-/// included, so messages come from one place). It runs without a native
-/// context, argument buffer or result vector.
-pub type FastFn = fn(&mut crate::Vm, &[Value]) -> Option<Fast>;
+/// A builtin's fast path. Given where its arguments are on the stack (up to
+/// three) it returns its results, or `None` to run the full native instead (for
+/// anything unusual, every error included, so messages come from one place). It
+/// runs without a native context, argument buffer or result vector.
+pub type FastFn = fn(&mut crate::Vm, std::ops::Range<usize>) -> Option<Fast>;
 
 /// What a fast path returns, one result or two (an iterator's step).
 #[derive(Clone, Copy, Debug)]
@@ -386,22 +386,40 @@ fn stale(what: &str) -> ! {
 
 impl<T> Slab<T> {
     fn alloc(&mut self, value: T) -> (u32, u32) {
-        match self.free.pop() {
-            Some(i) => {
-                let slot = &mut self.slots[i as usize];
-                slot.value = Some(value);
-                (i, slot.generation)
-            }
-            None => {
-                let i = u32::try_from(self.slots.len())
-                    .expect("more than 4 billion objects of one kind");
-                self.slots.push(Slot {
-                    generation: 0,
-                    value: Some(value),
-                });
-                (i, 0)
-            }
-        }
+        let (i, slot) = self.vacant();
+        slot.value = Some(value);
+        (i, slot.generation)
+    }
+
+    /// [`alloc`](Self::alloc) with an empty value, made right in the slot.
+    #[inline]
+    fn alloc_empty(&mut self) -> (u32, u32)
+    where
+        T: Default,
+    {
+        let (i, slot) = self.vacant();
+        slot.value = Some(T::default());
+        (i, slot.generation)
+    }
+
+    #[inline]
+    fn vacant(&mut self) -> (u32, &mut Slot<T>) {
+        let i = match self.free.pop() {
+            Some(i) => i,
+            None => self.grow(),
+        };
+        (i, &mut self.slots[i as usize])
+    }
+
+    /// Adds an empty slot.
+    #[inline(never)]
+    fn grow(&mut self) -> u32 {
+        let i = u32::try_from(self.slots.len()).expect("more than 4 billion objects of one kind");
+        self.slots.push(Slot {
+            generation: 0,
+            value: None,
+        });
+        i
     }
 
     #[inline]
@@ -437,9 +455,9 @@ impl<T> Slab<T> {
     }
 
     /// Frees every live slot from `from` on that `keep` says no to, calling
-    /// `on_free` with each, until `budget` runs out (if it's `BOUNDED`, a
-    /// full collection skips the counting). Returns where to pick up,
-    /// or `None` once it got to the end.
+    /// `on_free` with each (it can take parts of them), until `budget` runs out
+    /// (if it's `BOUNDED`, a full collection skips the counting). Returns where
+    /// to pick up, or `None` once it got to the end.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "slab slots and type ids are capped well under u32"
@@ -449,7 +467,7 @@ impl<T> Slab<T> {
         keep: &[bool],
         from: usize,
         budget: &mut isize,
-        mut on_free: impl FnMut(T),
+        mut on_free: impl FnMut(&mut T),
     ) -> Option<usize> {
         for i in from..self.slots.len() {
             if BOUNDED {
@@ -460,11 +478,13 @@ impl<T> Slab<T> {
             }
             let slot = &mut self.slots[i];
             // past the end of keep means it was made after marking, so it stays
-            if slot.value.is_some() && !keep.get(i).copied().unwrap_or(true) {
-                let v = slot.value.take().expect("checked");
+            if let Some(v) = &mut slot.value
+                && !keep.get(i).copied().unwrap_or(true)
+            {
+                on_free(v);
+                slot.value = None;
                 slot.generation = slot.generation.wrapping_add(1);
                 self.free.push(i as u32);
-                on_free(v);
             }
         }
         None
@@ -950,12 +970,11 @@ impl Heap {
     /// A new table with room for `array` and `hash` entries.
     #[inline(never)]
     pub(crate) fn new_table(&mut self, array: usize, hash: usize) -> TableRef {
-        let table = Table::reusing(array, hash, &mut self.spare);
-        self.alloc_table(table)
+        self.make_table(|t, spare| t.reserve(array, hash, spare))
     }
 
     /// A new table from a constructor's template (see
-    /// [`Table::from_template`]).
+    /// [`Table::shape`]).
     #[inline(never)]
     pub(crate) fn new_from_template(
         &mut self,
@@ -963,13 +982,22 @@ impl Heap {
         hash: usize,
         keys: impl ExactSizeIterator<Item = StrRef>,
     ) -> TableRef {
-        let table = Table::from_template(array, hash, keys, &mut self.spare);
-        self.alloc_table(table)
+        self.make_table(|t, spare| t.shape(array, hash, keys, spare))
     }
 
     pub fn alloc_table(&mut self, table: Table) -> TableRef {
+        self.make_table(|t, _| *t = table)
+    }
+
+    /// Puts an empty table in a slot and has `fill` set it up there. Building
+    /// it first and then copying it over costs more than the rest of making a
+    /// small object.
+    #[inline]
+    fn make_table(&mut self, fill: impl FnOnce(&mut Table, &mut Spare)) -> TableRef {
+        let (index, generation) = self.tables.alloc_empty();
+        let table = self.tables.get_mut(index, generation, "table");
+        fill(table, &mut self.spare);
         self.bytes += table.bytes();
-        let (index, generation) = self.tables.alloc(table);
         if self.cycling() {
             born(&mut self.marks.tables, index, self.sweeping);
         }
@@ -1503,7 +1531,7 @@ impl Heap {
                     self.strings
                         .sweep::<BOUNDED>(&marks.strings, pos, budget, |s| {
                             freed_bytes += STRING_BYTES + s.bytes().len();
-                            interned.remove(&s);
+                            interned.remove(s);
                         })
                 }
                 1 => {
@@ -1520,7 +1548,7 @@ impl Heap {
                         .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
                             freed_bytes += FUNCTION_BYTES;
                             if let Function::Lua(c) = f {
-                                freed_bytes += closure_bytes(&c);
+                                freed_bytes += closure_bytes(c);
                                 spare.give(c);
                             }
                         })

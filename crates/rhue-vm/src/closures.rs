@@ -63,8 +63,8 @@ impl SpareClosures {
 
     /// Keeps what it can of a closure that got collected. A call can still be
     /// running it after a reload, then there's nothing to take.
-    pub fn give(&mut self, mut rc: Rc<LuaClosure>) {
-        let Some(c) = Rc::get_mut(&mut rc) else {
+    pub fn give(&mut self, rc: &mut Rc<LuaClosure>) {
+        let Some(c) = Rc::get_mut(rc) else {
             return;
         };
         let len = c.upvalues.len();
@@ -85,7 +85,7 @@ impl SpareClosures {
                 env: None,
                 main: false,
             };
-            self.shells.push(rc);
+            self.shells.push(rc.clone());
         }
     }
 }

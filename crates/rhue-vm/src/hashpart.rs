@@ -20,8 +20,9 @@ pub enum HashPart {
     Large(FxIndexMap<Key, Value>),
 }
 
-/// How many [`Spare`] keeps of each size, about 1 MB if every size is full.
-const SPARE_MAX: usize = 1024;
+/// How many entries the kept parts of each size have between them, about 2 MB if
+/// every size is full.
+const SPARE_ENTRIES: usize = 8192;
 
 /// Storage of small hash parts from collected tables, for new tables to use.
 /// Scripts that make lots of small objects would spend a good part of their
@@ -39,23 +40,14 @@ impl Spare {
             .unwrap_or_else(|| Vec::with_capacity(capacity))
     }
 
-    /// [`HashPart::with_capacity`], with storage from here when there's some.
-    #[inline]
-    pub fn part(&mut self, capacity: usize) -> HashPart {
-        if capacity <= SMALL_MAX {
-            HashPart::Small(self.take(capacity))
-        } else {
-            HashPart::with_capacity(capacity)
-        }
-    }
-
     /// Keeps `part`'s storage if it's a small one and there's room.
     #[inline]
-    pub fn give(&mut self, part: HashPart) {
-        if let HashPart::Small(mut v) = part
+    pub fn give(&mut self, part: &mut HashPart) {
+        if let HashPart::Small(v) = part
             && let Some(kept) = v.capacity().checked_sub(1).and_then(|i| self.0.get_mut(i))
-            && kept.len() < SPARE_MAX
+            && kept.len() < SPARE_ENTRIES / v.capacity()
         {
+            let mut v = std::mem::take(v);
             v.clear();
             kept.push(v);
         }
@@ -132,22 +124,24 @@ impl HashPart {
         }
     }
 
-    /// A part holding `keys` (all different) with nil values, with room for
-    /// `capacity` entries.
-    pub fn with_nil_keys(
-        capacity: usize,
-        keys: impl ExactSizeIterator<Item = Key>,
-        spare: &mut Spare,
-    ) -> Self {
-        let capacity = capacity.max(keys.len());
-        if capacity <= SMALL_MAX {
-            let mut v = spare.take(capacity);
-            v.extend(keys.map(|k| (k, Value::Nil)));
-            HashPart::Small(v)
-        } else {
-            let mut m = FxIndexMap::with_capacity_and_hasher(capacity, Default::default());
-            m.extend(keys.map(|k| (k, Value::Nil)));
-            HashPart::Large(m)
+    /// Makes room for `capacity` entries in a new part, with storage from
+    /// `spare` when there's some.
+    #[inline]
+    pub fn reserve_new(&mut self, capacity: usize, spare: &mut Spare) {
+        match self {
+            HashPart::Small(v) if capacity <= SMALL_MAX => *v = spare.take(capacity),
+            _ => *self = HashPart::with_capacity(capacity),
+        }
+    }
+
+    /// Adds `keys` (all different, and none of them here yet) with nil values,
+    /// where there's room for them already.
+    #[inline]
+    pub fn add_nil_keys(&mut self, keys: impl Iterator<Item = Key>) {
+        let entries = keys.map(|k| (k, Value::Nil));
+        match self {
+            HashPart::Small(v) => v.extend(entries),
+            HashPart::Large(m) => m.extend(entries),
         }
     }
 
