@@ -19,6 +19,11 @@
 //! there, the old handle runs the first and the other spots get theirs as new
 //! functions. The other way round, every old handle runs the one new function.
 //!
+//! Tables are the same, except one table in several spots might've been put
+//! there while the script ran (`M.current = M.players.bob`), and that's state.
+//! So they only come apart when the new ones have different functions under the
+//! same key, somewhere inside. Each one starts with what the old table held.
+//!
 //! Closures the old code made at runtime (a callback built inside a function)
 //! aren't reachable from the module, so they keep their code until something
 //! makes them again.
@@ -49,6 +54,14 @@ struct Pairs {
     /// old functions that already got a new one
     taken: HashSet<FnRef>,
     tables: HashMap<TableRef, TableRef>,
+    /// old table → the first new one it got paired with
+    firsts: HashMap<TableRef, TableRef>,
+    /// (new, old) in the order they got paired, what gets merged into what
+    merges: Vec<(TableRef, TableRef)>,
+    /// new → old for new tables that split off, they copy the old one's state
+    splits: HashMap<TableRef, TableRef>,
+    /// (old, new) tables that got walked already
+    walked: HashSet<(TableRef, TableRef)>,
     /// new cell (by address) → old cell
     cells: HashMap<*const (), (UpvalRef, UpvalRef)>,
     /// things both sides point at, left alone
@@ -85,7 +98,7 @@ impl Vm {
         };
         let stats = SwapStats {
             functions: pairs.functions.len() + pairs.more.len(),
-            tables: pairs.tables.len(),
+            tables: pairs.firsts.len(),
             upvalues: pairs.cells.len(),
         };
 
@@ -103,8 +116,15 @@ impl Vm {
                 self.cell_set(old_cell, v);
             }
         }
-        for (&new_t, &old_t) in &pairs.tables {
-            self.merge_table(old_t, new_t, &pairs);
+        // before the old ones change
+        for (&new_t, &old_t) in &pairs.splits {
+            if !pairs.tables.contains_key(&new_t) {
+                self.copy_state(old_t, new_t);
+            }
+        }
+        for &(new_t, old_t) in &pairs.merges {
+            let first = pairs.firsts.get(&old_t) == Some(&new_t);
+            self.merge_table(old_t, new_t, first, &pairs);
         }
         for &t in &fresh_tables {
             self.translate_table(t, &pairs);
@@ -176,10 +196,16 @@ impl Vm {
                 }
             }
             (Value::Table(o), Value::Table(n)) => {
-                if pairs.tables.contains_key(&n) || self.heap.table(o).is_frozen() {
+                if self.heap.table(o).is_frozen() || !pairs.walked.insert((o, n)) {
                     return;
                 }
-                pairs.tables.insert(n, o);
+                let first = *pairs.firsts.entry(o).or_insert(n);
+                if first == n || !self.conflict(first, n, &mut HashSet::new()) {
+                    pairs.tables.entry(n).or_insert(o);
+                    pairs.merges.push((n, o));
+                } else {
+                    pairs.splits.entry(n).or_insert(o);
+                }
                 let mut key = Value::Nil;
                 while let Ok(Some((k, nv))) = self.heap.table(n).next(key) {
                     let ov = self.heap.table(o).get(k);
@@ -193,6 +219,38 @@ impl Vm {
             }
             _ => {}
         }
+    }
+
+    /// Whether new tables `a` and `b` can't be one table, since a function in
+    /// one isn't the same code as what the other has there.
+    fn conflict(&self, a: TableRef, b: TableRef, seen: &mut HashSet<(TableRef, TableRef)>) -> bool {
+        if a == b || !seen.insert((a, b)) {
+            return false;
+        }
+        let (ta, tb) = (self.heap.table(a), self.heap.table(b));
+        if let (Some(x), Some(y)) = (ta.meta(), tb.meta())
+            && self.conflict(x, y, seen)
+        {
+            return true;
+        }
+        let mut key = Value::Nil;
+        while let Ok(Some((k, va))) = ta.next(key) {
+            let differs = match (va, tb.get(k)) {
+                (Value::Function(x), Value::Function(y)) => {
+                    match (self.heap.function(x), self.heap.function(y)) {
+                        (Function::Lua(x), Function::Lua(y)) => !Rc::ptr_eq(&x.proto, &y.proto),
+                        _ => x != y,
+                    }
+                }
+                (Value::Table(x), Value::Table(y)) => self.conflict(x, y, seen),
+                _ => false,
+            };
+            if differs {
+                return true;
+            }
+            key = k;
+        }
+        false
     }
 
     /// Everything reachable from `v` on the new side that didn't get paired.
@@ -246,7 +304,32 @@ impl Vm {
         }
     }
 
-    fn merge_table(&mut self, old: TableRef, new: TableRef, pairs: &Pairs) {
+    /// Gives `new`, which split off `old`, the values `old` has. Same rules as
+    /// [`merge_table`](Self::merge_table): functions and tables the new code
+    /// made stay.
+    fn copy_state(&mut self, old: TableRef, new: TableRef) {
+        let mut state = Vec::new();
+        let mut key = Value::Nil;
+        while let Ok(Some((k, v))) = self.heap.table(old).next(key) {
+            let made = matches!(
+                self.heap.table(new).get(k),
+                Value::Function(_) | Value::Table(_)
+            );
+            if !made && !matches!(v, Value::Function(_)) {
+                state.push((k, v));
+            }
+            key = k;
+        }
+        self.heap.with_table(new, |t| {
+            for (k, v) in state {
+                let _ = t.set(k, v);
+            }
+        });
+    }
+
+    /// `first` is whether `new` is the one `old` got paired with first. The
+    /// rest only fill in what's missing.
+    fn merge_table(&mut self, old: TableRef, new: TableRef, first: bool, pairs: &Pairs) {
         let mut entries = Vec::new();
         let mut key = Value::Nil;
         while let Ok(Some((k, v))) = self.heap.table(new).next(key) {
@@ -256,7 +339,8 @@ impl Vm {
         let mut gone = Vec::new();
         let mut key = Value::Nil;
         while let Ok(Some((k, v))) = self.heap.table(old).next(key) {
-            if matches!(v, Value::Function(_)) && self.heap.table(new).get(k) == Value::Nil {
+            if first && matches!(v, Value::Function(_)) && self.heap.table(new).get(k) == Value::Nil
+            {
                 gone.push(k);
             }
             key = k;
@@ -274,7 +358,7 @@ impl Vm {
                 let ov = t.get(k);
                 let take = match nv {
                     // functions always come from the new code
-                    Value::Function(_) | Value::Table(_) => true,
+                    Value::Function(_) | Value::Table(_) if first => true,
                     _ => ov == Value::Nil,
                 };
                 if take {
@@ -284,7 +368,9 @@ impl Vm {
             for k in gone {
                 let _ = t.set(k, Value::Nil);
             }
-            t.set_meta(meta);
+            if first || t.meta().is_none() {
+                t.set_meta(meta);
+            }
         });
     }
 
