@@ -215,7 +215,9 @@ impl Table {
     #[inline]
     pub(crate) fn reserve(&mut self, array: usize, hash: usize, spare: &mut Spare) {
         if array != 0 {
-            self.array = Vec::with_capacity(array);
+            self.array = spare
+                .take_array(array)
+                .unwrap_or_else(|| Vec::with_capacity(array));
         }
         self.hash.reserve_new(hash, spare);
     }
@@ -236,10 +238,28 @@ impl Table {
         self.hash.add_nil_keys(keys.map(Key::String));
     }
 
-    /// Gives the hash part's storage back once the table's been collected.
+    /// Gives the storage back once the table's been collected.
     #[inline]
     pub(crate) fn recycle(&mut self, spare: &mut Spare) {
         spare.give(&mut self.hash);
+        spare.give_array(&mut self.array);
+    }
+
+    /// Moves a full array part to a bigger spare one if `key` is about to go at
+    /// its end. The sizes are the ones a `Vec` grows through, and with no spare
+    /// it does that by itself.
+    #[inline]
+    pub(crate) fn grow_into(&mut self, key: Value, spare: &mut Spare) {
+        let n = self.array.len();
+        if n == self.array.capacity()
+            && !self.frozen
+            && array_index(key) == Some(n + 1)
+            && let Some(mut bigger) = spare.take_array((n * 2).max(4))
+        {
+            bigger.append(&mut self.array);
+            spare.give_array(&mut self.array);
+            self.array = bigger;
+        }
     }
 
     /// The metatable, if one is set.
@@ -596,13 +616,17 @@ impl Table {
 
     /// `n` copies of `value` at `1..=n` (`table.create`).
     pub fn filled(n: usize, value: Value) -> Self {
-        if value.is_nil() {
-            return Table::with_capacity(n, 0);
+        Self::filled_from(n, value, &mut Spare::default())
+    }
+
+    /// Same, with storage from a collected table when there's some.
+    pub(crate) fn filled_from(n: usize, value: Value, spare: &mut Spare) -> Self {
+        let mut t = Table::default();
+        t.reserve(n, 0, spare);
+        if !value.is_nil() {
+            t.array.resize(n, value);
         }
-        Table {
-            array: vec![value; n],
-            ..Table::default()
-        }
+        t
     }
 
     /// `t[at + i] = values[i]` for each value, raw and in order, like
