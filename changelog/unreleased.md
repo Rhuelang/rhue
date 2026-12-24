@@ -5,3 +5,4 @@
 - Fix: A call that was still going when its module got reloaded keeps everything its old code uses until it's done. The collector could take some of it before.
 - Fix: Reloading a module that had one function in two fields gives each field its own new function when the new code has different ones. Both used to get the same one. The other way round, two old functions that became one both run it.
 - Fix: The same goes for tables, one table in two fields comes apart on a reload when the new code has different functions in each. Both start with what the old one held. Objects your script put in two spots while it ran stay one object.
+- Fix: The default build takes 0.5 to 6.7% fewer instructions on every benchmark (loops get the most), it borrows a function's registers once instead of on every instruction. Still no `unsafe` without `unsafe-dispatch`.
