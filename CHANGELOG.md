@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.14.2] - 2026-12-23
+
+Calling into a script from Rust costs less than half of what it did.
 
 - Fix: `Context::call` and `Context::call_value` skip work that was already done, like wiping the whole register stack before and after every call. Calling a script function from Rust takes about 59% less time, and a native calling back into a script about 47% less.
 - Fix: Passing a table, function or object to a native is 14 to 21% faster, keeping it alive doesn't go through a hash map anymore.
