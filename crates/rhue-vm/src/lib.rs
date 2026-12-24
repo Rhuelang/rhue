@@ -3612,9 +3612,10 @@ impl Vm {
             }
             Function::Native(native) => {
                 if let (Some(fast), false, 0..=3) = (native.fast, protected, nargs) {
-                    let mut args = [Value::Nil; 3];
-                    args[..nargs].copy_from_slice(&self.stack[func_slot + 1..][..nargs]);
-                    if let Some(out) = fast(self, &args[..nargs]) {
+                    // where they are, not a copy. they were only just written, and
+                    // the CPU has to wait on that to copy them whole
+                    let args = func_slot + 1..func_slot + 1 + nargs;
+                    if let Some(out) = fast(self, args) {
                         // one result into the callee's slot, almost every
                         // `math.floor(x)`. the slot's in the frame already
                         if let (Fast::One(v), Some(1)) = (out, want) {
@@ -4720,10 +4721,8 @@ impl Vm {
                         let v = regs!()[c];
                         if let (Value::Table(t), Value::String(s)) = (obj, key)
                             && !v.is_nil()
-                            && let Some(slot) =
-                                self.heap.table_mut(t).cached_mut(s, cache[at].get())
+                            && self.heap.table_mut(t).set_cached(s, cache[at].get(), v)
                         {
-                            *slot = v;
                             continue;
                         }
                         match (obj, key) {

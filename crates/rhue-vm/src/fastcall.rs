@@ -1,7 +1,7 @@
 //! Fast paths for common builtins, Luau's `FASTCALL` done at run time.
 //!
 //! `CALL` on a native that has a [`FastFn`] and three arguments or fewer tries
-//! the fast path first. The arguments get copied to a small array and the
+//! the fast path first. It reads the arguments right off the stack and the
 //! single result goes straight into the caller's registers, skipping the native
 //! context, argument buffer and result vector. Luau's compiler picks fast calls
 //! by name and has to check at run time that `math` (say) wasn't replaced. Here
@@ -18,6 +18,8 @@
     clippy::cast_possible_truncation,
     reason = "script numbers as indices, checked to be whole and in range first"
 )]
+
+use std::ops::Range;
 
 use crate::heap::{Fast, FastFn, FnRef};
 use crate::meta::Event;
@@ -42,13 +44,13 @@ pub(crate) fn install(vm: &mut Vm) {
         }
     }
     let fields: &[(&str, &str, FastFn)] = &[
-        ("math", "abs", |_, a| math1(a, f64::abs)),
-        ("math", "floor", |_, a| math1(a, f64::floor)),
-        ("math", "ceil", |_, a| math1(a, f64::ceil)),
-        ("math", "sqrt", |_, a| math1(a, f64::sqrt)),
-        ("math", "round", |_, a| math1(a, f64::round)),
-        ("math", "sign", |_, a| {
-            math1(a, |x| {
+        ("math", "abs", |vm, a| math1(&vm.stack[a], f64::abs)),
+        ("math", "floor", |vm, a| math1(&vm.stack[a], f64::floor)),
+        ("math", "ceil", |vm, a| math1(&vm.stack[a], f64::ceil)),
+        ("math", "sqrt", |vm, a| math1(&vm.stack[a], f64::sqrt)),
+        ("math", "round", |vm, a| math1(&vm.stack[a], f64::round)),
+        ("math", "sign", |vm, a| {
+            math1(&vm.stack[a], |x| {
                 if x > 0.0 {
                     1.0
                 } else if x < 0.0 {
@@ -58,13 +60,13 @@ pub(crate) fn install(vm: &mut Vm) {
                 }
             })
         }),
-        ("math", "sin", |_, a| math1(a, f64::sin)),
-        ("math", "cos", |_, a| math1(a, f64::cos)),
-        ("math", "atan2", |_, a| math2(a, f64::atan2)),
-        ("math", "deg", |_, a| math1(a, f64::to_degrees)),
-        ("math", "rad", |_, a| math1(a, f64::to_radians)),
-        ("math", "min", |_, a| fold(a, f64::min)),
-        ("math", "max", |_, a| fold(a, f64::max)),
+        ("math", "sin", |vm, a| math1(&vm.stack[a], f64::sin)),
+        ("math", "cos", |vm, a| math1(&vm.stack[a], f64::cos)),
+        ("math", "atan2", |vm, a| math2(&vm.stack[a], f64::atan2)),
+        ("math", "deg", |vm, a| math1(&vm.stack[a], f64::to_degrees)),
+        ("math", "rad", |vm, a| math1(&vm.stack[a], f64::to_radians)),
+        ("math", "min", |vm, a| fold(&vm.stack[a], f64::min)),
+        ("math", "max", |vm, a| fold(&vm.stack[a], f64::max)),
         ("math", "clamp", clamp),
         ("math", "lerp", lerp),
         ("math", "noise", noise),
@@ -124,7 +126,8 @@ fn fold(args: &[Value], f: fn(f64, f64) -> f64) -> Option<Fast> {
     Some(Fast::One(Value::Number(acc)))
 }
 
-fn clamp(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn clamp(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match *args {
         [Value::Number(x), Value::Number(lo), Value::Number(hi)] if lo <= hi => {
             Some(Fast::One(Value::Number(x.max(lo).min(hi))))
@@ -133,26 +136,30 @@ fn clamp(_: &mut Vm, args: &[Value]) -> Option<Fast> {
     }
 }
 
-fn type_(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn type_(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let v = *args.first()?;
     Some(Fast::One(Value::String(vm.heap.intern(v.type_name()))))
 }
 
-fn rawequal(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn rawequal(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match *args {
         [a, b, ..] => Some(Fast::One(Value::Bool(a.raw_eq(b)))),
         _ => None,
     }
 }
 
-fn rawget(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn rawget(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match *args {
         [Value::Table(t), k, ..] => Some(Fast::One(vm.heap.table(t).get(k))),
         _ => None,
     }
 }
 
-fn rawlen(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn rawlen(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match args.first()? {
         Value::Table(t) => Some(Fast::One(Value::Number(vm.heap.table(*t).len() as f64))),
         Value::String(s) => Some(Fast::One(Value::Number(vm.heap.bytes(*s).len() as f64))),
@@ -160,7 +167,8 @@ fn rawlen(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     }
 }
 
-fn setmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn setmetatable(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let (Value::Table(t), meta) = (*args.first()?, args.get(1).copied().unwrap_or(Value::Nil))
     else {
         return None;
@@ -170,8 +178,11 @@ fn setmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
         Value::Table(m) => Some(m),
         _ => return None,
     };
-    if vm.heap.table(t).is_frozen()
-        || vm.metamethod(Value::Table(t), Event::Metatable) != Value::Nil
+    let table = vm.heap.table(t);
+    // a new object has no metatable yet, nothing to look up
+    if table.is_frozen()
+        || (table.meta().is_some()
+            && vm.metamethod(Value::Table(t), Event::Metatable) != Value::Nil)
     {
         return None;
     }
@@ -179,7 +190,8 @@ fn setmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     Some(Fast::One(Value::Table(t)))
 }
 
-fn getmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn getmetatable(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let v = *args.first()?;
     let Some(meta) = vm.metatable_of(v) else {
         return Some(Fast::One(Value::Nil));
@@ -190,7 +202,8 @@ fn getmetatable(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     }))
 }
 
-fn string_len(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn string_len(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match args.first()? {
         Value::String(s) => Some(Fast::One(Value::Number(vm.heap.bytes(*s).len() as f64))),
         _ => None,
@@ -199,7 +212,8 @@ fn string_len(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 
 /// `s:byte()` and `s:byte(i)` when there's a byte there (no byte means no
 /// results, the full native handles that).
-fn string_byte(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn string_byte(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let (s, i) = match *args {
         [Value::String(s)] | [Value::String(s), Value::Nil] => (s, 1),
         [Value::String(s), i] => (s, integer(i)?),
@@ -210,7 +224,8 @@ fn string_byte(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
     (b == a + 1).then(|| Fast::One(Value::Number(bytes[a] as f64)))
 }
 
-fn string_sub(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn string_sub(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let int_or = |v: Option<&Value>, default: i64| match v {
         None | Some(Value::Nil) => Some(default),
         Some(&v) => integer(v),
@@ -230,7 +245,8 @@ fn string_sub(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 }
 
 /// `next(t, k)`, the step of a `pairs` loop.
-fn next(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn next(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let (Value::Table(t), key) = (*args.first()?, args.get(1).copied().unwrap_or(Value::Nil))
     else {
         return None;
@@ -246,7 +262,8 @@ fn next(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
 }
 
 /// The step of an `ipairs` loop (the iterator `ipairs` returns).
-pub(crate) fn ipairs_iter(vm: &mut Vm, args: &[Value]) -> Option<Fast> {
+pub(crate) fn ipairs_iter(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let [Value::Table(t), Value::Number(i), ..] = *args else {
         return None;
     };
@@ -264,7 +281,8 @@ pub(crate) fn has_fast_path(vm: &Vm, f: Value) -> bool {
     matches!(f, Value::Function(r) if matches!(vm.heap.function(r), crate::heap::Function::Native(n) if n.fast.is_some()))
 }
 
-fn lerp(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn lerp(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     match *args {
         [Value::Number(a), Value::Number(b), Value::Number(t)] => {
             Some(Fast::One(Value::Number(crate::stdlib::lerp(a, b, t))))
@@ -273,7 +291,8 @@ fn lerp(_: &mut Vm, args: &[Value]) -> Option<Fast> {
     }
 }
 
-fn noise(_: &mut Vm, args: &[Value]) -> Option<Fast> {
+fn noise(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
+    let args = &vm.stack[args];
     let r = match *args {
         [Value::Number(x)] => crate::stdlib::noise(x, 0.0, 0.0),
         [Value::Number(x), Value::Number(y)] => crate::stdlib::noise(x, y, 0.0),

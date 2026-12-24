@@ -197,42 +197,36 @@ impl Table {
         }
     }
 
-    /// [`with_capacity`](Self::with_capacity), with storage from a collected
-    /// table when there's some.
-    pub(crate) fn reusing(array: usize, hash: usize, spare: &mut Spare) -> Self {
-        Table {
-            array: Vec::with_capacity(array),
-            hash: spare.part(hash),
-            tombstones: 0,
-            meta: None,
-            frozen: false,
-            index_at: Cell::new(0),
+    /// Makes room in a new table for `array` and `hash` entries, with storage
+    /// from a collected table when there's some.
+    #[inline]
+    pub(crate) fn reserve(&mut self, array: usize, hash: usize, spare: &mut Spare) {
+        if array != 0 {
+            self.array = Vec::with_capacity(array);
         }
+        self.hash.reserve_new(hash, spare);
     }
 
-    /// A table shaped by a constructor's template (`DUPTABLE`): room for
-    /// `array` and `hash` entries, with `keys` already there as tombstones
-    /// (nil), in order. The keys have to be distinct.
-    #[inline(never)]
-    pub(crate) fn from_template(
+    /// Sets up a new table the way a constructor's template (`DUPTABLE`) says:
+    /// room for `array` and `hash` entries, with `keys` already there as
+    /// tombstones (nil), in order. The keys have to be distinct.
+    #[inline]
+    pub(crate) fn shape(
+        &mut self,
         array: usize,
         hash: usize,
         keys: impl ExactSizeIterator<Item = StrRef>,
         spare: &mut Spare,
-    ) -> Self {
-        Table {
-            array: Vec::with_capacity(array),
-            tombstones: keys.len(),
-            hash: HashPart::with_nil_keys(hash, keys.map(Key::String), spare),
-            meta: None,
-            frozen: false,
-            index_at: Cell::new(0),
-        }
+    ) {
+        self.reserve(array, hash.max(keys.len()), spare);
+        self.tombstones = keys.len();
+        self.hash.add_nil_keys(keys.map(Key::String));
     }
 
     /// Gives the hash part's storage back once the table's been collected.
-    pub(crate) fn recycle(self, spare: &mut Spare) {
-        spare.give(self.hash);
+    #[inline]
+    pub(crate) fn recycle(&mut self, spare: &mut Spare) {
+        spare.give(&mut self.hash);
     }
 
     /// The metatable, if one is set.
@@ -382,19 +376,29 @@ impl Table {
         None
     }
 
-    /// The slot [`cached`](Self::cached) reads, to write a value that isn't nil
-    /// into (so nothing about the table changes besides that).
+    /// Writes a value that isn't nil to the slot [`cached`](Self::cached) reads.
+    /// `false` changes nothing and means use
+    /// [`set_existing_str`](Self::set_existing_str).
+    ///
+    /// The slot can be nil if there's no metatable, that's a constructor
+    /// filling in a new object.
     #[inline]
-    pub(crate) fn cached_mut(&mut self, key: StrRef, hint: u32) -> Option<&mut Value> {
+    pub(crate) fn set_cached(&mut self, key: StrRef, hint: u32, value: Value) -> bool {
         if !self.frozen
             && let HashPart::Small(v) = &mut self.hash
-            && let Some((Key::String(found), v)) = v.get_mut(hint as usize)
+            && let Some((Key::String(found), slot)) = v.get_mut(hint as usize)
             && *found == key
-            && !v.is_nil()
         {
-            return Some(v);
+            if slot.is_nil() {
+                if self.meta.is_some() {
+                    return false;
+                }
+                self.tombstones -= 1;
+            }
+            *slot = value;
+            return true;
         }
-        None
+        false
     }
 
     /// The array element at `key`, if there is one.

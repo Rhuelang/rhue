@@ -694,3 +694,59 @@ fn class_lookups_that_find_nothing() {
         assert!(out.contains("attempt to call a nil value"), "{out}");
     });
 }
+
+#[test]
+fn objects_filled_in_by_a_constructor() {
+    each(|e| {
+        // the same instruction writes a field that's nil, one that isn't, and
+        // one that has to go to `__newindex`
+        let src = "
+            local log = {}
+            local hook = { __newindex = function(_, k, v) table.insert(log, `{k}={v}`) end }
+            local function put(o, v) o.x = v return rawget(o, 'x') end
+            local out = {}
+            local function make(x) return { x = x, y = 2 } end
+            for _ = 1, 3 do
+                table.insert(out, tostring(put(make(nil), 1)))
+                table.insert(out, tostring(put(make(5), 6)))
+                table.insert(out, tostring(put(setmetatable(make(nil), hook), 7)))
+                table.insert(out, tostring(put(setmetatable(make(5), hook), 8)))
+                table.insert(out, tostring(pcall(put, table.freeze(make(nil)), 9)))
+            end
+            -- keys in a constructor that's gone over many times, then cleared
+            local o = make(nil)
+            for i = 1, 100 do
+                o.x = i
+                o.x = nil
+                o['k' .. i] = i
+                o['k' .. i] = nil
+            end
+            local n = 0
+            for _ in o do n += 1 end
+            return table.concat(out, ' '), table.concat(log, ' '), n, o.y";
+        let round = "1 6 nil 8 false";
+        let want = format!("{round} {round} {round} x=7 x=7 x=7 1 2");
+        assert_eq!(eval_str(e, src), want);
+    });
+}
+
+#[test]
+fn objects_from_reused_memory_start_clean() {
+    each(|e| {
+        // enough of them that the collector runs a few times
+        let src = "
+            local C = { __index = function() return 'missing' end }
+            local bad = 0
+            for i = 1, 20000 do
+                local o = { a = i, b = nil }
+                local p = { a = nil, b = i, c = o }
+                if o.b ~= nil or getmetatable(o) or table.isfrozen(o) then bad += 1 end
+                if p.a ~= nil or p.c.a ~= i or #p ~= 0 then bad += 1 end
+                setmetatable(o, C)
+                if o.b ~= 'missing' then bad += 1 end
+                table.freeze(p)
+            end
+            return bad";
+        assert_eq!(eval_str(e, src), "0");
+    });
+}
