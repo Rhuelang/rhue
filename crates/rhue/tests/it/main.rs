@@ -38,6 +38,7 @@ mod editor;
 mod outline;
 mod patterns_and_modules;
 mod paused_tasks;
+mod plain_natives;
 mod protected_yields;
 mod resume_errors;
 mod sandbox;

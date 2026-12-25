@@ -54,8 +54,8 @@ impl VectorBuilder<'_> {
             crate::type_env(self.vm).declare_method("vector", name, &sig),
             &sig,
         );
-        let native = f.into_native(Rc::from(name));
-        let v = self.vm.native(name, native);
+        let (native, plain) = f.into_natives(Rc::from(name));
+        let v = self.vm.host_native(name, native, plain);
         self.vm.add_vector_method(name, v);
         self
     }
@@ -81,8 +81,8 @@ impl VectorBuilder<'_> {
             crate::type_env(self.vm).declare_global_field(table, name, &sig),
             &sig,
         );
-        let native = f.into_native(Rc::from(format!("{table}.{name}")));
-        let func = self.vm.native(name, native);
+        let (native, plain) = f.into_natives(Rc::from(format!("{table}.{name}")));
+        let func = self.vm.host_native(name, native, plain);
         let mut cx = Context::new(self.vm);
         let t = global_table(&mut cx, table);
         let func = cx.lift(func);
