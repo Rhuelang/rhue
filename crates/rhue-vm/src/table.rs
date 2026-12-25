@@ -13,6 +13,8 @@
 //! bigger ones an index map). Assigning nil to an existing key leaves a
 //! tombstone instead of removing it. That keeps the traversal order stable, so
 //! clearing fields while iterating with `next`/`pairs` works like Lua promises.
+//! When a number moves to the array part, its tombstone gets a key nothing looks
+//! up, so `next` can't mistake it for where the loop is.
 //! Tombstones get compacted away when a *new* key is inserted (inserting during
 //! traversal is undefined in Lua anyway).
 
@@ -574,12 +576,10 @@ impl Table {
                 // it might also be in the hash part (set before the array
                 // reached it), drop that copy
                 if let Some(k) = Key::from_value(key)?
-                    && let Some(old) = self.hash.get_mut(&k)
+                    && let Some(at) = self.hash.get_index_of(&k)
+                    && !self.hash.retire(at).is_nil()
                 {
-                    if *old != Value::Nil {
-                        self.tombstones += 1;
-                    }
-                    *old = Value::Nil;
+                    self.tombstones += 1;
                 }
                 self.array.push(value);
                 self.migrate_from_hash();
@@ -697,14 +697,15 @@ impl Table {
             let Ok(Some(k)) = Key::from_value(next) else {
                 return;
             };
-            match self.hash.get_mut(&k) {
-                Some(v) if *v != Value::Nil => {
-                    let moved = std::mem::replace(v, Value::Nil);
-                    self.tombstones += 1;
-                    self.array.push(moved);
-                }
-                _ => return,
+            let Some(at) = self.hash.get_index_of(&k) else {
+                return;
+            };
+            if self.hash.get_index(at).is_none_or(|(_, v)| v.is_nil()) {
+                return;
             }
+            let moved = self.hash.retire(at);
+            self.tombstones += 1;
+            self.array.push(moved);
         }
     }
 
@@ -934,6 +935,19 @@ mod tests {
                 key = k;
             }
             prop_assert_eq!(seen.len(), model.len());
+            // clearing on the way, `next` still gets to all the others
+            for clears in [1, 2, 3] {
+                let (mut t, mut key, mut steps) = (t.clone(), Value::Nil, 0);
+                while let Some((k, _)) = t.next(key).unwrap() {
+                    if steps % clears == 0 {
+                        t.set(k, Value::Nil).unwrap();
+                    }
+                    steps += 1;
+                    prop_assert!(steps <= model.len(), "went around again");
+                    key = k;
+                }
+                prop_assert_eq!(steps, model.len());
+            }
             let border = t.len();
             prop_assert!(border == 0 || model.contains_key(&(border as f64).to_bits()));
             prop_assert!(!model.contains_key(&((border + 1) as f64).to_bits()));

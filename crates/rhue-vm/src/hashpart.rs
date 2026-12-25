@@ -219,6 +219,22 @@ impl HashPart {
         }
     }
 
+    /// Takes the value at position `i` and leaves a tombstone no key finds.
+    /// Every other entry stays where it is.
+    pub fn retire(&mut self, i: usize) -> Value {
+        // NaN can't be a key, and with the position in it no two are the same
+        let gone = Key::Number(f64::NAN.to_bits() | i as u64);
+        match self {
+            HashPart::Small(v) => std::mem::replace(&mut v[i], (gone, Value::Nil)).1,
+            HashPart::Large(m) => {
+                let v = std::mem::replace(&mut m[i], Value::Nil);
+                let replaced = m.replace_index(i, gone);
+                debug_assert!(replaced.is_ok(), "positions are unique");
+                v
+            }
+        }
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&Key, &Value) -> bool) {
         match self {
             HashPart::Small(v) => v.retain(|(k, v)| keep(k, v)),
@@ -260,6 +276,29 @@ mod tests {
         h.retain(|_, v| *v != Value::Number(3.0));
         assert_eq!(h.len(), 19);
         assert_eq!(h.get_index_of(&k(4)), Some(3));
+    }
+
+    #[test]
+    fn retired_entries_keep_the_rest_in_place() {
+        for len in [4, 20] {
+            let mut h = HashPart::default();
+            for i in 0..len {
+                h.insert_new(k(i), Value::Number(i as f64));
+            }
+            assert_eq!(h.retire(1), Value::Number(1.0));
+            assert_eq!(h.retire(2), Value::Number(2.0));
+            assert_eq!((h.get(&k(1)), h.get(&k(2))), (None, None));
+            assert_eq!(h.get_index_of(&k(3)), Some(3));
+            // the same key again goes at the end, and can move again
+            h.insert_new(k(1), Value::Number(5.0));
+            let at = h.get_index_of(&k(1)).unwrap();
+            assert_eq!(at as u64, len);
+            assert_eq!(h.retire(at), Value::Number(5.0));
+            assert_eq!(h.len() as u64, len + 1);
+            h.retain(|_, v| !v.is_nil());
+            assert_eq!(h.len() as u64, len - 2);
+            assert_eq!(h.get_index_of(&k(3)), Some(1));
+        }
     }
 
     #[test]

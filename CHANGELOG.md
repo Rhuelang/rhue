@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: Clearing a table while looping over it doesn't skip entries anymore when a number key was set before the ones below it, like `t[2]` before `t[1]`.
+
 ## [3.15.0] - 2026-12-25
 
 Most things are faster. The benchmarks take about 20% less time than on 3.14.3, and method calls about 40% less.
