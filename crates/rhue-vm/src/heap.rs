@@ -467,7 +467,7 @@ impl<T> Slab<T> {
         keep: &[bool],
         from: usize,
         budget: &mut isize,
-        mut on_free: impl FnMut(&mut T),
+        mut on_free: impl FnMut(usize, &mut T),
     ) -> Option<usize> {
         for i in from..self.slots.len() {
             if BOUNDED {
@@ -481,7 +481,7 @@ impl<T> Slab<T> {
             if let Some(v) = &mut slot.value
                 && !keep.get(i).copied().unwrap_or(true)
             {
-                on_free(v);
+                on_free(i, v);
                 slot.value = None;
                 slot.generation = slot.generation.wrapping_add(1);
                 self.free.push(i as u32);
@@ -541,12 +541,21 @@ const STRESS_STEP: usize = 64;
 /// What a string holds. Nearly always text, `Bytes` is only for contents that
 /// aren't valid UTF-8 (byte escapes, `string.char(200)`, `string.pack`), so a
 /// given run of bytes only ever has one of the two forms.
-// 16 bytes, same as a bare `Rc<str>`, the rare stuff sits behind the `Rc`
-#[derive(Clone, Debug)]
+// 24 bytes, the rare stuff sits behind the `Rc`
+#[derive(Debug)]
 pub(crate) enum StrData {
+    /// Text that fits right here, which is most of it. No allocation, and
+    /// reading it doesn't leave the slot. [`Heap::share`] makes it a `Text`.
+    Short {
+        len: u8,
+        bytes: [u8; SHORT_TEXT],
+    },
     Text(Rc<str>),
     Bytes(Rc<ByteStr>),
 }
+
+/// The longest text that goes in [`StrData::Short`].
+const SHORT_TEXT: usize = 22;
 
 /// A string that isn't UTF-8, plus a lossy copy as text, made the first time
 /// something asks for text.
@@ -558,18 +567,44 @@ pub(crate) struct ByteStr {
 
 impl StrData {
     #[inline]
+    fn new(text: &str) -> StrData {
+        StrData::short(text.as_bytes()).unwrap_or_else(|| StrData::Text(Rc::from(text)))
+    }
+
+    /// `text` (it has to be UTF-8) if it's short enough to go in the slot.
+    #[inline]
+    #[expect(clippy::cast_possible_truncation, reason = "at most `SHORT_TEXT`")]
+    fn short(text: &[u8]) -> Option<StrData> {
+        let mut bytes = [0; SHORT_TEXT];
+        bytes.get_mut(..text.len())?.copy_from_slice(text);
+        Some(StrData::Short {
+            len: text.len() as u8,
+            bytes,
+        })
+    }
+
+    #[inline]
     fn bytes(&self) -> &[u8] {
         match self {
+            StrData::Short { len, bytes } => &bytes[..*len as usize],
             StrData::Text(s) => s.as_bytes(),
             StrData::Bytes(b) => &b.bytes,
         }
     }
 
-    fn same_alloc(&self, other: &StrData) -> bool {
-        match (self, other) {
-            (StrData::Text(a), StrData::Text(b)) => Rc::ptr_eq(a, b),
-            (StrData::Bytes(a), StrData::Bytes(b)) => Rc::ptr_eq(a, b),
-            _ => false,
+    #[inline]
+    fn is_text(&self) -> bool {
+        !matches!(self, StrData::Bytes(_))
+    }
+
+    /// `None` if it isn't UTF-8.
+    #[inline]
+    fn text(&self) -> Option<&str> {
+        match self {
+            // it always is, but checking 22 bytes beats needing `unsafe`
+            StrData::Short { .. } => std::str::from_utf8(self.bytes()).ok(),
+            StrData::Text(s) => Some(s),
+            StrData::Bytes(_) => None,
         }
     }
 }
@@ -578,7 +613,8 @@ impl StrData {
 /// randomly per heap (so scripts can't pick colliding keys ahead of time), and
 /// looked up by bytes with the hash computed once.
 struct InternTable {
-    table: hashbrown::HashTable<(StrData, StrRef)>,
+    /// With the hash, so growing doesn't look at the strings again.
+    table: hashbrown::HashTable<(u64, StrRef)>,
     state: foldhash::fast::RandomState,
 }
 
@@ -603,22 +639,33 @@ impl InternTable {
         self.state.hash_one(bytes)
     }
 
-    #[inline]
-    fn get(&self, hash: u64, bytes: &[u8]) -> Option<StrRef> {
+    // one copy, with the search inlined into it
+    #[inline(never)]
+    fn get(&self, strings: &Slab<StrData>, hash: u64, bytes: &[u8]) -> Option<StrRef> {
+        // freed strings leave the table right away, so whatever's in the slot
+        // is the string this entry is for
         self.table
-            .find(hash, |(s, _)| s.bytes() == bytes)
+            .find(hash, |&(h, r)| {
+                h == hash
+                    && strings.slots[r.index as usize]
+                        .value
+                        .as_ref()
+                        .is_some_and(|s| s.bytes() == bytes)
+            })
             .map(|&(_, r)| r)
     }
 
-    fn insert(&mut self, hash: u64, data: StrData, r: StrRef) {
-        let state = &self.state;
-        self.table
-            .insert_unique(hash, (data, r), |(s, _)| state.hash_one(s.bytes()));
+    fn insert(&mut self, hash: u64, r: StrRef) {
+        self.table.insert_unique(hash, (hash, r), |&(h, _)| h);
     }
 
-    fn remove(&mut self, data: &StrData) {
+    /// Takes out the string in slot `index`.
+    fn remove(&mut self, index: usize, data: &StrData) {
         let hash = self.hash(data.bytes());
-        if let Ok(entry) = self.table.find_entry(hash, |(s, _)| s.same_alloc(data)) {
+        if let Ok(entry) = self
+            .table
+            .find_entry(hash, |(_, r)| r.index as usize == index)
+        {
             entry.remove();
         }
     }
@@ -741,11 +788,25 @@ impl Heap {
     /// The handle for `text`, allocating it if it isn't interned yet.
     pub fn intern(&mut self, text: &str) -> StrRef {
         let hash = self.interned.hash(text.as_bytes());
-        if let Some(r) = self.interned.get(hash, text.as_bytes()) {
+        if let Some(r) = self.interned.get(&self.strings, hash, text.as_bytes()) {
             self.revive_string(r);
             return r;
         }
-        self.insert_string(hash, StrData::Text(Rc::from(text)))
+        self.insert_string(hash, StrData::new(text))
+    }
+
+    /// [`intern`](Self::intern) for bytes put together from text. They only get
+    /// checked when it's a new string that's too long for its slot.
+    pub(crate) fn intern_utf8(&mut self, text: &[u8]) -> StrRef {
+        let hash = self.interned.hash(text);
+        if let Some(r) = self.interned.get(&self.strings, hash, text) {
+            self.revive_string(r);
+            return r;
+        }
+        let data = StrData::short(text).unwrap_or_else(|| {
+            StrData::Text(Rc::from(std::str::from_utf8(text).expect("made from text")))
+        });
+        self.insert_string(hash, data)
     }
 
     /// Same as [`Heap::intern`], for a `String` you already have. It doesn't save
@@ -760,7 +821,7 @@ impl Heap {
             return self.intern(text);
         }
         let hash = self.interned.hash(bytes);
-        if let Some(r) = self.interned.get(hash, bytes) {
+        if let Some(r) = self.interned.get(&self.strings, hash, bytes) {
             self.revive_string(r);
             return r;
         }
@@ -777,39 +838,35 @@ impl Heap {
     /// character boundaries is still text, so it skips checking it again, and
     /// a piece that's already interned doesn't get copied at all.
     pub fn intern_slice(&mut self, r: StrRef, a: usize, b: usize) -> StrRef {
-        let (hash, found) = {
-            let s = self.strings.get(r.index, r.generation, "string");
-            let piece = match s {
-                StrData::Text(t) => t.get(a..b),
-                StrData::Bytes(_) => None,
-            };
-            let Some(piece) = piece else {
-                let piece = s.bytes()[a..b].to_vec();
-                return self.intern_bytes(&piece);
-            };
-            let hash = self.interned.hash(piece.as_bytes());
-            match self.interned.get(hash, piece.as_bytes()) {
-                Some(found) => (hash, Err(found)),
-                None => (hash, Ok(StrData::Text(Rc::from(piece)))),
-            }
-        };
-        match found {
-            Err(found) => {
-                self.revive_string(found);
-                found
-            }
-            Ok(data) => self.insert_string(hash, data),
+        let s = self.strings.get(r.index, r.generation, "string");
+        let whole = s.bytes();
+        let piece = &whole[a..b];
+        // a byte like 0b10xxxxxx is the middle of a character
+        let boundary = |i: usize| whole.get(i).is_none_or(|b| b & 0xc0 != 0x80);
+        if !(s.is_text() && boundary(a) && boundary(b)) {
+            let piece = piece.to_vec();
+            return self.intern_bytes(&piece);
         }
+        let hash = self.interned.hash(piece);
+        if let Some(found) = self.interned.get(&self.strings, hash, piece) {
+            self.revive_string(found);
+            return found;
+        }
+        let data = StrData::short(piece).unwrap_or_else(|| {
+            let text = s.text().and_then(|t| t.get(a..b));
+            StrData::Text(Rc::from(text.expect("cut between characters")))
+        });
+        self.insert_string(hash, data)
     }
 
     fn insert_string(&mut self, hash: u64, data: StrData) -> StrRef {
         self.bytes += STRING_BYTES + data.bytes().len();
-        let (index, generation) = self.strings.alloc(data.clone());
+        let (index, generation) = self.strings.alloc(data);
         if self.cycling() {
             born(&mut self.marks.strings, index, self.sweeping);
         }
         let r = StrRef { index, generation };
-        self.interned.insert(hash, data, r);
+        self.interned.insert(hash, r);
         r
     }
 
@@ -827,6 +884,7 @@ impl Heap {
     /// using it as a name. [`bytes`](Self::bytes) is what it really holds.
     pub fn get(&self, r: StrRef) -> &str {
         match self.strings.get(r.index, r.generation, "string") {
+            s @ StrData::Short { .. } => s.text().expect("short strings are text"),
             StrData::Text(t) => t,
             StrData::Bytes(b) => b
                 .lossy
@@ -836,10 +894,14 @@ impl Heap {
 
     /// The string's text, `None` if it isn't valid UTF-8.
     pub fn text(&self, r: StrRef) -> Option<&str> {
-        match self.strings.get(r.index, r.generation, "string") {
-            StrData::Text(t) => Some(t),
-            StrData::Bytes(_) => None,
-        }
+        self.strings.get(r.index, r.generation, "string").text()
+    }
+
+    /// The string's bytes if it's valid UTF-8, without looking through it.
+    #[inline]
+    pub(crate) fn text_bytes(&self, r: StrRef) -> Option<&[u8]> {
+        let data = self.strings.get(r.index, r.generation, "string");
+        data.is_text().then(|| data.bytes())
     }
 
     /// The bytes behind a handle, exactly.
@@ -851,7 +913,25 @@ impl Heap {
     pub fn get_rc(&self, r: StrRef) -> Option<Rc<str>> {
         match self.strings.get(r.index, r.generation, "string") {
             StrData::Text(t) => Some(t.clone()),
-            StrData::Bytes(_) => None,
+            s => s.text().map(Rc::from),
+        }
+    }
+
+    /// [`get_rc`](Self::get_rc), and a short string moves out of its slot so
+    /// the next one only bumps a refcount. Hosts ask for the same few names a
+    /// lot.
+    pub fn share(&mut self, r: StrRef) -> Option<Rc<str>> {
+        let slot = &mut self.strings.slots[r.index as usize];
+        if slot.generation != r.generation {
+            stale("string");
+        }
+        let data = slot.value.as_mut().expect("live slot");
+        if let StrData::Short { .. } = data {
+            *data = StrData::Text(Rc::from(data.text()?));
+        }
+        match data {
+            StrData::Text(t) => Some(t.clone()),
+            _ => None,
         }
     }
 
@@ -1554,15 +1634,15 @@ impl Heap {
                 0 => {
                     let interned = &mut self.interned;
                     self.strings
-                        .sweep::<BOUNDED>(&marks.strings, pos, budget, |s| {
+                        .sweep::<BOUNDED>(&marks.strings, pos, budget, |i, s| {
                             freed_bytes += STRING_BYTES + s.bytes().len();
-                            interned.remove(s);
+                            interned.remove(i, s);
                         })
                 }
                 1 => {
                     let spare = &mut self.spare;
                     self.tables
-                        .sweep::<BOUNDED>(&marks.tables, pos, budget, |t| {
+                        .sweep::<BOUNDED>(&marks.tables, pos, budget, |_, t| {
                             freed_bytes += t.bytes();
                             t.recycle(spare);
                         })
@@ -1570,7 +1650,7 @@ impl Heap {
                 2 => {
                     let spare = &mut self.spare_closures;
                     self.functions
-                        .sweep::<BOUNDED>(&marks.functions, pos, budget, |f| {
+                        .sweep::<BOUNDED>(&marks.functions, pos, budget, |_, f| {
                             freed_bytes += FUNCTION_BYTES;
                             if let Function::Lua(c) = f {
                                 freed_bytes += closure_bytes(c);
@@ -1581,7 +1661,7 @@ impl Heap {
                 3 => {
                     let objects = &mut self.objects;
                     self.userdata
-                        .sweep::<BOUNDED>(&marks.userdata, pos, budget, |u| {
+                        .sweep::<BOUNDED>(&marks.userdata, pos, budget, |_, u| {
                             freed_bytes += USERDATA_BYTES + std::mem::size_of_val(&*u.data);
                             if let Some(key) = u.key {
                                 objects.remove(&key);
@@ -1590,10 +1670,10 @@ impl Heap {
                 }
                 4 => self
                     .threads
-                    .sweep::<BOUNDED>(&marks.threads, pos, budget, |t| freed_bytes += t.bytes),
+                    .sweep::<BOUNDED>(&marks.threads, pos, budget, |_, t| freed_bytes += t.bytes),
                 5 => self
                     .buffers
-                    .sweep::<BOUNDED>(&marks.buffers, pos, budget, |b| {
+                    .sweep::<BOUNDED>(&marks.buffers, pos, budget, |_, b| {
                         freed_bytes += BUFFER_BYTES + b.len()
                     }),
                 _ => break,
@@ -1776,6 +1856,41 @@ impl Marks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_and_long_strings_are_the_same_thing() {
+        let mut heap = Heap::new();
+        let long = "é".repeat(40);
+        // around the longest that fits in a slot, characters cut in half too
+        for n in 0..=long.len() {
+            let bytes = &long.as_bytes()[..n];
+            let r = heap.intern_bytes(bytes);
+            assert_eq!(heap.bytes(r), bytes);
+            assert_eq!(heap.text_bytes(r), (n % 2 == 0).then_some(bytes));
+            assert_eq!(heap.text(r), std::str::from_utf8(bytes).ok());
+            assert_eq!(heap.get(r), String::from_utf8_lossy(bytes));
+            assert_eq!(heap.get_rc(r).as_deref(), heap.text(r));
+            // every other one goes on as an `Rc`
+            if n % 4 == 0 {
+                assert_eq!(heap.share(r).as_deref(), heap.text(r));
+                assert!(Rc::ptr_eq(
+                    &heap.share(r).unwrap(),
+                    &heap.get_rc(r).unwrap()
+                ));
+            }
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                assert_eq!(heap.intern(text), r);
+                assert_eq!(heap.intern_utf8(bytes), r);
+            }
+        }
+        let whole = heap.intern(&long);
+        for a in 0..6 {
+            for b in a..long.len() {
+                let piece = heap.intern_slice(whole, a, b);
+                assert_eq!(heap.intern_bytes(&long.as_bytes()[a..b]), piece);
+            }
+        }
+    }
 
     #[test]
     fn interning_dedupes() {

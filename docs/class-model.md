@@ -89,7 +89,7 @@ node.index(|cx: &mut Context<'_>, h: &Handle, name: &str| -> Result<Option<Value
 
 - Order: the class's members, then the nearest hook up the parents, then the error. A hook only sees names that aren't members, so it can't shadow a property.
 - `Ok(None)` gives the same `'x' is not a valid member of Box` as now.
-- The name comes from the intern table's `Rc<str>`, so nothing gets allocated per lookup.
+- The name is the heap's own `Rc<str>`, so nothing gets allocated per lookup (a short one gets its `Rc` on the first).
 - Writing to a name that isn't a property still errors. A child is a reference, not something to overwrite by name, and a write hook would send every typo in a property write somewhere quietly.
 - The checker learns what a hook returns from `declare_index("Node", "Node")`, so `world.Box` checks as `Node` in strict scripts. Without one, unknown members stay an error.
 - Enums don't use the hook: `Enum` and `Enum.Shape` are frozen tables, and the items in them are userdata the host interns, so `typeof` says `EnumItem` and every route to an item gives the same value.

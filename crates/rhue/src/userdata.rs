@@ -1056,7 +1056,7 @@ impl<H: 'static> ClassBuilder<'_, H> {
                     return Ok(());
                 };
                 // a name that isn't UTF-8 can't be a member
-                let Some(name) = cx.vm_ref().heap().get_rc(k) else {
+                let Some(name) = cx.vm_unparked().heap_mut().share(k) else {
                     return Ok(());
                 };
                 if let Some(v) = hook(cx, &this, &name)? {

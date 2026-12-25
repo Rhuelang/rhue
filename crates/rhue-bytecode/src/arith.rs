@@ -126,6 +126,14 @@ pub fn write_number(out: &mut String, n: f64) {
     }
 }
 
+/// [`write_number`] for a buffer of bytes.
+pub fn push_number(out: &mut Vec<u8>, n: f64) {
+    match whole(n) {
+        Some(i) => out.extend_from_slice(digits(i, &mut [0; 20]).as_bytes()),
+        None => out.extend_from_slice(format_number(n).as_bytes()),
+    }
+}
+
 /// Formats a number like Luau's `tostring`: whole numbers print without a
 /// fraction (`3`), others use the shortest form that round-trips (`0.1`), and
 /// really big or small ones get an exponent (`1e+20`).
@@ -301,6 +309,9 @@ mod tests {
         for x in xs {
             let mut out = String::from("x");
             write_number(&mut out, x);
+            let mut bytes = b"x".to_vec();
+            push_number(&mut bytes, x);
+            assert_eq!(bytes, out.as_bytes());
             assert_eq!(out, format!("x{}", format_number(x)), "writing {x:e}");
             // the digits are the ones float formatting comes up with
             if (1e-5..1e16).contains(&x.abs()) {
