@@ -242,7 +242,7 @@ impl FrameData {
 
     /// Clears what a plain call doesn't set.
     #[inline]
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.varargs.clear();
         if self.varargs.capacity() > KEPT_VARARGS {
             self.varargs = Vec::new();
@@ -252,6 +252,25 @@ impl FrameData {
         self.xpcall = false;
         self.after = After::Nothing;
         self.call_reported = false;
+    }
+}
+
+impl Frame {
+    /// Back to the start of `callee`, for a finished frame that never went into
+    /// the list.
+    #[inline]
+    pub(crate) fn reuse(&mut self, callee: FnRef, cl: &Rc<LuaClosure>) {
+        debug_assert!(
+            self.is_blank(),
+            "a finished frame with something left on it"
+        );
+        // a hot reload or a tail call left it with another one
+        if !Rc::ptr_eq(&self.cl, cl) {
+            set_closure(self, cl);
+        }
+        self.closure = callee;
+        self.pc = 0;
+        self.plain = false;
     }
 }
 

@@ -334,22 +334,22 @@ fn table_maxn(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_foreach(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "foreach")?;
     let f = function_arg(args, 1, "foreach")?;
-    let mut key = Value::Nil;
-    loop {
-        let Some((k, v)) = next_entry(ctx, t, key)? else {
-            return Ok(smallvec![]);
-        };
-        // f can take them out of the table
-        ctx.root(k);
-        ctx.root(v);
-        let out = ctx.call(f, &[k, v])?;
-        if let Some(&r) = out.first()
-            && r != Value::Nil
-        {
-            return Ok(smallvec![r]);
+    ctx.with_callback(f, |ctx, f| {
+        let mut key = Value::Nil;
+        loop {
+            let Some((k, v)) = next_entry(ctx, t, key)? else {
+                return Ok(smallvec![]);
+            };
+            // f can take them out of the table
+            ctx.root(k);
+            ctx.root(v);
+            let r = ctx.callback(f, &[k, v], |&r| r)?;
+            if r != Value::Nil {
+                return Ok(smallvec![r]);
+            }
+            key = k;
         }
-        key = k;
-    }
+    })
 }
 
 fn table_foreachi(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -357,17 +357,17 @@ fn table_foreachi(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let f = function_arg(args, 1, "foreachi")?;
     // the length is taken once up front, like Lua's
     let n = ctx.heap().table(t).len();
-    for i in 1..=n {
-        let v = ctx.heap().table(t).get_int(i);
-        ctx.root(v);
-        let out = ctx.call(f, &[Value::Number(i as f64), v])?;
-        if let Some(&r) = out.first()
-            && r != Value::Nil
-        {
-            return Ok(smallvec![r]);
+    ctx.with_callback(f, |ctx, f| {
+        for i in 1..=n {
+            let v = ctx.heap().table(t).get_int(i);
+            ctx.root(v);
+            let r = ctx.callback(f, &[Value::Number(i as f64), v], |&r| r)?;
+            if r != Value::Nil {
+                return Ok(smallvec![r]);
+            }
         }
-    }
-    Ok(smallvec![])
+        Ok(smallvec![])
+    })
 }
 
 fn function_arg(args: &[Value], i: usize, fname: &str) -> Result<Value, NativeError> {
@@ -1132,8 +1132,10 @@ fn table_sort(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             for &v in &items {
                 ctx.root(v);
             }
-            merge_sort(&mut items, &mut |a, b| {
-                Ok(ctx.call(f, &[a, b])?.first().is_some_and(|v| v.is_truthy()))
+            ctx.with_callback(f, |ctx, less| {
+                merge_sort(&mut items, &mut |a, b| {
+                    ctx.callback(less, &[a, b], |v| v.is_truthy())
+                })
             })?;
         }
         None => {

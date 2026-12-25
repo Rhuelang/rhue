@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use smallvec::smallvec;
 
+use crate::callback::Callback;
 use crate::pattern::{self, Capture, Matcher, Start};
 use crate::{BYTES_PER_INSTRUCTION, Meter, NativeCtx, NativeError, Rets, Value};
 
@@ -190,17 +191,19 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         (false, 0)
     };
     let meter = ctx.meter();
-    let result = gsub_loop(
-        ctx,
-        &meter,
-        src,
-        pat.as_slice(),
-        p,
-        anchor,
-        max,
-        repl,
-        repl_text.as_deref(),
-    );
+    let result = ctx.with_callback(repl, |ctx, repl| {
+        gsub_loop(
+            ctx,
+            &meter,
+            src,
+            pat.as_slice(),
+            p,
+            anchor,
+            max,
+            repl,
+            repl_text.as_deref(),
+        )
+    });
     ctx.return_budget(&meter);
     let (out, n) = result?;
     ctx.reserve(out.len())?;
@@ -221,7 +224,7 @@ fn gsub_loop(
     p: usize,
     anchor: bool,
     max: usize,
-    repl: Value,
+    repl: &mut Callback,
     repl_text: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), NativeError> {
     let mut m = Matcher::new(src, pat, meter);
@@ -292,7 +295,7 @@ fn add_value(
     src: &[u8],
     s: usize,
     e: usize,
-    repl: Value,
+    repl: &mut Callback,
     repl_text: Option<&[u8]>,
     out: &mut Vec<u8>,
     paid: &mut usize,
@@ -336,7 +339,7 @@ fn add_value(
         }
         return Ok(());
     }
-    let value = match repl {
+    let value = match repl.func {
         Value::Table(t) => {
             let key = capture_value(ctx, src, m.first_capture(s, e)?);
             ctx.heap().table(t).get(key)
@@ -350,9 +353,9 @@ fn add_value(
             // the replacement function runs on the script's budget, so it goes
             // back to the VM for the call
             ctx.return_budget(m.meter);
-            let called = ctx.call(repl, &caps);
+            let called = ctx.callback(repl, &caps, |&v| v);
             ctx.refill(m.meter);
-            called?.first().copied().unwrap_or(Value::Nil)
+            called?
         }
     };
     match value {

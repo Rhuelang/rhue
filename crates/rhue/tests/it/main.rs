@@ -4,6 +4,7 @@
 mod async_hosts;
 mod byte_strings;
 mod call_then;
+mod callbacks;
 mod calls;
 mod checker;
 mod checker_scaling;
