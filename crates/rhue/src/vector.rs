@@ -68,17 +68,8 @@ impl VectorBuilder<'_> {
         self.function(name, "new", |x: f32, y: f32, z: Option<f32>| {
             [x, y, z.unwrap_or(0.0)]
         });
-        for (field, v) in [("zero", [0.0; 3]), ("one", [1.0; 3])] {
-            declare(
-                crate::type_env(self.vm).declare_global_field(name, field, "vector"),
-                "vector",
-            );
-            let mut cx = Context::new(self.vm);
-            let table = global_table(&mut cx, name);
-            cx.set(&table, field, v)
-                .expect("a string key is always valid");
-        }
-        self
+        self.constant(name, "zero", [0.0; 3])
+            .constant(name, "one", [1.0; 3])
     }
 
     /// A function in the global table `table` (made if it isn't there),

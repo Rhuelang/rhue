@@ -88,6 +88,8 @@ fn the_checker_knows_them() {
         "Vec2.AXES = 3",
         "Part.MaxSize = 1",
         "Vector3.xAxis = Vector3.one",
+        "Vector3.zero = Vector3.one",
+        "Vector3.one = Vector3.zero",
     ] {
         let err = strict(&mut e, src).expect_err(src);
         assert!(err.contains("read-only"), "{src}: {err}");

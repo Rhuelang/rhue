@@ -343,7 +343,7 @@ fn what_the_host_added_to_vector_is_in_there() {
     function Dot(self, arg1: vector): number
 end
 
-declare Vector3: { new: (number, number, number?) -> vector, zero: vector, one: vector }
+declare Vector3: { new: (number, number, number?) -> vector, read zero: vector, read one: vector }
 "
     );
     assert!(e.check_definitions("v.d.rhue", &out).unwrap().is_empty());
