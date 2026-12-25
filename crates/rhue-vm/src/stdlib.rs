@@ -1442,10 +1442,19 @@ pub(crate) fn find_bytes<E>(
     Ok(found)
 }
 
+/// A number for `format`, or a string `tonumber` can read one from.
+fn format_num(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<f64, NativeError> {
+    let text = args.get(i).and_then(|&v| ctx.str(v));
+    match text.and_then(parse_number) {
+        Some(n) => Ok(n),
+        None => num(args, i, "format"),
+    }
+}
+
 /// A `%d`-style argument. A whole number past what fits in 64 bits errors like
 /// a fraction does, rather than printing as the nearest one that fits.
-fn format_int(args: &[Value], i: usize) -> Result<i64, NativeError> {
-    let n = num(args, i, "format")?;
+fn format_int(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<i64, NativeError> {
+    let n = format_num(ctx, args, i)?;
     // -2^63 fits, 2^63 doesn't (both exact as floats)
     let two_63 = -(i64::MIN as f64);
     if !rhue_bytecode::is_integer(n) || !(-two_63..two_63).contains(&n) {
@@ -1484,7 +1493,7 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         match (peek(at), args.get(argn)) {
             (Some(b'd'), Some(Value::Number(_))) => {
                 ctx.reserve(out.len())?;
-                let n = format_int(args, argn)?;
+                let n = format_int(ctx, args, argn)?;
                 out.extend_from_slice(rhue_bytecode::digits(n, &mut [0; 20]).as_bytes());
                 (at, argn) = (at + 1, argn + 1);
                 continue;
@@ -1551,15 +1560,15 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         ctx.charge(size as u64 / 16)?;
         let body: Vec<u8> = match conv {
             'd' | 'i' | 'u' => {
-                let n = format_int(args, i)?;
+                let n = format_int(ctx, args, i)?;
                 let s = n.unsigned_abs().to_string();
                 let zeros = precision.unwrap_or(0).saturating_sub(s.len());
                 (sign(n < 0, &flags) + &"0".repeat(zeros) + &s).into_bytes()
             }
             // a byte, like C's
-            'c' => vec![format_int(args, i)? as u8],
+            'c' => vec![format_int(ctx, args, i)? as u8],
             'x' | 'X' | 'o' => {
-                let n = format_int(args, i)?;
+                let n = format_int(ctx, args, i)?;
                 let s = match conv {
                     'x' => format!("{:x}", n),
                     'X' => format!("{:X}", n),
@@ -1579,18 +1588,18 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 s.into_bytes()
             }
             'f' | 'F' => {
-                let n = num(args, i, "format")?;
+                let n = format_num(ctx, args, i)?;
                 (sign(n < 0.0, &flags) + &format!("{:.*}", precision.unwrap_or(6), n.abs()))
                     .into_bytes()
             }
             'e' | 'E' => {
-                let n = num(args, i, "format")?;
+                let n = format_num(ctx, args, i)?;
                 let s = c_exponent(n.abs(), precision.unwrap_or(6));
                 let s = if conv == 'E' { s.to_uppercase() } else { s };
                 (sign(n < 0.0, &flags) + &s).into_bytes()
             }
             'g' | 'G' => {
-                let n = num(args, i, "format")?;
+                let n = format_num(ctx, args, i)?;
                 let s = c_general(n.abs(), precision.unwrap_or(6), flags.contains('#'));
                 let s = if conv == 'G' { s.to_uppercase() } else { s };
                 (sign(n < 0.0, &flags) + &s).into_bytes()
