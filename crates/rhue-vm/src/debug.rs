@@ -206,10 +206,9 @@ impl Vm {
             return Ok(());
         };
         f.set_pc(pc + 1);
-        let placeholder = self.placeholder_frame(f.closure);
-        self.frames.push(std::mem::replace(f, placeholder));
+        self.park(f);
         let result = hook(&mut DebugCtx { vm: self }, event);
-        *f = self.frames.pop().expect("the hooked frame");
+        self.unpark(f);
         f.set_pc(pc);
         // the hook might've replaced itself, keep the new one if so
         if self.hooks.hook.is_none() {
@@ -239,7 +238,7 @@ pub(crate) enum Spot<'a> {
     Around(&'a InlinedCall),
 }
 
-impl Frame {
+impl crate::FrameData {
     /// What this frame looks like at `pc`, innermost first. A tail call leaves
     /// nothing waiting on it, so inlined ones are alone too.
     pub(crate) fn spots(&self, pc: usize) -> impl Iterator<Item = Spot<'_>> + use<'_> {
@@ -310,7 +309,7 @@ impl DebugCtx<'_> {
         let vm = &*self.vm;
         let mut outer = vm.resumers.iter().rev();
         let mut t = vm.current;
-        let mut threads = vec![(vm.frames.as_slice(), vm.stack.as_slice())];
+        let mut threads = vec![(&*vm.frames, vm.stack.as_slice())];
         loop {
             let th = vm.heap.thread(t);
             if th.by_host || t == vm.main_thread {
@@ -318,7 +317,7 @@ impl DebugCtx<'_> {
             }
             let Some(&prev) = outer.next() else { break };
             let st = &vm.heap.thread(prev).state;
-            threads.push((st.frames.as_slice(), st.stack.as_slice()));
+            threads.push((&*st.frames, st.stack.as_slice()));
             t = prev;
         }
         threads

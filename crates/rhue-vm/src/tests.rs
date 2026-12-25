@@ -424,3 +424,72 @@ fn a_native_can_set_and_clear_the_hook_mid_script() {
     assert_eq!(run(&["hook", "unhook"]), 0);
     assert_eq!(run(&["hook", "unhook", "hook"]), 1);
 }
+
+/// Leaves `n` spare frames in `frames`, all running `cl`.
+fn add_spares(frames: &mut Frames, n: usize, callee: FnRef, cl: &Rc<LuaClosure>) {
+    let made: Vec<Frame> = (0..n).map(|_| frames.take(callee, cl)).collect();
+    for f in made {
+        frames.keep(f);
+    }
+}
+
+#[test]
+fn spare_frames_get_reused_blank() {
+    let mut vm = Vm::new();
+    let cl = vm.placeholder.clone();
+    let callee = vm.heap.alloc_function(Function::Lua(cl.clone()));
+    let mut frames = Frames::default();
+    let mut f = frames.take(callee, &cl);
+    let new = frames.take(callee, &cl);
+    frames.enter(&mut f, new);
+    assert_eq!((frames.len(), frames.spares()), (1, 0));
+    f.protected = true;
+    f.xpcall = true;
+    f.after = After::Cond(true);
+    f.call_reported = true;
+    f.varargs = Some(Box::new(vec![Value::Nil].into()));
+    f.trail = Some(Box::default());
+    let used: *const FrameData = &*f;
+    frames.leave(&mut f);
+    assert_eq!((frames.len(), frames.spares()), (0, 1));
+    // the same one again, with nothing left on it
+    let next = frames.next_for(callee, &cl);
+    assert!(std::ptr::eq(used, &**next));
+    assert!(!next.protected && !next.xpcall && !next.call_reported);
+    assert!(next.after == After::Nothing);
+    assert!(next.varargs.is_none() && next.trail.is_none());
+}
+
+#[test]
+fn collecting_drops_spare_frames() {
+    let mut vm = Vm::new();
+    let cl = Rc::new(LuaClosure {
+        proto: vm.placeholder.proto.clone(),
+        upvalues: Rc::from(Vec::new()),
+        constants: Rc::from(Vec::new()),
+        tree: Rc::default(),
+        env: None,
+        main: false,
+    });
+    let callee = vm
+        .heap
+        .alloc_function(Function::Lua(vm.placeholder.clone()));
+    add_spares(&mut vm.frames, 3, callee, &cl);
+    // a thread waiting in `coroutine.resume` doesn't get to drop its own
+    let Value::Thread(waiting) = vm.new_thread(Value::Nil) else {
+        unreachable!()
+    };
+    let state = vm.heap.thread_state_mut(waiting);
+    add_spares(&mut state.frames, 3, callee, &cl);
+    vm.resumers.push(waiting);
+    assert_eq!(Rc::strong_count(&cl), 7);
+    vm.collect(None);
+    assert_eq!(Rc::strong_count(&cl), 1);
+
+    // one that yields does
+    let mut frames = Frames::default();
+    add_spares(&mut frames, 20, callee, &cl);
+    frames.trim_spares(&vm.placeholder);
+    assert!(frames.spares() <= 4);
+    assert_eq!(Rc::strong_count(&cl), 1);
+}

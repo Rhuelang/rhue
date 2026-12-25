@@ -739,3 +739,50 @@ fn running_gives_just_the_thread() {
         .unwrap();
     assert_eq!(n, 1.0);
 }
+
+/// Every kind of call at the same depth, one after another. They all end up
+/// using the same frame, and none of them should see what the last one left.
+#[test]
+fn calls_of_every_kind_reuse_frames() {
+    let src = r##"
+        --!nolint
+        local function plain(a) return a end
+        local function fails() error("no", 0) end
+        local function count(...) return select("#", ...) end
+        local function tail(n) if n == 0 then return plain("t") end return plain(n) end
+        local function deep(n) if n == 0 then return 0 end return 1 + deep(n - 1) end
+        local m = setmetatable({}, { __lt = function() return true end, __len = function() return 7 end })
+        local out = {}
+        for i = 1, 30 do
+            local ok, e = pcall(fails)
+            local r = { plain(i), ok, e, count(1, nil, 3), plain(2), count() }
+            local _, h = xpcall(fails, function(x) return x .. "!" end)
+            r[#r + 1] = h
+            r[#r + 1] = m < m
+            r[#r + 1] = plain(3)
+            r[#r + 1] = tail(0)
+            r[#r + 1] = tail(4)
+            r[#r + 1] = #m
+            local t = { 3, 1, 2 }
+            table.sort(t, function(a, b) return a < b end)
+            r[#r + 1] = t[1]
+            local co = coroutine.wrap(function(a)
+                local b = coroutine.yield(plain(a))
+                local c = select(2, pcall(function() return coroutine.yield(deep(b)) end))
+                return plain(c)
+            end)
+            r[#r + 1] = co(5)
+            r[#r + 1] = co(6)
+            r[#r + 1] = co(8)
+            r[#r + 1] = select(2, pcall(deep, 40))
+            for j, v in r do r[j] = tostring(v) end
+            local s = table.concat(r, " ", 2)
+            assert(out[1] == nil or out[1] == s, s)
+            out[1] = s
+        end
+        return out[1]
+    "##;
+    each(|e| {
+        assert_eq!(run(e, src), "false no 3 2 0 no! true 3 t 4 7 1 5 6 8 40");
+    });
+}
