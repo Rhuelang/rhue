@@ -674,6 +674,28 @@ fn take_scratch(scratch: &mut Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// `l .. r` for text and numbers, `None` if [`Vm::concat_slow`] has to do it.
+/// The result's bytes stay in `scratch`.
+#[inline(never)]
+fn concat_text(heap: &mut Heap, scratch: &mut Vec<u8>, l: Value, r: Value) -> Option<StrRef> {
+    let mut out = take_scratch(scratch);
+    let mut plain = true;
+    for v in [l, r] {
+        match v {
+            // one lookup for all of it, they add up
+            Value::String(s) => match heap.text_bytes(s) {
+                Some(t) if !heap.would_exceed(out.len() + t.len()) => out.extend_from_slice(t),
+                _ => plain = false,
+            },
+            Value::Number(n) => push_number(&mut out, n),
+            _ => plain = false,
+        }
+    }
+    let s = plain.then(|| heap.intern_utf8(&out));
+    *scratch = out;
+    s
+}
+
 impl FrameData {
     /// The values this frame keeps alive besides its registers.
     pub(crate) fn for_each_root(&self, mut mark: impl FnMut(Value)) {
@@ -3994,15 +4016,15 @@ impl Vm {
         let mut out = take_scratch(&mut self.scratch);
         for i in 0..c {
             match self.stack[from + i] {
-                Value::String(s) if self.heap.is_text(s) => {
-                    out.extend_from_slice(self.heap.bytes(s));
-                }
-                Value::String(_) => {
-                    self.scratch = out;
-                    let parts: Vec<Value> = self.stack[from..from + c].to_vec();
-                    self.stack[dest] = self.concat_bytes(&parts);
-                    return Ok(());
-                }
+                Value::String(s) => match self.heap.text_bytes(s) {
+                    Some(t) => out.extend_from_slice(t),
+                    None => {
+                        self.scratch = out;
+                        let parts: Vec<Value> = self.stack[from..from + c].to_vec();
+                        self.stack[dest] = self.concat_bytes(&parts);
+                        return Ok(());
+                    }
+                },
                 Value::Number(x) => push_number(&mut out, x),
                 // might have `__tostring`
                 v @ (Value::Table(_) | Value::UserData(_)) if self.metatable_of(v).is_some() => {
@@ -4018,6 +4040,31 @@ impl Vm {
         self.stack[dest] = Value::String(self.heap.intern_utf8(&out));
         self.scratch = out;
         Ok(())
+    }
+
+    /// `..` when there's not enough memory, a piece isn't UTF-8 or it needs a
+    /// metamethod.
+    #[cold]
+    #[inline(never)]
+    fn concat_slow(
+        &mut self,
+        f: &mut Frame,
+        at: usize,
+        (l, r): (Value, Value),
+        dest: usize,
+    ) -> Result<(), Thrown> {
+        if let (Value::String(x), Value::String(y)) = (l, r) {
+            let size = self.heap.bytes(x).len() + self.heap.bytes(y).len();
+            if self.heap.would_exceed(size) {
+                return Err(self.out_of_memory(f, at));
+            }
+        }
+        let plain = |v| matches!(v, Value::String(_) | Value::Number(_));
+        if plain(l) && plain(r) {
+            self.stack[dest] = self.concat_bytes(&[l, r]);
+            return Ok(());
+        }
+        self.concat_meta(f, at, (l, r), dest)
     }
 
     /// `GETIMPORT` at `at` without a usable cached value: the global, then its
@@ -4441,38 +4488,16 @@ impl Vm {
                     },
                     Op::Concat => {
                         let (l, r) = (regs!()[b], regs!()[c]);
-                        if let (Value::String(x), Value::String(y)) = (l, r) {
-                            let size = self.heap.bytes(x).len() + self.heap.bytes(y).len();
-                            if self.heap.would_exceed(size) {
-                                return Err(self.out_of_memory(f, at));
-                            }
-                        }
-                        if [l, r]
-                            .iter()
-                            .any(|v| matches!(*v, Value::String(s) if !self.heap.is_text(s)))
-                        {
+                        let Some(out) = concat_text(&mut self.heap, &mut self.scratch, l, r) else {
                             sync!();
-                            let v = self.concat_bytes(&[l, r]);
-                            self.stack[base + a] = v;
+                            self.concat_slow(f, at, (l, r), base + a)?;
                             continue 'frame;
+                        };
+                        let len = self.scratch.len();
+                        if len >= BYTES_PER_INSTRUCTION {
+                            spend!((len / BYTES_PER_INSTRUCTION) as u64);
                         }
-                        let mut out = take_scratch(&mut self.scratch);
-                        for v in [l, r] {
-                            match v {
-                                Value::String(s) => out.extend_from_slice(self.heap.bytes(s)),
-                                Value::Number(n) => push_number(&mut out, n),
-                                _ => {
-                                    sync!();
-                                    self.concat_meta(f, at, (l, r), base + a)?;
-                                    continue 'frame;
-                                }
-                            }
-                        }
-                        if out.len() >= BYTES_PER_INSTRUCTION {
-                            spend!((out.len() / BYTES_PER_INSTRUCTION) as u64);
-                        }
-                        regs!()[a] = Value::String(self.heap.intern_utf8(&out));
-                        self.scratch = out;
+                        regs!()[a] = Value::String(out);
                         gc!();
                     }
 

@@ -592,6 +592,7 @@ impl StrData {
         }
     }
 
+    #[inline]
     fn is_text(&self) -> bool {
         !matches!(self, StrData::Bytes(_))
     }
@@ -638,7 +639,8 @@ impl InternTable {
         self.state.hash_one(bytes)
     }
 
-    #[inline]
+    // one copy, with the search inlined into it
+    #[inline(never)]
     fn get(&self, strings: &Slab<StrData>, hash: u64, bytes: &[u8]) -> Option<StrRef> {
         // freed strings leave the table right away, so whatever's in the slot
         // is the string this entry is for
@@ -895,10 +897,11 @@ impl Heap {
         self.strings.get(r.index, r.generation, "string").text()
     }
 
-    /// Whether it's valid UTF-8, without looking through it.
+    /// The string's bytes if it's valid UTF-8, without looking through it.
     #[inline]
-    pub(crate) fn is_text(&self, r: StrRef) -> bool {
-        self.strings.get(r.index, r.generation, "string").is_text()
+    pub(crate) fn text_bytes(&self, r: StrRef) -> Option<&[u8]> {
+        let data = self.strings.get(r.index, r.generation, "string");
+        data.is_text().then(|| data.bytes())
     }
 
     /// The bytes behind a handle, exactly.
@@ -1863,7 +1866,7 @@ mod tests {
             let bytes = &long.as_bytes()[..n];
             let r = heap.intern_bytes(bytes);
             assert_eq!(heap.bytes(r), bytes);
-            assert_eq!(heap.is_text(r), n % 2 == 0);
+            assert_eq!(heap.text_bytes(r), (n % 2 == 0).then_some(bytes));
             assert_eq!(heap.text(r), std::str::from_utf8(bytes).ok());
             assert_eq!(heap.get(r), String::from_utf8_lossy(bytes));
             assert_eq!(heap.get_rc(r).as_deref(), heap.text(r));
