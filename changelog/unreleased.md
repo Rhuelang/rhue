@@ -14,3 +14,4 @@
 - Fix: Functions with `...` are a lot faster to call with extra arguments, about half the time. They used to allocate memory for them on every call.
 - Fix: Turning whole numbers into strings is faster. `tostring` and `string.format` with a plain `%d` or `%s` take about a third less time, and `table.concat` on a list of numbers about 70% less.
 - Fix: `string.format` takes strings with a number in them for `%d`, `%f` and the other number formats, like Luau does. `string.format("%d", "12")` used to be an error.
+- Fix: `table.sort` with a compare function takes about a third less time, and `string.gsub` with a function about 12% less. `table.foreach` and `table.foreachi` call theirs the same way now.

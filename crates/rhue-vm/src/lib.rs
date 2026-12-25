@@ -29,6 +29,7 @@
 
 mod bitlib;
 mod buffer;
+mod callback;
 mod callthen;
 #[cfg(feature = "unsafe-dispatch")]
 mod checked;
@@ -3480,23 +3481,41 @@ impl Vm {
                     self.frames.push(f);
                     return Err(thrown);
                 }
-                Err(thrown) if !thrown.catchable => {
-                    let base = self
-                        .frames
-                        .get(self.boundary)
-                        .map_or(f.base(), |fr| fr.base());
-                    self.close_upvalues(base);
-                    self.frames.truncate(self.boundary);
-                    let boundary = self.boundary;
-                    let thens = self.thens();
-                    while thens.last().is_some_and(|t| t.depth > boundary) {
-                        thens.pop();
-                    }
-                    return Err(thrown);
-                }
-                Err(thrown) => self.unwind(&mut f, &mut top, thrown)?,
+                Err(thrown) => self.raised(&mut f, &mut top, thrown)?,
             }
         }
+    }
+
+    /// [`dispatch`](Self::dispatch) for `callback.rs`. That gets inlined all
+    /// over, and calling `dispatch` from there changes how it gets compiled
+    /// (`fib` is 1% slower).
+    #[inline(never)]
+    fn dispatch_callback(
+        &mut self,
+        f: &mut Frame,
+        top: &mut usize,
+    ) -> Result<Option<Rets>, Thrown> {
+        self.dispatch::<false>(f, top)
+    }
+
+    /// `f` raised an error. `Ok` if a `pcall` in this run caught it, and `f` is
+    /// where to carry on.
+    fn raised(&mut self, f: &mut Frame, top: &mut usize, thrown: Thrown) -> Result<(), Thrown> {
+        if thrown.catchable {
+            return self.unwind(f, top, thrown);
+        }
+        let base = self
+            .frames
+            .get(self.boundary)
+            .map_or(f.base(), |fr| fr.base());
+        self.close_upvalues(base);
+        self.frames.truncate(self.boundary);
+        let boundary = self.boundary;
+        let thens = self.thens();
+        while thens.last().is_some_and(|t| t.depth > boundary) {
+            thens.pop();
+        }
+        Err(thrown)
     }
 
     /// Pops frames until a protected one, whose caller gets `false, value`.
