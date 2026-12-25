@@ -447,7 +447,7 @@ fn spare_frames_get_reused_blank() {
     f.xpcall = true;
     f.after = After::Cond(true);
     f.call_reported = true;
-    f.varargs = Some(Box::new(vec![Value::Nil].into()));
+    f.varargs.push(Value::Nil);
     f.trail = Some(Box::default());
     let used: *const FrameData = &*f;
     frames.leave(&mut f);
@@ -457,7 +457,7 @@ fn spare_frames_get_reused_blank() {
     assert!(std::ptr::eq(used, &**next));
     assert!(!next.protected && !next.xpcall && !next.call_reported);
     assert!(next.after == After::Nothing);
-    assert!(next.varargs.is_none() && next.trail.is_none());
+    assert!(next.varargs.is_empty() && next.trail.is_none());
 }
 
 #[test]

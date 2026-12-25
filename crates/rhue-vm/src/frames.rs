@@ -8,7 +8,10 @@
 use std::ops::Deref;
 use std::rc::Rc;
 
-use crate::{ALL_RESULTS, After, FnRef, Frame, FrameData, LuaClosure, Value};
+use crate::{ALL_RESULTS, After, FnRef, Frame, FrameData, LuaClosure};
+
+/// The biggest `...` buffer a spare frame holds on to.
+const KEPT_VARARGS: usize = 32;
 
 /// The waiting frames, outermost first. Reads like a slice of them, the spare
 /// ones don't show.
@@ -163,7 +166,8 @@ impl Frames {
     }
 
     /// Makes the list small enough to sit around in a parked thread: a few
-    /// spares at most, holding `blank` and not somebody's closure.
+    /// spares at most, holding `blank` and not somebody's closure or a `...`
+    /// buffer.
     #[inline]
     pub(crate) fn trim_spares(&mut self, blank: &Rc<LuaClosure>) {
         if self.slots.len() == self.len() {
@@ -172,6 +176,7 @@ impl Frames {
         self.slots.truncate(self.len() + 4);
         let live = self.len();
         for spare in &mut self.slots[live..] {
+            spare.varargs = Vec::new();
             if !Rc::ptr_eq(&spare.cl, blank) {
                 set_closure(spare, blank);
             }
@@ -198,7 +203,7 @@ impl Frame {
             cl: cl.clone(),
             pc: 0,
             base: 0,
-            varargs: None,
+            varargs: Vec::new(),
             ret_to: 0,
             ret_want: 0,
             protected: false,
@@ -219,24 +224,15 @@ impl FrameData {
         clippy::cast_possible_truncation,
         reason = "stack slots stay far under u32, the stack is capped"
     )]
-    pub(crate) fn start(
-        &mut self,
-        func_slot: usize,
-        want: Option<usize>,
-        varargs: Option<Box<Box<[Value]>>>,
-    ) {
+    pub(crate) fn start(&mut self, func_slot: usize, want: Option<usize>) {
         self.base = (func_slot + 1) as u32;
         self.ret_to = func_slot as u32;
         self.ret_want = want.map_or(ALL_RESULTS, |w| w as u32);
-        // a spare has none, so there's nothing to drop
-        if varargs.is_some() {
-            self.varargs = varargs;
-        }
     }
 
     /// Whether there's nothing on it that a plain call wouldn't overwrite.
     fn is_blank(&self) -> bool {
-        self.varargs.is_none()
+        self.varargs.is_empty()
             && self.trail.is_none()
             && !self.protected
             && !self.xpcall
@@ -247,7 +243,10 @@ impl FrameData {
     /// Clears what a plain call doesn't set.
     #[inline]
     fn reset(&mut self) {
-        self.varargs = None;
+        self.varargs.clear();
+        if self.varargs.capacity() > KEPT_VARARGS {
+            self.varargs = Vec::new();
+        }
         self.trail = None;
         self.protected = false;
         self.xpcall = false;

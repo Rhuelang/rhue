@@ -578,9 +578,9 @@ pub(crate) struct FrameData {
     pc: u32,
     /// Absolute stack index of register 0.
     base: u32,
-    /// Arguments past the declared parameters, for `...`. Boxed twice so the
-    /// frame holds a thin pointer, almost no call has any
-    varargs: Option<Box<Box<[Value]>>>,
+    /// Arguments past the declared parameters, for `...`. The next call to use
+    /// this frame gets the buffer too.
+    varargs: Vec<Value>,
     /// Where results go (the callee's own slot) and how many the caller wants
     /// (`ALL_RESULTS` means all, which sets `top`).
     ret_to: u32,
@@ -666,7 +666,7 @@ impl FrameData {
                 mark(Value::Function(site.closure));
             }
         }
-        for &v in self.varargs() {
+        for &v in &self.varargs {
             mark(v);
         }
     }
@@ -689,10 +689,6 @@ impl FrameData {
 
     fn base(&self) -> usize {
         self.base as usize
-    }
-
-    fn varargs(&self) -> &[Value] {
-        self.varargs.as_deref().map_or(&[], |v| v)
     }
 
     fn ret_to(&self) -> usize {
@@ -2729,37 +2725,37 @@ impl Vm {
             unreachable!("enter_lua on a native")
         };
         let mut frame = self.frames.take(callee, cl);
-        let varargs = self.frame_setup(&frame.cl.proto, func_slot, nargs, 1)?;
-        frame.start(func_slot, want, varargs);
+        self.frame_setup(&mut frame, func_slot, nargs, 1)?;
+        frame.start(func_slot, want);
         Ok(frame)
     }
 
-    /// The stack side of entering a frame for `proto` at `func_slot + 1`:
-    /// room for its registers, nil in the ones the arguments don't fill, and
-    /// any arguments past its parameters, for `...`. `waiting` is 1 if the
-    /// caller isn't in `frames` yet.
+    /// The stack side of entering `new` at `func_slot + 1`: room for its
+    /// registers, nil in the ones the arguments don't fill, and any arguments
+    /// past its parameters go in `varargs`. `waiting` is 1 if the caller isn't
+    /// in `frames` yet.
     #[inline(always)]
     fn frame_setup(
         &mut self,
-        proto: &Proto,
+        new: &mut FrameData,
         func_slot: usize,
         nargs: usize,
         waiting: usize,
-    ) -> Result<Option<Box<Box<[Value]>>>, String> {
+    ) -> Result<(), String> {
         if self.frames.len() + waiting >= self.max_frames {
             return Err("stack overflow".into());
         }
+        let proto = &new.cl.proto;
         let new_base = func_slot + 1;
         let np = proto.num_params as usize;
         let frame_top = new_base + (proto.max_stack as usize).max(nargs);
         if !self.ensure_stack(frame_top) {
             return Err("stack overflow".into());
         }
-        let varargs = if proto.is_vararg && nargs > np {
-            Some(Box::new(self.stack[new_base + np..new_base + nargs].into()))
-        } else {
-            None
-        };
+        if proto.is_vararg && nargs > np {
+            new.varargs
+                .extend_from_slice(&self.stack[new_base + np..new_base + nargs]);
+        }
         // the register window just has to exist, it isn't in use (or rooted)
         // past `frame_top`
         if self.stack.len() < new_base + REG_WINDOW {
@@ -2769,7 +2765,7 @@ impl Vm {
         for slot in &mut self.stack[new_base + nargs.min(np)..frame_top] {
             *slot = Value::Nil;
         }
-        Ok(varargs)
+        Ok(())
     }
 
     /// Starts a call to a Lua function that isn't variadic, with nothing special
@@ -3547,9 +3543,9 @@ impl Vm {
                 // `f` waits, and is the new frame from here
                 self.frames.next_for(callee, cl);
                 self.frames.enter_next(f);
-                match self.frame_setup(&f.cl.proto, func_slot, nargs, 0) {
-                    Ok(varargs) => {
-                        f.start(func_slot, want, varargs);
+                match self.frame_setup(f, func_slot, nargs, 0) {
+                    Ok(()) => {
+                        f.start(func_slot, want);
                         f.protected = protected;
                         Ok(())
                     }
@@ -3699,18 +3695,20 @@ impl Vm {
         let own_slot = f.base() - 1;
         self.stack
             .copy_within(func_slot..func_slot + 1 + nargs, own_slot);
-        let varargs = self
-            .frame_setup(&cl.proto, own_slot, nargs, 1)
-            .map_err(|m| self.throw(f, pc, m))?;
         let site = TailSite {
             closure: f.closure,
             pc: f.pc() as u32,
         };
         // the callee gets this frame. where it returns to and what happens
         // then stay the way they are
+        let caller = std::mem::replace(&mut f.cl, cl);
+        f.varargs.clear();
+        if let Err(m) = self.frame_setup(f, own_slot, nargs, 1) {
+            // it's still the caller's error
+            f.cl = caller;
+            return Err(self.throw(f, pc, m));
+        }
         f.closure = callee;
-        f.cl = cl;
-        f.varargs = varargs;
         f.pc = 0;
         f.call_reported = false;
         f.plain = false;
@@ -4598,14 +4596,14 @@ impl Vm {
                         gc!();
                     }
                     Op::Vararg => {
-                        let n = if b == 0 { f.varargs().len() } else { b - 1 };
+                        let n = if b == 0 { f.varargs.len() } else { b - 1 };
                         let a = base + a;
                         if !self.ensure_stack(a + n) {
                             fail!(at, "stack overflow");
                         }
-                        for i in 0..n {
-                            self.stack[a + i] = f.varargs().get(i).copied().unwrap_or(Value::Nil);
-                        }
+                        let have = n.min(f.varargs.len());
+                        self.stack[a..a + have].copy_from_slice(&f.varargs[..have]);
+                        self.stack[a + have..a + n].fill(Value::Nil);
                         refresh!();
                         if n >= 16 {
                             spend!(n as u64 / 16);
