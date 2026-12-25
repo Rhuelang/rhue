@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Setting an array's elements to nil while looping over it works, it used to stop with "invalid key to 'next'".
 - Fix: The VM takes instructions apart with less work, so everything runs up to 5% fewer machine instructions.
 - Fix: Calling functions is faster. Code that's mostly calls takes 10 to 18% less time, depending on the CPU.
+- Fix: Functions with `...` are a lot faster to call with extra arguments, about half the time. They used to allocate memory for them on every call.
 
 ## [3.14.3] - 2026-12-24
 

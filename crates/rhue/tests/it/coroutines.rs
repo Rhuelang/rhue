@@ -786,3 +786,84 @@ fn calls_of_every_kind_reuse_frames() {
         assert_eq!(run(e, src), "false no 3 2 0 no! true 3 t 4 7 1 5 6 8 40");
     });
 }
+
+/// `...` lives in a buffer the next call gets too. It shouldn't see the old
+/// arguments, and whoever's still using theirs should keep them.
+#[test]
+fn varargs_dont_leak_between_calls() {
+    let src = r##"
+        --!nolint
+        local function pack(...) return select("#", ...) .. ":" .. table.concat({ ... }, ",") end
+        local function none() return "none" end
+        local function second(...) local _, b, c = ... return tostring(b) .. tostring(c) end
+        -- a tail call keeps the frame, so it's the same buffer
+        local function tail(...) return pack(...) end
+        local function drop(...) return none() end
+        local function shift(a, ...) if a == 0 then return pack(...) end return shift(...) end
+        local function deep(n, ...)
+            if n == 0 then return pack(...) end
+            local inner = deep(n - 1, n, ...)
+            return pack(...) .. "|" .. inner
+        end
+        local function fails(...) error(pack(...), 0) end
+        local fresh = function(...)
+            local junk = {}
+            for i = 1, 200 do junk[i] = { i } end
+            local t = ...
+            return t[1]
+        end
+        local out = {}
+        for i = 1, 40 do
+            local r = { pack(1, 2, 3), pack(), second(1), tail(4, 5), drop(6, 7), pack(8) }
+            r[#r + 1] = shift(1, 2, 0, 9, 9)
+            r[#r + 1] = deep(2, "x")
+            r[#r + 1] = select(2, pcall(fails, "e", "f"))
+            r[#r + 1] = select(2, pcall(pack))
+            r[#r + 1] = pack(table.unpack(table.create(100, 1))):sub(1, 5)
+            r[#r + 1] = pack("small")
+            r[#r + 1] = tostring(fresh({ "kept" }, 1))
+            local co = coroutine.wrap(function(...)
+                coroutine.yield(pack(...))
+                return pack(...)
+            end)
+            r[#r + 1] = co("a", "b")
+            r[#r + 1] = pack("other")
+            r[#r + 1] = co("ignored")
+            local s = table.concat(r, " ")
+            assert(out[1] == nil or out[1] == s, s)
+            out[1] = s
+        end
+        return out[1]
+    "##;
+    each(|e| {
+        assert_eq!(
+            run(e, src),
+            "3:1,2,3 0: nilnil 2:4,5 none 1:8 2:9,9 1:x|2:2,x|3:1,2,x 2:e,f 0: \
+             100:1 1:small kept 2:a,b 1:other 2:a,b"
+        );
+    });
+}
+
+/// A tail call that overflows is still an error in the function making it.
+#[test]
+fn overflowing_tail_call_blames_the_caller() {
+    // at the deepest spot `caller` just fits, and its tail call doesn't
+    let src = r##"
+        --!nolint
+        local function callee(...) return ... end
+        local function caller()
+            return callee(1, 2)
+        end
+        local function deep()
+            local ok, e = pcall(caller)
+            if not ok then return e end
+            local r = deep()
+            return r
+        end
+        return deep()
+    "##;
+    each(|e| {
+        e.set_max_call_depth(50);
+        assert_eq!(run(e, src), "<eval>:5: stack overflow");
+    });
+}
