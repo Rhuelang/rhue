@@ -6,8 +6,11 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.15.0] - 2026-12-25
 
+Most things are faster. The benchmarks take about 20% less time than on 3.14.3, and method calls about 40% less.
+
+- Feat: Small local functions get compiled right into the code calling them, like Luau does at `-O2`. Calling a little helper takes about 60% less time, and tracebacks still show it. It's for functions that never get reassigned and don't have calls or loops in them. `CompileOptions::inline_functions(false)` turns it off.
 - Fix: Making a closure that captures something reuses memory from collected ones, so code that makes a lot of callbacks spends about 60% less time on that. It holds on to a bit over 1 MB at most.
 - Fix: Calling a method remembers where in the class it was, and goes through parent classes without starting over. Inherited methods and ones from big classes are about 15 to 20% faster to call. Fields read through a class go the same way.
 - Fix: Arithmetic and comparing numbers is faster, a loop that's mostly math takes about 9% less time.
@@ -15,16 +18,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Reading `t[i]` takes about half as long, and writing it or using a field like `t.x` takes about 40% less time.
 - Fix: Looping over a table is faster. Arrays take about 40% less time per step and string keys 30 to 55%, `pairs` and `ipairs` included.
 - Fix: Making small arrays is about 20 to 40% faster, whether it's `{a, b, c}`, filling one up or `table.create`. Arrays up to 128 long reuse memory from collected ones, and that's another 2 MB kept at most.
-- Feat: Small local functions get compiled right into the code calling them, like Luau does at `-O2`. Calling a little helper takes about 60% less time, and tracebacks still show it. It's for functions that never get reassigned and don't have calls or loops in them. `CompileOptions::inline_functions(false)` turns it off.
 - Fix: Set a debug hook before loading scripts if it needs to hear about every call. Ones compiled without a hook can have small functions inlined, and those don't get call events.
 - Fix: Setting an array's elements to nil while looping over it works, it used to stop with "invalid key to 'next'".
 - Fix: The VM takes instructions apart with less work, so everything runs up to 5% fewer machine instructions.
 - Fix: Calling functions is faster. Code that's mostly calls takes 10 to 18% less time, depending on the CPU.
-- Fix: Making strings is faster. Ones up to 22 bytes don't need their own allocation anymore, so `..` with a number in it takes about 40% less time, and keeping a lot of short strings around is cheaper too.
+- Fix: Making strings is faster. Ones up to 22 bytes don't need their own allocation anymore, so `..` with a number in it takes about a third less time, and keeping a lot of short strings around is cheaper too.
 - Fix: Functions with `...` are a lot faster to call with extra arguments, about half the time. They used to allocate memory for them on every call.
-- Fix: Turning whole numbers into strings is faster. `tostring` and `string.format` with a plain `%d` or `%s` take about a third less time, and `table.concat` on a list of numbers about 70% less.
+- Fix: Turning whole numbers into strings is faster. `tostring` and `string.format` with a plain `%d` or `%s` take about half as long, and `table.concat` on a list of numbers about 70% less.
 - Fix: `string.format` takes strings with a number in them for `%d`, `%f` and the other number formats, like Luau does. `string.format("%d", "12")` used to be an error.
 - Fix: `table.sort` with a compare function takes about a third less time, and `string.gsub` with a function about 12% less. `table.foreach` and `table.foreachi` call theirs the same way now.
+- Fix: Compiled chunks have a new format. Ones from older versions still load, but an older Rhue can't read ones compiled with this.
 
 ## [3.14.3] - 2026-12-24
 
