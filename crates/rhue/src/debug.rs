@@ -85,7 +85,7 @@ impl Debugger<'_, '_> {
     /// The locals in scope in frame `level`, in declaration order.
     pub fn locals(&mut self, level: usize) -> Vec<(String, Value)> {
         let raw = self.ctx.locals(level);
-        let cx = Context::new(self.ctx.vm());
+        let mut cx = Context::new(self.ctx.vm());
         raw.into_iter()
             .map(|(n, v)| (n.to_string(), cx.lift(v)))
             .collect()
@@ -112,7 +112,7 @@ impl Debugger<'_, '_> {
     /// The upvalues frame `level`'s function closes over.
     pub fn upvalues(&mut self, level: usize) -> Vec<(String, Value)> {
         let raw = self.ctx.upvalues(level);
-        let cx = Context::new(self.ctx.vm());
+        let mut cx = Context::new(self.ctx.vm());
         raw.into_iter()
             .map(|(n, v)| (n.to_string(), cx.lift(v)))
             .collect()
@@ -164,7 +164,7 @@ impl Debugger<'_, '_> {
         let f = vm.load(&proto);
         match vm.try_call(f, &values) {
             Ok(rets) => {
-                let cx = Context::new(vm);
+                let mut cx = Context::new(vm);
                 Ok(rets.into_iter().map(|v| cx.lift(v)).collect())
             }
             Err(thrown) => {

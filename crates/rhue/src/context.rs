@@ -560,19 +560,20 @@ impl<'a> Context<'a> {
 
     /// VM value → host value (copying strings, pinning heap objects).
     #[inline]
-    pub(crate) fn lift(&self, v: rhue_vm::Value) -> Value {
+    pub(crate) fn lift(&mut self, v: rhue_vm::Value) -> Value {
+        if let rhue_vm::Value::String(s) = v {
+            let heap = self.vm_unparked().heap_mut();
+            return match heap.share(s) {
+                Some(text) => Value::String(text),
+                None => Value::Bytes(Rc::from(heap.bytes(s))),
+            };
+        }
         let pin = || self.vm_ref().pin(v).expect("heap objects can be pinned");
         match v {
             rhue_vm::Value::Nil => Value::Nil,
             rhue_vm::Value::Bool(b) => Value::Bool(b),
             rhue_vm::Value::Number(n) => Value::Number(n),
-            rhue_vm::Value::String(s) => {
-                let heap = self.vm_ref().heap();
-                match heap.get_rc(s) {
-                    Some(text) => Value::String(text),
-                    None => Value::Bytes(Rc::from(heap.bytes(s))),
-                }
-            }
+            rhue_vm::Value::String(_) => unreachable!("handled above"),
             rhue_vm::Value::Function(r) => Value::Function(Function { r, pin: pin() }),
             rhue_vm::Value::Table(r) => Value::Table(Table { r, pin: pin() }),
             rhue_vm::Value::UserData(r) => {

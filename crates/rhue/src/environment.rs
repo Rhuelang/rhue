@@ -234,7 +234,7 @@ impl Engine {
             .vm
             .execute_in(proto, table)
             .map_err(|e| Error::from_runtime(&e))?;
-        let cx = self.context();
+        let mut cx = self.context();
         Ok(values.into_iter().map(|v| cx.lift(v)).collect())
     }
 

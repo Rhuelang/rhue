@@ -14,7 +14,9 @@ mod proto;
 mod serial;
 mod verify;
 
-pub use arith::{ArithOp, arith, digits, floor, format_number, is_integer, write_number};
+pub use arith::{
+    ArithOp, arith, digits, floor, format_number, is_integer, push_number, write_number,
+};
 pub use instr::Instr;
 pub use op::Op;
 pub use proto::{
