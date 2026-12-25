@@ -11,3 +11,4 @@
 - Fix: The VM takes instructions apart with less work, so everything runs up to 5% fewer machine instructions.
 - Fix: Calling functions is faster. Code that's mostly calls takes 10 to 18% less time, depending on the CPU.
 - Fix: Functions with `...` are a lot faster to call with extra arguments, about half the time. They used to allocate memory for them on every call.
+- Fix: Turning whole numbers into strings is faster. `tostring` and `string.format` with a plain `%d` or `%s` take about a third less time, and `table.concat` on a list of numbers about 70% less.

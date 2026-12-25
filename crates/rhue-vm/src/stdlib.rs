@@ -467,7 +467,7 @@ pub(crate) fn str_arg(
 ) -> Result<StrRef, NativeError> {
     match args.get(i).copied().unwrap_or(Value::Nil) {
         Value::String(s) => Ok(s),
-        Value::Number(n) => Ok(ctx.heap_mut().intern(&rhue_bytecode::format_number(n))),
+        Value::Number(n) => Ok(ctx.number_string(n)),
         other => Err(bad_arg(i + 1, fname, "string", other)),
     }
 }
@@ -534,6 +534,9 @@ fn typeof_(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn tostring(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let v = arg(args, 0, "tostring")?;
+    if let Value::Number(n) = v {
+        return Ok(smallvec![Value::String(ctx.number_string(n))]);
+    }
     if let Some(s) = ctx.tostring_meta(v)? {
         return Ok(smallvec![s]);
     }
@@ -923,7 +926,7 @@ fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 Some(text) => out.push_str(text),
                 None => out.push_bytes(ctx.heap().bytes(s)),
             },
-            Value::Number(x) => out.push_str(&rhue_bytecode::format_number(x)),
+            Value::Number(x) => out.push_number(x),
             other => {
                 return Err(format!(
                     "invalid value (at index {k}) in table for 'concat' (string expected, got {})",
@@ -967,6 +970,13 @@ impl StrBuf {
         match self {
             StrBuf::Text(t) => t.push_str(s),
             StrBuf::Bytes(b) => b.extend_from_slice(s.as_bytes()),
+        }
+    }
+
+    fn push_number(&mut self, n: f64) {
+        match self {
+            StrBuf::Text(t) => rhue_bytecode::write_number(t, n),
+            StrBuf::Bytes(b) => b.extend_from_slice(rhue_bytecode::format_number(n).as_bytes()),
         }
     }
 
@@ -1469,6 +1479,25 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         if c != b'%' {
             out.push(c);
             continue;
+        }
+        // `%d` and `%s` with nothing in between, right into `out`
+        match (peek(at), args.get(argn)) {
+            (Some(b'd'), Some(Value::Number(_))) => {
+                ctx.reserve(out.len())?;
+                let n = format_int(args, argn)?;
+                out.extend_from_slice(rhue_bytecode::digits(n, &mut [0; 20]).as_bytes());
+                (at, argn) = (at + 1, argn + 1);
+                continue;
+            }
+            (Some(b's'), Some(&Value::String(s))) => {
+                let size = ctx.heap().bytes(s).len();
+                ctx.reserve(out.len() + size)?;
+                ctx.charge(size as u64 / 8)?;
+                out.extend_from_slice(ctx.heap().bytes(s));
+                (at, argn) = (at + 1, argn + 1);
+                continue;
+            }
+            _ => {}
         }
         let mut flags = String::new();
         while let Some(f) = peek(at).filter(|f| b"-+ #0".contains(f)) {
