@@ -29,7 +29,7 @@ stacker = "0.1"
 smallvec = { version = "1.15", features = ["union", "const_generics"] }
 hashbrown = { version = "0.17", default-features = false }
 foldhash = "0.2"
-indexmap = "2"
+indexmap = "2.11"
 syn = { version = "3", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
 quote = "1"
 proc-macro2 = "1"

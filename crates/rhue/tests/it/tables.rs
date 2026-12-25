@@ -622,6 +622,37 @@ fn arrays_can_be_cleared_while_looping() {
 }
 
 #[test]
+fn clearing_a_number_that_moved_into_the_array() {
+    // 2 starts out between the names and moves once there's a 1
+    for names in [2, 20] {
+        for iter in ["t", "pairs(t)", "next, t"] {
+            assert_eq!(
+                run(&format!(
+                    "local t, n = {{}}, 0
+                     for i = 1, {names} do t['a' .. i] = i end
+                     t[2] = 2
+                     for i = 1, {names} do t['b' .. i] = i end
+                     t[1] = 1
+                     for k in {iter} do n += 1 t[k] = nil end
+                     return n, next(t)"
+                )),
+                [(names * 2 + 2).to_string().as_str(), "nil"],
+                "{iter}, {names}"
+            );
+        }
+    }
+    // same when it goes back and forth
+    assert_eq!(
+        run("local t, n = { a = 1, b = 2 }, 0
+             for i = 1, 30 do t[2] = i t[1] = i t[2] = nil t[1] = nil end
+             t.c = 3 t[2] = 2 t[1] = 1
+             for k in t do n += 1 t[k] = nil end
+             return n, next(t)"),
+        ["5", "nil"]
+    );
+}
+
+#[test]
 fn tables_compare_by_identity_and_print_as_addresses() {
     assert_eq!(
         run("local a, b = {}, {} return a == b, a == a"),
