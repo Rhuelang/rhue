@@ -87,34 +87,42 @@ pub fn is_integer(x: f64) -> bool {
     }
 }
 
-/// [`format_number`] onto the end of `out`. Whole numbers (the usual case,
-/// `"item" .. i`) skip the float formatting and the extra `String`.
+/// `i` in decimal, written into the end of `buf`.
+pub fn digits(i: i64, buf: &mut [u8; 20]) -> &str {
+    let mut at = buf.len();
+    let mut u = i.unsigned_abs();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if i < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).expect("just digits")
+}
+
+/// `n` as an integer if its digits are all [`format_number`] prints for it.
+/// That's whole numbers under 2^53, but not -0.0, that one keeps its sign.
 #[inline]
-pub fn write_number(out: &mut String, n: f64) {
-    // under 2^53 a whole number prints as its digits, same as `{n}` does.
-    // -0.0 goes the slow way for its sign
+fn whole(n: f64) -> Option<i64> {
     if n.abs() < 9_007_199_254_740_992.0 && is_integer(n) && !(n == 0.0 && n.is_sign_negative()) {
         #[expect(clippy::cast_possible_truncation, reason = "a whole number under 2^53")]
-        let i = n as i64;
-        let mut digits = [0u8; 20];
-        let mut at = digits.len();
-        let mut u = i.unsigned_abs();
-        loop {
-            at -= 1;
-            digits[at] = b'0' + (u % 10) as u8;
-            u /= 10;
-            if u == 0 {
-                break;
-            }
-        }
-        if i < 0 {
-            out.push('-');
-        }
-        for &d in &digits[at..] {
-            out.push(char::from(d));
-        }
-    } else {
-        out.push_str(&format_number(n));
+        return Some(n as i64);
+    }
+    None
+}
+
+/// [`format_number`] onto the end of `out`, without the extra `String` for
+/// whole numbers.
+pub fn write_number(out: &mut String, n: f64) {
+    match whole(n) {
+        Some(i) => out.push_str(digits(i, &mut [0; 20])),
+        None => out.push_str(&format_number(n)),
     }
 }
 
@@ -122,6 +130,10 @@ pub fn write_number(out: &mut String, n: f64) {
 /// fraction (`3`), others use the shortest form that round-trips (`0.1`), and
 /// really big or small ones get an exponent (`1e+20`).
 pub fn format_number(n: f64) -> String {
+    // the usual case, and float formatting is slow
+    if let Some(i) = whole(n) {
+        return digits(i, &mut [0; 20]).to_owned();
+    }
     if n.is_nan() {
         return if n.is_sign_negative() {
             "-nan".into()
@@ -133,11 +145,7 @@ pub fn format_number(n: f64) -> String {
         return if n > 0.0 { "inf".into() } else { "-inf".into() };
     }
     if n == 0.0 {
-        return if n.is_sign_negative() {
-            "-0".into()
-        } else {
-            "0".into()
-        };
+        return "-0".into();
     }
     let abs = n.abs();
     if (1e-5..1e16).contains(&abs) {
@@ -257,6 +265,13 @@ mod tests {
     }
 
     #[test]
+    fn digits_go_all_the_way() {
+        for i in [0, 7, -7, 10, -10, i64::MAX, i64::MIN, i64::MIN + 1] {
+            assert_eq!(digits(i, &mut [0; 20]), i.to_string());
+        }
+    }
+
+    #[test]
     fn write_number_matches_format_number() {
         let mut xs = vec![
             0.0,
@@ -287,6 +302,10 @@ mod tests {
             let mut out = String::from("x");
             write_number(&mut out, x);
             assert_eq!(out, format!("x{}", format_number(x)), "writing {x:e}");
+            // the digits are the ones float formatting comes up with
+            if (1e-5..1e16).contains(&x.abs()) {
+                assert_eq!(out, format!("x{x}"), "writing {x:e}");
+            }
         }
     }
 }

@@ -507,6 +507,15 @@ impl NativeCtx<'_> {
         Value::String(self.vm.heap.intern(text))
     }
 
+    /// `n` as a string, like `tostring` does it.
+    pub(crate) fn number_string(&mut self, n: f64) -> StrRef {
+        let mut text = take_scratch(&mut self.vm.scratch);
+        write_number(&mut text, n);
+        let s = self.vm.heap.intern(&text);
+        self.vm.scratch = text;
+        s
+    }
+
     /// A string with these bytes, which don't have to be UTF-8.
     pub fn string_from_bytes(&mut self, bytes: &[u8]) -> Value {
         self.spend_bytes(bytes.len());

@@ -598,3 +598,39 @@ fn huge_whole_numbers_dont_overflow() {
         "trying to access non-existent bits"
     );
 }
+
+/// Bare `%d` and `%s` have their own way through `format`. A width of 1 does
+/// nothing to anything with a character in it, but goes the long way.
+#[test]
+fn bare_format_specs_match_the_long_way() {
+    let mut e = Engine::new();
+    let src = r##"
+        --!nolint
+        local ints = { 0, -0, 7, -7, 1e15, 2^53, -2^53, 1e18, -2^63 }
+        for _, n in ints do
+            local quick, long = string.format("%d", n), string.format("%1d", n)
+            assert(quick == long, quick .. " / " .. long)
+        end
+        for _, s in { "x", "\200\255", "héé", 12, 0.5, true, "nil" } do
+            assert(string.format("<%s>", s) == string.format("<%1s>", s))
+        end
+        assert(string.format("%s", "") == "")
+        for _, bad in { 1.5, 2^63, 0/0, "x", {} } do
+            -- on one line, it's in the message
+            local e1, e2 = select(2, pcall(string.format, "%s%d", 1, bad)), select(2, pcall(string.format, "%s%1d", 1, bad))
+            assert(e1 == e2 and e1:find("argument #3"), e1 .. " / " .. e2)
+        end
+        assert(not pcall(string.format, "%d"))
+        assert(not pcall(string.format, "%s"))
+        -- -0 keeps its sign everywhere but in %d
+        assert(tostring(-0) == "-0" and tostring(0) == "0")
+        assert(table.concat({ 1, -0, 2.5, 1e20, -3 }, " ") == "1 -0 2.5 1e+20 -3")
+        assert(table.concat({ "\200", 12, "\201" }) == "\20012\201")
+        assert(string.rep(12, 2) == "1212")
+        return string.format("%d%% of %s, %5d|%-3s|%d", 50, "it", 42, "a", -9)
+    "##;
+    let out = e
+        .eval(src)
+        .unwrap_or_else(|err| panic!("{}", err.render(false)));
+    assert_eq!(out[0].to_string(), "50% of it,    42|a  |-9");
+}
