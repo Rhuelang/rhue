@@ -1051,16 +1051,15 @@ impl<H: 'static> ClassBuilder<'_, H> {
             let receiver_arg = &args[..args.len().min(1)];
             run_native(ctx, receiver_arg, 1, |cx, _, out| {
                 let this = handle_receiver::<H>(cx, receiver_arg, "__index", &class)?;
-                // copied to the stack, so a lookup doesn't allocate
+                // the interned name, so a lookup allocates nothing
                 let Some(&rhue_vm::Value::String(k)) = args.get(1) else {
                     return Ok(());
                 };
                 // a name that isn't UTF-8 can't be a member
-                let name: smallvec::SmallVec<[u8; 32]> = cx.vm_ref().heap().bytes(k).into();
-                let Ok(name) = std::str::from_utf8(&name) else {
+                let Some(name) = cx.vm_unparked().heap_mut().share(k) else {
                     return Ok(());
                 };
-                if let Some(v) = hook(cx, &this, name)? {
+                if let Some(v) = hook(cx, &this, &name)? {
                     let v = cx.lower(v);
                     out.push(v);
                 }
