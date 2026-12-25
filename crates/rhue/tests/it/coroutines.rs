@@ -867,3 +867,76 @@ fn overflowing_tail_call_blames_the_caller() {
         assert_eq!(run(e, src), "<eval>:5: stack overflow");
     });
 }
+
+#[test]
+fn yields_pass_any_number_of_values() {
+    // through `wrap`, `resume`, `pcall(resume)`, a `for` and a native, both ways
+    let script = "
+        local function same(got, want, from)
+            assert(got.n == want, `{from}: {got.n} instead of {want}`)
+            for i = 1, want do assert(got[i] == i, `{from}: {i} is {got[i]}`) end
+        end
+        for n = 0, 10 do
+            local list = {}
+            for i = 1, n do list[i] = i end
+            local function echo(...)
+                local got = table.pack(...)
+                while true do
+                    same(got, n, 'in')
+                    got = table.pack(coroutine.yield(table.unpack(list)))
+                end
+            end
+            local wrapped, co = coroutine.wrap(echo), coroutine.create(echo)
+            for _ = 1, 3 do
+                same(table.pack(wrapped(table.unpack(list))), n, 'wrap')
+                local got = table.pack(coroutine.resume(co, table.unpack(list)))
+                assert(table.remove(got, 1) == true)
+                got.n -= 1
+                same(got, n, 'resume')
+                got = table.pack(pcall(coroutine.resume, co, table.unpack(list)))
+                assert(table.remove(got, 1) == true and table.remove(got, 1) == true)
+                got.n -= 2
+                same(got, n, 'pcall')
+                got = table.pack(select(2, coroutine.resume(co, table.unpack(list))))
+                same(got, n, 'select')
+            end
+            -- fewer and more than there are
+            local a, b, c = wrapped(table.unpack(list))
+            assert(a == list[1] and b == list[2] and c == list[3])
+            local ok, d, e = coroutine.resume(co, table.unpack(list))
+            assert(ok == true and d == list[1] and e == list[2])
+            local only = coroutine.resume(co, table.unpack(list))
+            assert(only == true)
+            wrapped(table.unpack(list))
+        end
+        -- from a comparator, so the resume runs nested in a native
+        local gen = coroutine.wrap(function() while true do coroutine.yield(true, 2, 3, 4, 5) end end)
+        local seen = 0
+        table.sort({ 2, 1 }, function(a, b)
+            seen = select('#', gen())
+            return a < b
+        end)
+        return seen";
+    each(|e| assert_eq!(run(e, script), "5"));
+}
+
+#[test]
+fn a_yield_that_nobody_takes_leaves_nothing_behind() {
+    // the big one's values don't show up in the next, smaller one
+    each(|e| {
+        let out = run(
+            e,
+            "local co = coroutine.wrap(function()
+                 coroutine.yield(1, 2, 3, 4, 5, 6)
+                 coroutine.yield()
+                 coroutine.yield(7)
+                 return 8, 9
+             end)
+             co()
+             local a = select('#', co())
+             local b, c = co()
+             return a, b, c, co()",
+        );
+        assert_eq!(out, "0 7 nil 8 9");
+    });
+}

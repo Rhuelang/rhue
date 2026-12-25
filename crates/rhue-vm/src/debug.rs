@@ -217,7 +217,7 @@ impl Vm {
         let park = std::mem::take(&mut self.hooks.park);
         if let Err(m) = result {
             let mut t = self.native_throw(f, pc, NativeError::Message(m));
-            t.catchable = false;
+            t.make_uncatchable();
             return Err(t);
         }
         if park {

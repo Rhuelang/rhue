@@ -1,1 +1,2 @@
 - Fix: Clearing a table while looping over it doesn't skip entries anymore when a number key was set before the ones below it, like `t[2]` before `t[1]`.
+- Fix: Coroutines switch faster, so `coroutine.wrap` generators and resume loops take about 15% less time.

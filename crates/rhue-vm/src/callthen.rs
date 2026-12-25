@@ -86,7 +86,7 @@ impl Vm {
         };
         match result {
             Ok(values) => self.finish_then(f, pc, wait, &values, top),
-            Err(t) if dest.catch == Catch::None || !t.catchable => Err(t),
+            Err(t) if dest.catch == Catch::None || !t.catchable() => Err(t),
             Err(t) => self.catch_then(f, dest, t, top),
         }
     }
@@ -161,7 +161,7 @@ impl Vm {
                 self.raise(error, e, 1)
             }
         };
-        if dest.catch == Catch::None || !thrown.catchable {
+        if dest.catch == Catch::None || !thrown.catchable() {
             return Err(thrown);
         }
         self.catch_then(f, dest, thrown, top)
@@ -179,9 +179,9 @@ impl Vm {
     ) -> Result<(), Thrown> {
         let values = if dest.catch == Catch::Xpcall {
             let handler = self.stack[dest.slot];
-            self.run_handler(f, handler, thrown.value)?
+            self.run_handler(f, handler, thrown.value())?
         } else {
-            smallvec![Value::Bool(false), thrown.value]
+            smallvec![Value::Bool(false), thrown.value()]
         };
         let end = self.place_results(dest.slot, &values, dest.want);
         if dest.want.is_none() {
