@@ -634,3 +634,25 @@ fn bare_format_specs_match_the_long_way() {
         .unwrap_or_else(|err| panic!("{}", err.render(false)));
     assert_eq!(out[0].to_string(), "50% of it,    42|a  |-9");
 }
+
+/// Like Luau, the number formats take a string with a number in it.
+#[test]
+fn format_reads_numbers_from_strings() {
+    let cases = [
+        (r#"string.format("%d", "12")"#, "12"),
+        (r#"string.format("%5d|%-4d|", " -3 ", "7")"#, "   -3|7   |"),
+        (r#"string.format("%.2f", "1.5")"#, "1.50"),
+        (r#"string.format("%x %d", "255", "0x10")"#, "ff 16"),
+        (r#"string.format("%g", "1e3")"#, "1000"),
+        (r#"string.format("%s %q", "12", "12")"#, "12 \"12\""),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run(&format!("return {src}")), want, "{src}");
+    }
+    for bad in ["''", "'x'", "'12x'", "'nan'"] {
+        let e = error(&format!("return string.format('%d', {bad})"));
+        assert!(e.contains("number expected, got string"), "{bad}: {e}");
+    }
+    let e = error("return string.format('%d', '1.5')");
+    assert!(e.contains("no integer representation"), "{e}");
+}

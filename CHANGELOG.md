@@ -22,6 +22,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Calling functions is faster. Code that's mostly calls takes 10 to 18% less time, depending on the CPU.
 - Fix: Functions with `...` are a lot faster to call with extra arguments, about half the time. They used to allocate memory for them on every call.
 - Fix: Turning whole numbers into strings is faster. `tostring` and `string.format` with a plain `%d` or `%s` take about a third less time, and `table.concat` on a list of numbers about 70% less.
+- Fix: `string.format` takes strings with a number in them for `%d`, `%f` and the other number formats, like Luau does. `string.format("%d", "12")` used to be an error.
 
 ## [3.14.3] - 2026-12-24
 
