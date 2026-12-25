@@ -1,2 +1,0 @@
-- Feat: `constant` on every builder. `register_type::<Player>().constant("MAX_LEVEL", 99)` makes `Player.MAX_LEVEL`, `define_class` does the same with the class's name, and `engine.vector().constant("Vector3", "xAxis", [1.0, 0.0, 0.0])` takes the table to put it in. The checker knows its type, and assigning to one is a type error.
-- Fix: `zero` and `one` from `engine.vector().constructor("Vector3")` are constants too, so assigning to them is a type error now.
