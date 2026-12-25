@@ -31,6 +31,7 @@ engine.register("twice", |cx: &mut Context, f: Function, x: f64| -> Result<f64, 
 engine
     .register_type::<Player>()
     .function("new", |name: String| Player { name, hp: 100.0, level: 1 })
+    .constant("MAX_LEVEL", 99) // Player.MAX_LEVEL
     .method("heal", |p: &mut Player, amount: f64| p.hp += amount);
 
 engine.eval(r#"
@@ -93,6 +94,8 @@ The collector runs on its own whenever the heap doubles, which can land in the m
 
 Or skip the pause altogether: `engine.set_incremental_gc(true)` makes the collector do a little at a time between instructions as scripts allocate, instead of all of it at once. The longest stop left is the end of marking, and that goes with the stacks, globals and whatever changed during the cycle, not with how big the heap is. On a heap of 300k live tables (`cargo run --release -p rhue --example gc_pause`) the slowest frame went from 30 to 60ms down to 5 to 7. With auto collection off, `engine.gc_step(kb)` does one slice by hand, say once a frame, and returns true when that finished a cycle. Scripts get `collectgarbage("step")` for the same thing.
 
+`constant` puts a value in the table named after the type, next to `new`. It's on `define_class` and `vector()` builders too, and the value can be anything that converts, one of your own types included. Assigning to one is a type error, but a script that isn't checked can still do it.
+
 ## Vector members
 
 `vector` is a plain value, not userdata, but a host can still give it members. Scripts written against an engine with `Vector3.new` and `v.Magnitude` then run as they are:
@@ -102,7 +105,8 @@ engine.vector()
     .property("Magnitude", |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
     .method("Dot", |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
     .constructor("Vector3") // Vector3.new(x, y, z?), Vector3.zero, Vector3.one
-    .function("Vector3", "fromX", |x: f32| [x, 0.0, 0.0]);
+    .function("Vector3", "fromX", |x: f32| [x, 0.0, 0.0])
+    .constant("Vector3", "xAxis", [1.0, 0.0, 0.0]);
 ```
 
 Methods take the vector first. The checker gets all of it, so strict scripts can use them. `x`, `y`, `z` and the capitals always win, and reading them costs what it did before, the members only get looked at when the name isn't a component.

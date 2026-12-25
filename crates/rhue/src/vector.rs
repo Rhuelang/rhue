@@ -6,8 +6,8 @@ use rhue_vm::NativeFn;
 
 use crate::convert::IntoValue;
 use crate::native::run_native;
-use crate::userdata::declare;
-use crate::{Context, IntoNative, Table};
+use crate::userdata::{add_constant, declare, global_table};
+use crate::{Context, IntoNative};
 
 /// Adds properties and methods to every `vector`, and a constructor table if
 /// the host wants one. Made with [`Engine::vector`](crate::Engine::vector).
@@ -62,7 +62,8 @@ impl VectorBuilder<'_> {
 
     /// A global table called `name` with `new(x, y, z?)`, `zero` and `one`,
     /// for hosts whose scripts expect `Vector3.new(1, 2, 3)` and not
-    /// `vector.create(1, 2, 3)`. Add more to it with [`function`](Self::function).
+    /// `vector.create(1, 2, 3)`. Add more to it with [`function`](Self::function)
+    /// and [`constant`](Self::constant).
     pub fn constructor(&mut self, name: &str) -> &mut Self {
         self.function(name, "new", |x: f32, y: f32, z: Option<f32>| {
             [x, y, z.unwrap_or(0.0)]
@@ -98,15 +99,21 @@ impl VectorBuilder<'_> {
             .expect("a string key is always valid");
         self
     }
-}
 
-fn global_table(cx: &mut Context<'_>, name: &str) -> Table {
-    match cx.global::<Option<Table>>(name) {
-        Ok(Some(t)) => t,
-        _ => {
-            let t = cx.new_table();
-            cx.set_global(name, t.clone());
-            t
-        }
+    /// A value in the global table `table` (made if it isn't there),
+    /// `Vector3.xAxis` say. An `[f32; 3]` is a vector. Works like
+    /// [`TypeBuilder::constant`](crate::TypeBuilder::constant) otherwise.
+    ///
+    /// ```
+    /// # use rhue::Engine;
+    /// let mut engine = Engine::new();
+    /// engine.vector()
+    ///     .constructor("Vector3")
+    ///     .constant("Vector3", "xAxis", [1.0, 0.0, 0.0]);
+    /// assert_eq!(engine.eval_as::<f64>("return Vector3.xAxis.x").unwrap(), 1.0);
+    /// ```
+    pub fn constant<V: IntoValue>(&mut self, table: &str, name: &str, value: V) -> &mut Self {
+        add_constant(self.vm, table, name, value);
+        self
     }
 }

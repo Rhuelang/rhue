@@ -491,13 +491,38 @@ impl Env {
         field: &str,
         ty: &str,
     ) -> Result<(), Vec<Diagnostic>> {
+        self.global_field(table, field, ty, crate::types::Access::ReadWrite)
+    }
+
+    /// [`declare_global_field`](Self::declare_global_field) for one scripts
+    /// can read but not assign, `Player.MAX_LEVEL` say.
+    pub fn declare_global_constant(
+        &mut self,
+        table: &str,
+        field: &str,
+        ty: &str,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.global_field(table, field, ty, crate::types::Access::Read)
+    }
+
+    fn global_field(
+        &mut self,
+        table: &str,
+        field: &str,
+        ty: &str,
+        access: crate::types::Access,
+    ) -> Result<(), Vec<Diagnostic>> {
         let t = self.resolve(ty)?;
         let mut tt = match self.globals.get(table) {
             Some(Type::Table(existing)) => (**existing).clone(),
             _ => crate::types::TableType::default(),
         };
         tt.props.retain(|(n, _)| &**n != field);
+        tt.access.retain(|(n, _)| &**n != field);
         tt.props.push((Rc::from(field), t));
+        if access != crate::types::Access::ReadWrite {
+            tt.access.push((Rc::from(field), access));
+        }
         self.declare_global_type(table, Type::table(tt));
         Ok(())
     }

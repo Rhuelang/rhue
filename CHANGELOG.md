@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Feat: `constant` on every builder. `register_type::<Player>().constant("MAX_LEVEL", 99)` makes `Player.MAX_LEVEL`, `define_class` does the same with the class's name, and `engine.vector().constant("Vector3", "xAxis", [1.0, 0.0, 0.0])` takes the table to put it in. The checker knows its type, and assigning to one is a type error.
+
 ## [3.15.0] - 2026-12-25
 
 Most things are faster. The benchmarks take about 20% less time than on 3.14.3, and method calls about 40% less.
