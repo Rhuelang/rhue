@@ -363,6 +363,12 @@ impl Parker<'_> {
     }
 }
 
+/// Arguments past the parameters, for `...` in `new`.
+#[inline(never)]
+fn keep_varargs(new: &mut FrameData, extra: &[Value]) {
+    new.varargs.extend_from_slice(extra);
+}
+
 #[inline(never)]
 fn park_frame(vm: &mut Vm, f: &mut Frame) {
     vm.park(f);
@@ -2753,8 +2759,7 @@ impl Vm {
             return Err("stack overflow".into());
         }
         if proto.is_vararg && nargs > np {
-            new.varargs
-                .extend_from_slice(&self.stack[new_base + np..new_base + nargs]);
+            keep_varargs(new, &self.stack[new_base + np..new_base + nargs]);
         }
         // the register window just has to exist, it isn't in use (or rooted)
         // past `frame_top`
@@ -4601,9 +4606,11 @@ impl Vm {
                         if !self.ensure_stack(a + n) {
                             fail!(at, "stack overflow");
                         }
-                        let have = n.min(f.varargs.len());
-                        self.stack[a..a + have].copy_from_slice(&f.varargs[..have]);
-                        self.stack[a + have..a + n].fill(Value::Nil);
+                        // one at a time. a slice copy here (or in a function of its
+                        // own) made the compiler spill `a` in every instruction
+                        for i in 0..n {
+                            self.stack[a + i] = f.varargs.get(i).copied().unwrap_or(Value::Nil);
+                        }
                         refresh!();
                         if n >= 16 {
                             spend!(n as u64 / 16);
