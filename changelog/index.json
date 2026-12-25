@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.15.0.md",
+      "tag": "3.15.0",
+      "title": "A lot faster",
+      "version": "3.15.0",
+      "date": "2026-12-25"
+    },
+    {
       "file": "v3.14.3.md",
       "tag": "3.14.3",
       "title": "Faster calls, stricter limits",

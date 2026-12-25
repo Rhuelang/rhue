@@ -2,6 +2,7 @@
 //! only get linked once. Each module's doc says which milestone it came from.
 
 mod async_hosts;
+mod builder_constants;
 mod byte_strings;
 mod call_then;
 mod callbacks;

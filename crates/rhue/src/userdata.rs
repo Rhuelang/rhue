@@ -416,17 +416,34 @@ impl<T: UserData> TypeBuilder<'_, T> {
         let native = f.into_native(Rc::from(format!("{}.{name}", T::NAME)));
         let func = self.vm.native(name, native);
         let mut cx = Context::new(self.vm);
-        let table: Table = match cx.global::<Option<Table>>(T::NAME) {
-            Ok(Some(t)) => t,
-            _ => {
-                let t = cx.new_table();
-                cx.set_global(T::NAME, t.clone());
-                t
-            }
-        };
+        let table = global_table(&mut cx, T::NAME);
         let func = cx.lift(func);
         cx.set(&table, name, func)
             .expect("a string key is always valid");
+        self
+    }
+
+    /// A value in the global table named after the type, `Player.MAX_LEVEL`
+    /// say. It can be a `T` too, like `Vec2.ZERO`.
+    ///
+    /// ```
+    /// # use rhue::{Engine, UserData, Value};
+    /// #[derive(UserData, Clone)]
+    /// struct Player { level: i64 }
+    ///
+    /// let mut engine = Engine::new();
+    /// engine.register_type::<Player>()
+    ///     .constant("MAX_LEVEL", 99)
+    ///     .constant("GUEST", Player { level: 1 });
+    /// let v = engine.eval("return Player.MAX_LEVEL, Player.GUEST.level").unwrap();
+    /// assert_eq!(v, [Value::Number(99.0), Value::Number(1.0)]);
+    /// ```
+    ///
+    /// Assigning to it is a type error. That's only the checker, a script that
+    /// isn't checked can still change it, and a table or an object is shared
+    /// by everything that reads it.
+    pub fn constant<V: IntoValue>(&mut self, name: &str, value: V) -> &mut Self {
+        add_constant(self.vm, T::NAME, name, value);
         self
     }
 }
@@ -450,6 +467,32 @@ pub trait IntoMethod<T, Marker> {
         Self: Sized,
     {
     }
+}
+
+/// The global table `name`, made if it isn't there.
+pub(crate) fn global_table(cx: &mut Context<'_>, name: &str) -> Table {
+    match cx.global::<Option<Table>>(name) {
+        Ok(Some(t)) => t,
+        _ => {
+            let t = cx.new_table();
+            cx.set_global(name, t.clone());
+            t
+        }
+    }
+}
+
+/// `table.name` for the builders' `constant`, read-only to the checker.
+pub(crate) fn add_constant<V: IntoValue>(vm: &mut rhue_vm::Vm, table: &str, name: &str, value: V) {
+    V::declare_types(vm);
+    let ty = V::luau_type();
+    declare(
+        crate::type_env(vm).declare_global_constant(table, name, &ty),
+        &ty,
+    );
+    let mut cx = Context::new(vm);
+    let t = global_table(&mut cx, table);
+    cx.set(&t, name, value)
+        .expect("a string key is always valid");
 }
 
 /// A host declaration that doesn't parse is a bug in some `luau_type`
@@ -1029,6 +1072,23 @@ impl<H: 'static> ClassBuilder<'_, H> {
         let native = f.into_method(Rc::from(name), self.name.clone());
         let v = self.vm.native(name, native);
         self.vm.add_method(ty, name, v);
+        self
+    }
+
+    /// A value in the global table named after the class, `Part.MaxSize` say.
+    /// It's in that table and not on the objects, so a child class doesn't get
+    /// its parent's. Works like [`TypeBuilder::constant`] otherwise.
+    ///
+    /// ```
+    /// # struct Handle;
+    /// # let mut engine = rhue::Engine::new();
+    /// engine.define_class::<Handle>("Part")
+    ///     .constant("MaxSize", 2048)
+    ///     .finish();
+    /// assert_eq!(engine.eval_as::<f64>("return Part.MaxSize").unwrap(), 2048.0);
+    /// ```
+    pub fn constant<V: IntoValue>(&mut self, name: &str, value: V) -> &mut Self {
+        add_constant(self.vm, &self.name, name, value);
         self
     }
 
