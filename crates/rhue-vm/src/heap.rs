@@ -256,6 +256,11 @@ pub struct Native {
     pub func: NativeFn,
     /// A shortcut for the common case of a builtin (see [`FastFn`]).
     pub fast: Option<FastFn>,
+    /// What a script calls instead when the host function only deals in plain
+    /// values (see [`PlainFn`]). Boxed again to keep functions small, closures
+    /// live in slots of the same size.
+    #[allow(clippy::redundant_allocation)]
+    pub plain: Option<Box<PlainFn>>,
     pub special: Option<Special>,
     /// A value the native carries around (the coroutine of a `coroutine.wrap`
     /// function), the collector keeps it alive.
@@ -279,6 +284,19 @@ pub type FastFn = fn(&mut crate::Vm, std::ops::Range<usize>) -> Option<Fast>;
 pub enum Fast {
     One(Value),
     Two(Value, Value),
+}
+
+/// A host function that takes and returns nothing but plain values (numbers,
+/// booleans, vectors), so it can read its arguments right off the stack and
+/// doesn't need a context. `None` if they aren't what it takes, and then it
+/// hasn't run: the full native does, which also makes the error.
+pub type PlainFn = Box<dyn Fn(&[Value]) -> Option<Plain>>;
+
+/// What a [`PlainFn`] returns.
+#[derive(Clone, Copy, Debug)]
+pub enum Plain {
+    Nothing,
+    One(Value),
 }
 
 /// Only this crate makes these, so every one runs code that passed the

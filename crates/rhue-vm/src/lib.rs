@@ -72,8 +72,8 @@ pub use envname::EnvName;
 use frames::Frames;
 pub use heap::{
     BufRef, CoStatus, Constants, Fast, FastFn, FnRef, Function, GcRoot, Heap, HeapStats,
-    LuaClosure, Native, NativeFn, Rets, Special, StrRef, TableRef, Thread, ThreadEnd, ThreadRef,
-    UdRef, UpvalRef, Upvalue, UserData,
+    LuaClosure, Native, NativeFn, Plain, PlainFn, Rets, Special, StrRef, TableRef, Thread,
+    ThreadEnd, ThreadRef, UdRef, UpvalRef, Upvalue, UserData,
 };
 pub use reload::SwapStats;
 pub use smallvec::{SmallVec, smallvec};
@@ -1577,6 +1577,20 @@ impl Vm {
             name: name.into(),
             func,
             fast: None,
+            plain: None,
+            special: None,
+            bound: Value::Nil,
+        })))
+    }
+
+    /// [`native`](Self::native) for a host function that might have a
+    /// [`PlainFn`] to call instead.
+    pub fn host_native(&mut self, name: &str, func: NativeFn, plain: Option<PlainFn>) -> Value {
+        Value::Function(self.heap.alloc_function(Function::Native(Native {
+            name: name.into(),
+            func,
+            fast: None,
+            plain: plain.map(Box::new),
             special: None,
             bound: Value::Nil,
         })))
@@ -1600,6 +1614,7 @@ impl Vm {
             name: name.into(),
             func,
             fast: None,
+            plain: None,
             special: Some(special),
             bound: Value::Nil,
         })));
@@ -1613,6 +1628,7 @@ impl Vm {
             name: name.into(),
             func,
             fast: None,
+            plain: None,
             special: Some(special),
             bound,
         })))
@@ -3722,6 +3738,22 @@ impl Vm {
                 let Function::Native(native) = self.heap.function(callee) else {
                     unreachable!("matched as a native above")
                 };
+                if let (Some(plain), false) = (&native.plain, protected)
+                    && let Some(out) = plain(&self.stack[func_slot + 1..func_slot + 1 + nargs])
+                {
+                    if let (Plain::One(v), Some(1)) = (out, want) {
+                        self.stack[func_slot] = v;
+                        return Ok(());
+                    }
+                    let end = match out {
+                        Plain::One(v) => self.place_results(func_slot, &[v], want),
+                        Plain::Nothing => self.place_results(func_slot, &[], want),
+                    };
+                    if want.is_none() {
+                        *top = end;
+                    }
+                    return Ok(());
+                }
                 let func = native.func.clone();
                 let args = ArgBuf::from_slice(&self.stack[func_slot + 1..func_slot + 1 + nargs]);
                 match self.native_from(f, &func, &args) {

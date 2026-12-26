@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rhue_vm::{NativeCtx, NativeError, NativeFn};
+use rhue_vm::{NativeCtx, NativeError, NativeFn, Plain, PlainFn};
 
 use crate::context::ScriptError;
 use crate::convert::{Args, FromArg, IntoValues};
@@ -27,6 +27,25 @@ pub trait IntoNativeResult {
             out.push(v);
         }
         Ok(())
+    }
+
+    /// See [`IntoValues::gives_plain`].
+    #[doc(hidden)]
+    fn gives_plain() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    /// See [`IntoValues::into_plain`].
+    #[doc(hidden)]
+    #[inline]
+    fn into_plain(self) -> Plain
+    where
+        Self: Sized,
+    {
+        Plain::Nothing
     }
 
     /// The results' Luau type (see [`IntoValues::pack_type`]).
@@ -54,6 +73,15 @@ impl<T: IntoValues> IntoNativeResult for T {
     ) -> Result<(), ScriptError> {
         self.lower_into(cx, out);
         Ok(())
+    }
+
+    fn gives_plain() -> bool {
+        T::gives_plain()
+    }
+
+    #[inline]
+    fn into_plain(self) -> Plain {
+        IntoValues::into_plain(self)
     }
 
     fn result_type() -> String {
@@ -105,6 +133,16 @@ pub trait IntoNative<Marker> {
     /// argument errors).
     fn into_native(self, name: Rc<str>) -> NativeFn;
 
+    /// The same, and a shortcut for scripts to call if there's nothing to
+    /// convert in its parameters and result.
+    #[doc(hidden)]
+    fn into_natives(self, name: Rc<str>) -> (NativeFn, Option<PlainFn>)
+    where
+        Self: Sized,
+    {
+        (self.into_native(name), None)
+    }
+
     /// The function's Luau type, for the type checker:
     /// `(number, number) -> number`.
     fn signature() -> String
@@ -145,13 +183,30 @@ macro_rules! natives {
         {
             #[allow(non_snake_case, unused_variables, unused_mut)]
             fn into_native(self, name: Rc<str>) -> NativeFn {
-                Rc::new(move |ctx, args| {
+                self.into_natives(name).0
+            }
+
+            #[allow(non_snake_case, unused_variables, unused_mut)]
+            fn into_natives(self, name: Rc<str>) -> (NativeFn, Option<PlainFn>) {
+                let func = Rc::new(self);
+                let plain = (Ret::gives_plain() $(&& $A::takes_plain())*).then(|| {
+                    let func = func.clone();
+                    Box::new(move |args: &[rhue_vm::Value]| {
+                        let mut args = args.iter();
+                        $(let $A = $A::from_plain(
+                            args.next().copied().unwrap_or(rhue_vm::Value::Nil),
+                        )?;)*
+                        Some((func)($($A),*).into_plain())
+                    }) as PlainFn
+                });
+                let full: NativeFn = Rc::new(move |ctx, args| {
                     run_native(ctx, args, 1, |cx, args, out| {
                         $(let $A = $A::from_arg(args, cx)
                             .map_err(|e| ScriptError::argument(&name, e))?;)*
-                        (self)($($A),*).lower_result(cx, out)
+                        (func)($($A),*).lower_result(cx, out)
                     })
-                })
+                });
+                (full, plain)
             }
 
             fn signature() -> String {

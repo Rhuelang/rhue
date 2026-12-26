@@ -1134,8 +1134,9 @@ impl Engine {
         F::declare_types(&mut self.vm);
         let sig = F::signature();
         userdata::declare(type_env(&mut self.vm).declare_global(name, &sig), &sig);
-        let native = f.into_native(Rc::from(name));
-        self.vm.register_native(name, native);
+        let (native, plain) = f.into_natives(Rc::from(name));
+        let func = self.vm.host_native(name, native, plain);
+        self.vm.set_global(name, func);
     }
 
     /// Sets up userdata type `T` (running [`UserData::register`] if it hasn't

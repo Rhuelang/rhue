@@ -413,8 +413,8 @@ impl<T: UserData> TypeBuilder<'_, T> {
             crate::type_env(self.vm).declare_global_field(T::NAME, name, &sig),
             &sig,
         );
-        let native = f.into_native(Rc::from(format!("{}.{name}", T::NAME)));
-        let func = self.vm.native(name, native);
+        let (native, plain) = f.into_natives(Rc::from(format!("{}.{name}", T::NAME)));
+        let func = self.vm.host_native(name, native, plain);
         let mut cx = Context::new(self.vm);
         let table = global_table(&mut cx, T::NAME);
         let func = cx.lift(func);

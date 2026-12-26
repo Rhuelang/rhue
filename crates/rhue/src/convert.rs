@@ -733,6 +733,21 @@ pub trait FromArg: Sized {
     /// Takes this parameter's value (or values) from the arguments.
     fn from_arg(args: &mut Args<'_>, cx: &mut Context<'_>) -> Result<Self, ArgError>;
 
+    /// Whether [`from_plain`](Self::from_plain) takes every value of the right
+    /// type.
+    #[doc(hidden)]
+    fn takes_plain() -> bool {
+        false
+    }
+
+    /// The parameter from a VM value, without a context. `None` if it's not
+    /// one it takes.
+    #[doc(hidden)]
+    #[inline]
+    fn from_plain(_value: rhue_vm::Value) -> Option<Self> {
+        None
+    }
+
     /// The parameter's type in a Luau signature (`"number"`, `"...string"`).
     fn param_type() -> String;
 
@@ -761,6 +776,15 @@ impl<T: FromValue> FromArg for T {
             }
         };
         T::from_value(v, cx).map_err(|error| ArgError { index, error })
+    }
+
+    fn takes_plain() -> bool {
+        T::is_plain()
+    }
+
+    #[inline]
+    fn from_plain(value: rhue_vm::Value) -> Option<Self> {
+        T::from_raw(value)
     }
 
     fn param_type() -> String {
@@ -846,6 +870,25 @@ pub trait IntoValues {
         out.extend(self.into_values(cx));
     }
 
+    /// Whether [`into_plain`](Self::into_plain) keeps everything.
+    #[doc(hidden)]
+    fn gives_plain() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    /// The list for the VM, without a context (at most one plain value).
+    #[doc(hidden)]
+    #[inline]
+    fn into_plain(self) -> rhue_vm::Plain
+    where
+        Self: Sized,
+    {
+        rhue_vm::Plain::Nothing
+    }
+
     /// The list's types as the result of a Luau function type (`"number"`,
     /// `"(number, string)"`, `"()"`, `"...any"`).
     fn pack_type() -> String
@@ -879,6 +922,16 @@ impl<T: IntoValue> IntoValues for T {
 
     fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues) {
         out.push(self.into_value(cx));
+    }
+
+    fn gives_plain() -> bool {
+        T::is_plain()
+    }
+
+    #[inline]
+    fn into_plain(self) -> rhue_vm::Plain {
+        self.into_raw()
+            .map_or(rhue_vm::Plain::Nothing, rhue_vm::Plain::One)
     }
 
     fn pack_type() -> String {
@@ -945,6 +998,12 @@ macro_rules! tuples {
             fn push_into(self, cx: &mut Context<'_>, out: &mut HostValues) {
                 let ($($A,)*) = self;
                 $($A.push_into(cx, out);)*
+            }
+
+            // only `()`, that's no values
+            fn gives_plain() -> bool {
+                const NAMES: &[&str] = &[$(stringify!($A)),*];
+                NAMES.is_empty()
             }
 
             fn pack_type() -> String {
