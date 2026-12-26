@@ -6,10 +6,12 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.15.2] - 2026-12-26
 
-- Fix: Calling metamethods is faster, `__index` functions, `__add` and the like take about 20% less time.
+A security fix for metamethods, and calling them is faster. Update if you run scripts you don't trust next to ones you do.
+
 - Fix: A metamethod that returns more than one value doesn't overwrite the caller's other local variables anymore.
+- Fix: Calling metamethods is faster, `__index` functions, `__add` and the like take about 20% less time.
 
 ## [3.15.1] - 2026-12-25
 
