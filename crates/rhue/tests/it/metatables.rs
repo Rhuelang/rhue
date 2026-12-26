@@ -552,3 +552,37 @@ fn a_native_calling_back_through_metamethods() {
         assert_eq!(run(e, src), "4545100 45150");
     });
 }
+
+#[test]
+fn metamethods_take_any_number_of_parameters() {
+    each(|e| {
+        let out = run(
+            e,
+            "local function make(m) return setmetatable({}, m) end
+             local none = make({ __add = function() return 1 end, __index = function() return 2 end })
+             local more = make({
+                 __add = function(a, b, c, d) local e return c == nil and d == nil and e == nil end,
+                 __index = function(t, k, x) return x == nil and k end,
+                 __newindex = function(t, k, v, x) rawset(t, k, x == nil and v) end,
+             })
+             local rest = make({ __index = function(...) return select('#', ...) end })
+             local quiet = make({ __index = function() end, __len = function() return end })
+             more.y = 5
+             local a, b = none + 1, none.x
+             local c, d, f = more + 1, more.x, more.y
+             local g, h = rest.x, rest[1]
+             local i, j = quiet.x, quiet[true]
+             return a, b, c, d, f, g, h, i, j, #quiet",
+        );
+        assert_eq!(out, "1 2 true x 5 2 2 nil nil nil");
+        // one that never stops runs out of stack, and the caller goes on
+        let out = run(
+            e,
+            "local t t = setmetatable({}, { __index = function(_, k) return t[k + 1] + 0 end })
+             local a, b = 'a', 'b'
+             local ok, m = pcall(function() a = t[1] end)
+             return ok, m:find('stack overflow') ~= nil, a, b",
+        );
+        assert_eq!(out, "false true a b");
+    });
+}
