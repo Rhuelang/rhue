@@ -1,1 +1,2 @@
 - Fix: Calling metamethods is faster, `__index` functions, `__add` and the like take about 20% less time.
+- Fix: A metamethod that returns more than one value doesn't overwrite the caller's other local variables anymore.
