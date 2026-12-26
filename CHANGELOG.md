@@ -6,11 +6,13 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.15.1] - 2026-12-25
 
-- Fix: Clearing a table while looping over it doesn't skip entries anymore when a number key was set before the ones below it, like `t[2]` before `t[1]`.
-- Fix: Coroutines switch faster, so `coroutine.wrap` generators and resume loops take about 15% less time.
+Calling host functions and switching coroutines is faster, and clearing a table in a loop works in every order.
+
 - Fix: Calling a host function that only takes and returns numbers, booleans and vectors is a lot faster, about 40% less work for something like `add(a, b)`.
+- Fix: Coroutines switch faster, so `coroutine.wrap` generators and resume loops take about 15% less time.
+- Fix: Clearing a table while looping over it doesn't skip entries anymore when a number key was set before the ones below it, like `t[2]` before `t[1]`.
 
 ## [3.15.0] - 2026-12-25
 
