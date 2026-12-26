@@ -36,7 +36,8 @@ use rhue_bytecode::Op;
 use smallvec::smallvec;
 
 use crate::debug::DebugEvent;
-use crate::heap::{CoStatus, Mark, ThreadEnd, ThreadRef, ThreadState};
+use crate::few;
+use crate::heap::{CoStatus, Mark, Thread, ThreadEnd, ThreadRef, ThreadState};
 use crate::meta::MetaDest;
 use crate::{
     CANCELLED, Frame, Function, KILLED, MAX_NATIVE_DEPTH, Native, NativeCtx, NativeError, Rethrown,
@@ -197,7 +198,9 @@ impl Vm {
             return Err(Rethrown(self.stop_thrown(None)));
         }
         match outcome {
-            Ok(Ok(values)) => Ok(values.into_vec()),
+            Ok(Ok(values)) => Ok(values
+                .unwrap_or_else(|| std::mem::take(&mut self.yielded))
+                .into_vec()),
             Ok(Err(t)) => Err(Rethrown(t)),
             Err(m) => Err(Rethrown(self.throw_here(m))),
         }
@@ -267,25 +270,42 @@ impl Vm {
 
     /// Swaps the running state with thread `r`'s parked one, field by field.
     /// That's the cheap way to park the running thread into an empty slot, or
-    /// take a parked thread's state out (leaving the slot empty).
-    fn swap_state(&mut self, r: ThreadRef) {
-        let t = self.heap.thread_state_mut(r);
+    /// take a parked thread's state out (leaving the slot empty). Gives back
+    /// the thread and the heap's byte count, so a switch only looks it up once.
+    #[inline]
+    fn swap_state(&mut self, r: ThreadRef) -> (&mut Thread, &mut usize) {
+        let (thread, bytes) = self.heap.thread_and_bytes(r);
+        let t = &mut thread.state;
         std::mem::swap(&mut self.stack, &mut t.stack);
         std::mem::swap(&mut self.stack_top, &mut t.stack_top);
         self.frames.swap(&mut t.frames);
         std::mem::swap(&mut self.open_upvalues, &mut t.open_upvalues);
         std::mem::swap(&mut self.boundary, &mut t.boundary);
+        (thread, bytes)
+    }
+
+    /// What a resume gave back, for anything that wants it as a list. `None` is
+    /// a yield, whose values are still in `yielded`.
+    pub(crate) fn resumed(&mut self, special: Special, values: Option<Rets>) -> Rets {
+        values.unwrap_or_else(|| {
+            let mut values = std::mem::take(&mut self.yielded);
+            if special == Special::Resume {
+                values.insert(0, Value::Bool(true));
+            }
+            values
+        })
     }
 
     /// Runs coroutine `co` until it yields, returns or fails. The outer `Err`
     /// is a refusal (it isn't suspended), the inner one is an error raised
-    /// inside it, which also kills it.
+    /// inside it, which also kills it. `Ok(Ok(None))` is a yield, its values are
+    /// in `yielded`.
     pub(crate) fn resume_thread(
         &mut self,
         co: ThreadRef,
         args: &[Value],
         by: Resumer,
-    ) -> Result<Result<Rets, Thrown>, String> {
+    ) -> Result<Result<Option<Rets>, Thrown>, String> {
         let t = self.heap.thread(co);
         match t.status {
             // only the host knows why it stopped, and when it should go on
@@ -319,22 +339,19 @@ impl Vm {
         // thread's slot is empty while it runs, and so is the VM's state
         // between the two swaps
         let prev = self.current;
-        self.swap_state(prev);
-        self.heap.account_thread(prev);
-        self.heap.thread_mut(prev).status = CoStatus::Normal;
+        let (t, bytes) = self.swap_state(prev);
+        t.account(bytes);
+        t.status = CoStatus::Normal;
         self.resumers.push(prev);
 
-        self.swap_state(co);
-        let pending = self.heap.thread_state_mut(co).pending.take();
         self.current = co;
         self.depth += 1;
         let depth = self.depth;
-        {
-            let t = self.heap.thread_mut(co);
-            t.status = CoStatus::Running;
-            t.by_host = by == Resumer::Host;
-            t.base_depth = depth;
-        }
+        let (t, _) = self.swap_state(co);
+        t.status = CoStatus::Running;
+        t.by_host = by == Resumer::Host;
+        t.base_depth = depth;
+        let pending = t.state.pending.take();
         let outcome = stacker::maybe_grow(128 * 1024, 2 * 1024 * 1024, || {
             self.run_thread(pending, args)
         });
@@ -342,20 +359,17 @@ impl Vm {
 
         // `None` while it's only suspended
         let (result, end) = match outcome {
-            Err(t) if t.yielding => {
-                let values = std::mem::take(&mut self.yielded);
-                (Ok(values), None)
-            }
+            Err(t) if t.yielding() => (Ok(None), None),
             // marked by a native it called and returned before its next call
             // or back-edge, it still counts as killed
             Ok(_) if self.marked != 0 && self.current_mark() == Mark::Kill => {
                 (Err(self.stop_thrown(None)), Some(ThreadEnd::Killed))
             }
-            Ok(values) => (Ok(values), Some(ThreadEnd::Finished)),
+            Ok(values) => (Ok(Some(values)), Some(ThreadEnd::Finished)),
             Err(t) => {
                 let end = match () {
                     () if !t.is_kill() => ThreadEnd::Failed,
-                    () if t.error.message == CANCELLED => ThreadEnd::Cancelled,
+                    () if t.message() == CANCELLED => ThreadEnd::Cancelled,
                     () => ThreadEnd::Killed,
                 };
                 (Err(t), Some(end))
@@ -367,23 +381,24 @@ impl Vm {
                 let state = self.take_state();
                 self.keep_spare(state);
                 self.heap.thread_state_mut(co).thens.clear();
-                self.heap.account_thread(co);
+                let (t, bytes) = self.heap.thread_and_bytes(co);
+                t.account(bytes);
                 self.finish_thread(co, end);
             }
             None => {
                 // it might stay parked for good, and spares hold closures
                 self.frames.trim_spares(&self.placeholder);
-                self.swap_state(co);
-                self.heap.thread_state_mut(co).pending = self.yield_dest.take();
-                self.heap.account_thread(co);
-                self.heap.thread_mut(co).status = CoStatus::Suspended;
+                let dest = self.yield_dest.take();
+                let (t, bytes) = self.swap_state(co);
+                t.state.pending = dest;
+                t.account(bytes);
+                t.status = CoStatus::Suspended;
             }
         }
 
         self.resumers.pop();
-        self.swap_state(prev);
         self.current = prev;
-        self.heap.thread_mut(prev).status = CoStatus::Running;
+        self.swap_state(prev).0.status = CoStatus::Running;
         Ok(result)
     }
 
@@ -469,7 +484,8 @@ impl Vm {
             return self.raise_parked(f, call, value);
         }
         match self.resume_in(&mut f, pc, special, co, &[], Resumer::Outer, call) {
-            Ok(mut values) => {
+            Ok(values) => {
+                let mut values = self.resumed(special, values);
                 if call.catch != Catch::None {
                     values.insert(0, Value::Bool(true));
                 }
@@ -485,14 +501,14 @@ impl Vm {
                 self.run(f, if call.want.is_none() { end } else { 0 })
             }
             // it paused again
-            Err(t) if t.yielding => {
+            Err(t) if t.yielding() => {
                 if let Some(inside) = &mut self.heap.thread_mut(self.current).inside {
                     inside.meta = meta;
                 }
                 self.frames.push(f);
                 Err(t)
             }
-            Err(t) if !t.catchable => Err(t),
+            Err(t) if !t.catchable() => Err(t),
             Err(t) => self.land(f, call, t),
         }
     }
@@ -517,9 +533,9 @@ impl Vm {
             catch => {
                 let values = if catch == Catch::Xpcall {
                     let handler = self.stack[parked.slot];
-                    self.run_handler(&mut f, handler, thrown.value)?
+                    self.run_handler(&mut f, handler, thrown.value())?
                 } else {
-                    smallvec![Value::Bool(false), thrown.value]
+                    smallvec![Value::Bool(false), thrown.value()]
                 };
                 let end = self.place_results(parked.slot, &values, parked.want);
                 if parked.want.is_none() {
@@ -544,7 +560,7 @@ impl Vm {
             self.stop_at_pause(f, pc)?;
             return Err(self.throw(f, pc, m));
         }
-        self.yielded = Rets::from_slice(&self.stack[func_slot + 1..func_slot + 1 + nargs]);
+        self.yielded = few(&self.stack[func_slot + 1..func_slot + 1 + nargs]);
         self.yield_dest = Some(Pending::Call(Parked {
             slot: func_slot,
             want,
@@ -727,13 +743,13 @@ impl Vm {
         slot: usize,
         nargs: usize,
         call: Parked,
-    ) -> Result<Rets, Thrown> {
+    ) -> Result<Option<Rets>, Thrown> {
         let args = &self.stack[slot + 1..slot + 1 + nargs];
         let (co, args) = match special {
-            Special::Wrapped => (bound, Rets::from_slice(args)),
+            Special::Wrapped => (bound, few(args)),
             _ => (
                 args.first().copied().unwrap_or(Value::Nil),
-                Rets::from_slice(args.get(1..).unwrap_or(&[])),
+                few(args.get(1..).unwrap_or(&[])),
             ),
         };
         let Value::Thread(co) = co else {
@@ -756,7 +772,7 @@ impl Vm {
         slot: usize,
         nargs: usize,
         call: Parked,
-    ) -> Result<Rets, Thrown> {
+    ) -> Result<Option<Rets>, Thrown> {
         self.resume_from(f, pc, special, bound, slot, nargs, call)
     }
 
@@ -773,7 +789,7 @@ impl Vm {
         args: &[Value],
         by: Resumer,
         call: Parked,
-    ) -> Result<Rets, Thrown> {
+    ) -> Result<Option<Rets>, Thrown> {
         // the caller waits in `frames` (now part of its thread's state), where
         // the collector and tracebacks can see it
         self.park(f);
@@ -814,10 +830,10 @@ impl Vm {
     ) -> Result<Rets, Thrown> {
         let args = &self.stack[slot + 1..slot + 1 + nargs];
         let (co, args) = match special {
-            Special::Wrapped => (bound, Rets::from_slice(args)),
+            Special::Wrapped => (bound, few(args)),
             _ => (
                 args.first().copied().unwrap_or(Value::Nil),
-                Rets::from_slice(args.get(1..).unwrap_or(&[])),
+                few(args.get(1..).unwrap_or(&[])),
             ),
         };
         let Value::Thread(co) = co else {
@@ -828,32 +844,36 @@ impl Vm {
         if self.current_mark() == Mark::Kill {
             return Err(self.stop_thrown(None));
         }
-        self.finish_resume(special, outcome)
-            .map_err(|e| e.unwrap_or_else(|m| self.throw_here(m)))
+        let values = self
+            .finish_resume(special, outcome)
+            .map_err(|e| e.unwrap_or_else(|m| self.throw_here(m)))?;
+        Ok(self.resumed(special, values))
     }
 
     /// `resume` reports the outcome as `true, ...` / `false, error`, a `wrap`
     /// function returns the values or raises the error. Errors scripts can't
-    /// catch always propagate. `Err(Err(m))` is a message to raise at the call
-    /// site.
+    /// catch always propagate. `None` is still a yield, whoever takes the values
+    /// adds the `true` ([`resumed`](Self::resumed)). `Err(Err(m))` is a message
+    /// to raise at the call site.
     fn finish_resume(
         &mut self,
         special: Special,
-        outcome: Result<Result<Rets, Thrown>, String>,
-    ) -> Result<Rets, Result<Thrown, String>> {
+        outcome: Result<Result<Option<Rets>, Thrown>, String>,
+    ) -> Result<Option<Rets>, Result<Thrown, String>> {
         match (special, outcome) {
+            (_, Ok(Ok(None))) => Ok(None),
             (Special::Wrapped, Ok(Ok(values))) => Ok(values),
             (Special::Wrapped, Err(m)) => Err(Err(m)),
-            (_, Ok(Ok(mut values))) => {
+            (_, Ok(Ok(Some(mut values)))) => {
                 values.insert(0, Value::Bool(true));
-                Ok(values)
+                Ok(Some(values))
             }
-            (_, Err(m)) => Ok(smallvec![Value::Bool(false), self.string(&m)]),
+            (_, Err(m)) => Ok(Some(smallvec![Value::Bool(false), self.string(&m)])),
             // a killed coroutine is just dead to whoever resumed it
-            (Special::Wrapped, Ok(Err(t))) if t.is_kill() => Err(Err(t.error.message)),
+            (Special::Wrapped, Ok(Err(t))) if t.is_kill() => Err(Err(t.into_error().message)),
             (Special::Wrapped, Ok(Err(t))) => Err(Ok(t)),
-            (_, Ok(Err(t))) if t.catchable || t.is_kill() => {
-                Ok(smallvec![Value::Bool(false), t.value])
+            (_, Ok(Err(t))) if t.catchable() || t.is_kill() => {
+                Ok(Some(smallvec![Value::Bool(false), t.value()]))
             }
             (_, Ok(Err(t))) => Err(Ok(t)),
         }
@@ -1014,8 +1034,8 @@ impl Vm {
             Some((f, pc)) => self.throw(f, pc, m.into()),
             None => self.throw_here(m.into()),
         };
-        t.catchable = false;
-        t.value = Value::String(self.heap.intern(m));
+        t.make_uncatchable();
+        t.set_value(Value::String(self.heap.intern(m)));
         self.drain_slice();
         t
     }
@@ -1029,8 +1049,8 @@ impl Vm {
             _ => KILLED,
         };
         let mut t = self.throw_here(m.into());
-        t.catchable = false;
-        t.value = Value::String(self.heap.intern(m));
+        t.make_uncatchable();
+        t.set_value(Value::String(self.heap.intern(m)));
         t
     }
 

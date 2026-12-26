@@ -129,7 +129,7 @@ impl Vm {
         if let Err(thrown) = stopped {
             // a coroutine only yields from the depth it got resumed at, and
             // there's a native in between
-            debug_assert!(!thrown.yielding, "a yield out of a builtin's callback");
+            debug_assert!(!thrown.yielding(), "a yield out of a builtin's callback");
             self.raised(&mut f, &mut top, thrown).map_err(rethrow)?;
         }
         let values = self.run(f, top).map_err(rethrow)?;

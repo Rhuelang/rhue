@@ -171,6 +171,17 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Updates the bytes counted for it (and in `total`, the heap's) after its
+    /// state changed in place, what [`Heap::park_thread`] does for a new state.
+    #[inline]
+    pub(crate) fn account(&mut self, total: &mut usize) {
+        let bytes = THREAD_BYTES + self.state.stack.capacity() * 16;
+        if bytes != self.bytes {
+            *total = (*total + bytes).saturating_sub(self.bytes);
+            self.bytes = bytes;
+        }
+    }
+
     pub fn status(&self) -> CoStatus {
         self.status
     }
@@ -1264,14 +1275,14 @@ impl Heap {
         &mut self.threads.get_mut(r.index, r.generation, "thread").state
     }
 
-    /// Updates the bytes counted for thread `r` after its state changed in
-    /// place (what [`park_thread`](Self::park_thread) does for a new state).
-    pub(crate) fn account_thread(&mut self, r: ThreadRef) {
-        let t = self.threads.get_mut(r.index, r.generation, "thread");
-        let bytes = THREAD_BYTES + t.state.stack.capacity() * 16;
-        let before = t.bytes;
-        t.bytes = bytes;
-        self.bytes = (self.bytes + bytes).saturating_sub(before);
+    /// Thread `r` and the bytes counted for the whole heap, for
+    /// [`Thread::account`].
+    #[inline]
+    pub(crate) fn thread_and_bytes(&mut self, r: ThreadRef) -> (&mut Thread, &mut usize) {
+        (
+            self.threads.get_mut(r.index, r.generation, "thread"),
+            &mut self.bytes,
+        )
     }
 
     /// Takes a thread's state out to run it.

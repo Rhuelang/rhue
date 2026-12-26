@@ -284,17 +284,17 @@ pub struct Rethrown(Thrown);
 impl Rethrown {
     /// The value `pcall` would see.
     pub fn value(&self) -> Value {
-        self.0.value
+        self.0.value()
     }
 
     /// The host-facing error, with its traceback.
     pub fn error(&self) -> &RuntimeError {
-        &self.0.error
+        self.0.error()
     }
 
     /// `false` for errors scripts can't catch (the instruction limit).
     pub fn catchable(&self) -> bool {
-        self.0.catchable
+        self.0.catchable()
     }
 
     /// Whether this is a thread being killed or cancelled (see
@@ -740,45 +740,80 @@ impl FrameData {
     }
 }
 
-/// A raised error on its way up the stack.
+/// Something on its way up the stack: a raised error, or `None` for a
+/// `coroutine.yield` suspending the running coroutine (that passes through to
+/// the coroutine's base dispatch loop). One pointer, so calls that don't fail
+/// hand back next to nothing and a yield doesn't build anything.
 #[derive(Clone, Debug, PartialEq)]
-struct Thrown {
+struct Thrown(Option<Box<Raised>>);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Raised {
     error: RuntimeError,
     /// The Lua value `pcall` hands back.
     value: Value,
     /// Instruction-limit errors can't be caught by scripts.
     catchable: bool,
-    /// Not an error, `coroutine.yield` suspending the running coroutine (it
-    /// passes through to the coroutine's base dispatch loop).
-    yielding: bool,
 }
 
 impl Thrown {
-    /// A thread being killed or cancelled, which stops at the thread's edge.
-    fn is_kill(&self) -> bool {
-        !self.catchable
-            && !self.yielding
-            && (self.error.message == KILLED || self.error.message == CANCELLED)
+    fn new(error: RuntimeError, value: Value, catchable: bool) -> Thrown {
+        Thrown(Some(Box::new(Raised {
+            error,
+            value,
+            catchable,
+        })))
     }
 
     fn yield_signal() -> Thrown {
-        thread_local! {
-            // made once, a yield happens on every generator step
-            static SOURCE: Rc<SourceFile> = SourceFile::new("[yield]", "");
+        Thrown(None)
+    }
+
+    fn yielding(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Whether `pcall` stops it. Nothing catches a yield.
+    fn catchable(&self) -> bool {
+        self.0.as_ref().is_some_and(|r| r.catchable)
+    }
+
+    fn make_uncatchable(&mut self) {
+        if let Some(r) = &mut self.0 {
+            r.catchable = false;
         }
-        // never shown, `run` and `resume_thread` catch it by `yielding`.
-        // nothing here allocates, yields happen a lot
-        Thrown {
-            error: RuntimeError {
-                message: String::new(),
-                span: Span::default(),
-                source: SOURCE.with(Rc::clone),
-                traceback: Vec::new(),
-            },
-            value: Value::Nil,
-            catchable: false,
-            yielding: true,
+    }
+
+    fn value(&self) -> Value {
+        self.0.as_ref().map_or(Value::Nil, |r| r.value)
+    }
+
+    fn set_value(&mut self, value: Value) {
+        if let Some(r) = &mut self.0 {
+            r.value = value;
         }
+    }
+
+    fn message(&self) -> &str {
+        self.0.as_ref().map_or("", |r| &r.error.message)
+    }
+
+    /// Only for errors. A yield stops at `resume_thread`, before anything looks
+    /// at what it is.
+    fn error(&self) -> &RuntimeError {
+        &self.0.as_ref().expect("a yield isn't an error").error
+    }
+
+    /// Same.
+    fn into_error(self) -> RuntimeError {
+        self.0.expect("a yield isn't an error").error
+    }
+
+    /// A thread being killed or cancelled, which stops at the thread's edge.
+    fn is_kill(&self) -> bool {
+        self.0.as_ref().is_some_and(|r| {
+            !r.catchable && (r.error.message == KILLED || r.error.message == CANCELLED)
+        })
     }
 }
 
@@ -1304,7 +1339,8 @@ pub struct Vm {
     /// back, nested metamethods, resumes). A coroutine can only yield from the
     /// depth it was resumed at.
     depth: usize,
-    /// The values a `yield` passes out, on their way to `resume`.
+    /// The values a `yield` passes out, on their way to `resume`. Whatever's
+    /// left here after that is stale.
     yielded: Rets,
     /// Where the suspended `yield` call's results go, or where a paused
     /// thread picks up again.
@@ -1356,6 +1392,16 @@ pub(crate) const REG_WINDOW: usize = 256 + 8;
 
 /// A native's arguments, copied off the stack (inline for up to 8).
 type ArgBuf = SmallVec<[Value; 8]>;
+
+/// `values` in a list. None or one (nearly always) skip the `memcpy`.
+#[inline]
+fn few(values: &[Value]) -> Rets {
+    match values {
+        [] => Rets::new(),
+        [v] => Rets::from_buf_and_len([*v, Value::Nil, Value::Nil], 1),
+        _ => Rets::from_slice(values),
+    }
+}
 
 /// Whether closure `last` captured what a new closure of the same prototype,
 /// made under `parent` with registers `regs`, would: the same shared cells, and
@@ -1669,7 +1715,7 @@ impl Vm {
     #[inline(never)]
     fn out_of_memory(&mut self, f: &Frame, pc: usize) -> Thrown {
         let mut t = self.throw(f, pc, OUT_OF_MEMORY.to_string());
-        t.catchable = false;
+        t.make_uncatchable();
         t
     }
 
@@ -2561,7 +2607,7 @@ impl Vm {
     fn call_top(&mut self, func: Value, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         self.call_top_thrown(func, args)
             .map(Rets::into_vec)
-            .map_err(|t| t.error)
+            .map_err(Thrown::into_error)
     }
 
     fn call_top_thrown(&mut self, func: Value, args: &[Value]) -> Result<Rets, Thrown> {
@@ -2654,7 +2700,7 @@ impl Vm {
                         values.insert(0, Value::Bool(true));
                         Ok(values)
                     }
-                    Err(t) if t.catchable => Ok(smallvec![Value::Bool(false), t.value]),
+                    Err(t) if t.catchable() => Ok(smallvec![Value::Bool(false), t.value()]),
                     Err(t) => Err(t),
                 }
             }
@@ -3109,33 +3155,19 @@ impl Vm {
             NativeError::Rethrow(r) => r.0,
             NativeError::OutOfMemory => {
                 error.message = OUT_OF_MEMORY.to_string();
-                Thrown {
-                    value: Value::String(self.heap.intern(OUT_OF_MEMORY)),
-                    error,
-                    catchable: false,
-                    yielding: false,
-                }
+                let value = Value::String(self.heap.intern(OUT_OF_MEMORY));
+                Thrown::new(error, value, false)
             }
             NativeError::Uncatchable(m) => {
                 let value = Value::String(self.heap.intern(&m));
                 error.message = m;
-                Thrown {
-                    value,
-                    error,
-                    catchable: false,
-                    yielding: false,
-                }
+                Thrown::new(error, value, false)
             }
             NativeError::Message(m) => {
                 self.spend_bytes(m.len());
                 let text = positioned(&error, &m);
                 error.message = m;
-                Thrown {
-                    value: Value::String(self.heap.intern_owned(text)),
-                    error,
-                    catchable: true,
-                    yielding: false,
-                }
+                Thrown::new(error, Value::String(self.heap.intern_owned(text)), true)
             }
             NativeError::Raise { value, level } => {
                 if let Value::String(s) = value {
@@ -3164,12 +3196,7 @@ impl Vm {
                     }
                     v => v,
                 };
-                Thrown {
-                    error,
-                    value,
-                    catchable: true,
-                    yielding: false,
-                }
+                Thrown::new(error, value, true)
             }
         }
     }
@@ -3223,7 +3250,7 @@ impl Vm {
     ) -> Result<(), Thrown> {
         if self.interrupt.flag.swap(false, Ordering::AcqRel) {
             let mut t = self.throw(f, pc, INTERRUPTED.into());
-            t.catchable = false;
+            t.make_uncatchable();
             return Err(t);
         }
         if self.current_mark() == heap::Mark::Kill {
@@ -3341,7 +3368,7 @@ impl Vm {
     fn limit_reached(&mut self, f: &Frame, pc: usize) -> Thrown {
         let message = limit_message(self.instruction_limit);
         let mut t = self.throw(f, pc, message);
-        t.catchable = false;
+        t.make_uncatchable();
         t
     }
 
@@ -3434,6 +3461,34 @@ impl Vm {
         dest + n
     }
 
+    /// [`place_results`](Self::place_results) for what a coroutine just
+    /// yielded, after a `true` if it was `coroutine.resume` that asked.
+    fn place_yielded(&mut self, dest: usize, ok: bool, want: Option<usize>) -> usize {
+        let skip = usize::from(ok);
+        // `for v in gen` and `local ok, v = coroutine.resume(co)`
+        if want == Some(1 + skip) && self.yielded.len() == 1 {
+            self.ensure_stack(dest + 1 + skip);
+            if ok {
+                self.stack[dest] = Value::Bool(true);
+            }
+            self.stack[dest + skip] = self.yielded[0];
+            return dest + 1 + skip;
+        }
+        let n = want.unwrap_or(self.yielded.len() + skip);
+        self.ensure_stack(dest + n);
+        for i in 0..n {
+            self.stack[dest + i] = if i < skip {
+                Value::Bool(true)
+            } else {
+                self.yielded.get(i - skip).copied().unwrap_or(Value::Nil)
+            };
+        }
+        if self.yielded.spilled() {
+            self.yielded = Rets::new();
+        }
+        dest + n
+    }
+
     fn index(&self, obj: Value, key: Value) -> Result<Value, String> {
         match obj {
             Value::Table(t) => Ok(self.heap.table(t).get(key)),
@@ -3489,7 +3544,7 @@ impl Vm {
                 }
                 Ok(None) => {}
                 // a coroutine suspends, its frame waits for the next resume
-                Err(thrown) if thrown.yielding => {
+                Err(thrown) if thrown.yielding() => {
                     // a pause starts its instruction over, which might read top
                     if let Some(coroutine::Pending::At { top: t, .. }) = &mut self.yield_dest {
                         *t = top;
@@ -3517,7 +3572,7 @@ impl Vm {
     /// `f` raised an error. `Ok` if a `pcall` in this run caught it, and `f` is
     /// where to carry on.
     fn raised(&mut self, f: &mut Frame, top: &mut usize, thrown: Thrown) -> Result<(), Thrown> {
-        if thrown.catchable {
+        if thrown.catchable() {
             return self.unwind(f, top, thrown);
         }
         let base = self
@@ -3554,9 +3609,9 @@ impl Vm {
                 self.leave(f);
                 let values = if xpcall {
                     let handler = self.stack[dest];
-                    self.run_handler(f, handler, thrown.value)?
+                    self.run_handler(f, handler, thrown.value())?
                 } else {
-                    smallvec![Value::Bool(false), thrown.value]
+                    smallvec![Value::Bool(false), thrown.value()]
                 };
                 let end = self.place_results(dest, &values, want);
                 if want.is_none() {
@@ -3649,8 +3704,10 @@ impl Vm {
                     want,
                     catch: coroutine::Catch::None,
                 };
-                let results = self.resume_from(f, pc, special, bound, func_slot, nargs, call)?;
-                let end = self.place_results(func_slot, &results, want);
+                let end = match self.resume_from(f, pc, special, bound, func_slot, nargs, call)? {
+                    Some(results) => self.place_results(func_slot, &results, want),
+                    None => self.place_yielded(func_slot, special == Special::Resume, want),
+                };
                 if want.is_none() {
                     *top = end;
                 }
@@ -3911,7 +3968,7 @@ impl Vm {
                 }) => match self.check_yield() {
                     Ok(()) => {
                         let args = &self.stack[target_slot + 1..target_slot + 1 + nargs];
-                        self.yielded = Rets::from_slice(args);
+                        self.yielded = few(args);
                         self.yield_dest = Some(coroutine::Pending::Call(coroutine::Parked {
                             slot: func_slot,
                             want,
@@ -3981,12 +4038,13 @@ impl Vm {
                         catch,
                     };
                     match self.resume_caught(f, pc, special, bound, target_slot, nargs, call) {
-                        Ok(mut values) => {
+                        Ok(values) => {
+                            let mut values = self.resumed(special, values);
                             values.insert(0, Value::Bool(true));
                             finish(self, &values, top);
                             return Ok(());
                         }
-                        Err(t) if t.yielding => return Err(t),
+                        Err(t) if t.yielding() => return Err(t),
                         Err(t) => t,
                     }
                 }
@@ -4011,18 +4069,18 @@ impl Vm {
                 let msg = format!("attempt to call a {} value", other.type_name());
                 let v = self.string(&msg);
                 let mut t = self.throw(f, pc, msg);
-                t.value = v;
+                t.set_value(v);
                 t
             }
         };
-        if !caught.catchable {
+        if !caught.catchable() {
             return Err(caught);
         }
         let values = if catch == coroutine::Catch::Xpcall {
             let handler = self.stack[func_slot];
-            self.run_handler(f, handler, caught.value)?
+            self.run_handler(f, handler, caught.value())?
         } else {
-            smallvec![Value::Bool(false), caught.value]
+            smallvec![Value::Bool(false), caught.value()]
         };
         finish(self, &values, top);
         Ok(())
@@ -4038,7 +4096,7 @@ impl Vm {
         let mut out = smallvec![Value::Bool(false)];
         match result {
             Ok(values) => out.extend(values),
-            Err(t) if t.catchable => out.push(t.value),
+            Err(t) if t.catchable() => out.push(t.value()),
             Err(t) => return Err(t),
         }
         Ok(out)

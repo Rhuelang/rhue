@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - Fix: Clearing a table while looping over it doesn't skip entries anymore when a number key was set before the ones below it, like `t[2]` before `t[1]`.
+- Fix: Coroutines switch faster, so `coroutine.wrap` generators and resume loops take about 15% less time.
 - Fix: Calling a host function that only takes and returns numbers, booleans and vectors is a lot faster, about 40% less work for something like `add(a, b)`.
 
 ## [3.15.0] - 2026-12-25

@@ -240,7 +240,7 @@ impl Vm {
         let mut top = 0;
         if let Err(t) = self.call(f, pc, slot, n, Some(want), &mut top, false) {
             // a `wrap` function whose coroutine paused, it delivers later
-            if t.yielding
+            if t.yielding()
                 && let Some(Pending::Inside(_)) = self.yield_dest
                 && let Some(inside) = &mut self.heap.thread_mut(self.current).inside
             {
