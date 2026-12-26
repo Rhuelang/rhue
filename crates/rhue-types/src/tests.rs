@@ -733,3 +733,32 @@ fn pathological_types_terminate() {
         .collect();
     strict(&format!("{decls}local r = {chain}"));
 }
+
+#[test]
+fn builtin_constants_are_read_only() {
+    for (field, value) in [
+        ("math.pi", "3"),
+        ("math.huge", "1"),
+        ("utf8.charpattern", "'.'"),
+        ("vector.zero", "vector.one"),
+        ("vector.one", "vector.zero"),
+    ] {
+        let (lib, name) = field.split_once('.').unwrap();
+        let want = [format!("Property '{name}' is read-only")];
+        for src in [
+            format!("{field} = {value}"),
+            format!("{lib}['{name}'] = {value}"),
+            format!("local lib = {lib} lib.{name} = {value}"),
+            format!("local a a, {field} = 1, {value}"),
+            format!("{field} = nil"),
+        ] {
+            assert_eq!(strict(&src), want, "{src}");
+            assert_eq!(nonstrict(&src), want, "{src}");
+        }
+    }
+    err("math.pi += 1", &["Property 'pi' is read-only"]);
+    err("function math.pi() end", &["Property 'pi' is read-only"]);
+    ok("local a: number, b: number = math.pi, math.huge
+        local c: vector, d: string = vector.zero + vector.one, utf8.charpattern
+        local lib: {read pi: number} = math");
+}
