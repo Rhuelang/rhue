@@ -748,13 +748,16 @@ fn builtin_constants_are_read_only() {
         for src in [
             format!("{field} = {value}"),
             format!("{lib}['{name}'] = {value}"),
-            format!("local lib = {lib} lib.{name} = {value}"),
             format!("local a a, {field} = 1, {value}"),
             format!("{field} = nil"),
         ] {
             assert_eq!(strict(&src), want, "{src}");
             assert_eq!(nonstrict(&src), want, "{src}");
         }
+        // nonstrict makes the local `any`, so only strict can see through it
+        let src = format!("local lib = {lib} lib.{name} = {value}");
+        assert_eq!(strict(&src), want, "{src}");
+        assert_eq!(nonstrict(&src), [""; 0], "{src}");
     }
     err("math.pi += 1", &["Property 'pi' is read-only"]);
     err("function math.pi() end", &["Property 'pi' is read-only"]);
