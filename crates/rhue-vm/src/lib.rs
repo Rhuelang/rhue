@@ -5174,6 +5174,12 @@ impl Vm {
                         // below them, so a forward copy never overwrites one
                         // that hasn't been read
                         let ret_to = f.ret_to();
+                        // no more than the caller wants, right after a
+                        // metamethod's one are the caller's own registers
+                        let end = match f.ret_want() {
+                            Some(want) => end.min(a + want),
+                            None => end,
+                        };
                         let mut dest = ret_to;
                         let count = end - a + f.protected as usize;
                         if f.protected {

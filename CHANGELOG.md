@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - Fix: Calling metamethods is faster, `__index` functions, `__add` and the like take about 20% less time.
+- Fix: A metamethod that returns more than one value doesn't overwrite the caller's other local variables anymore.
 
 ## [3.15.1] - 2026-12-25
 

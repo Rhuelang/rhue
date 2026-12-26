@@ -586,3 +586,50 @@ fn metamethods_take_any_number_of_parameters() {
         assert_eq!(out, "false true a b");
     });
 }
+
+#[test]
+fn a_metamethods_extra_results_go_nowhere() {
+    // only the first one counts, the rest used to land in the locals after it
+    each(|e| {
+        let out = run(
+            e,
+            "local m = {}
+             local function extra() return 1, 2, 3, 4, 5, 6 end
+             local calls = {
+                 __index = extra, __add = extra, __len = extra, __unm = extra, __concat = extra,
+                 __eq = extra, __lt = extra, __newindex = extra,
+             }
+             for name, f in calls do m[name] = f end
+             local t, u = setmetatable({}, m), setmetatable({}, m)
+             local got = {}
+             local function check(name, a, b, c)
+                 if a ~= 1 or b ~= 'b' or c ~= 'c' then table.insert(got, `{name}: {a} {b} {c}`) end
+             end
+             local function all(how)
+                 local a, b, c = 0, 'b', 'c'
+                 a = t.foo check(how .. ' index', a, b, c)
+                 a = t[1] check(how .. ' index', a, b, c)
+                 a = t + u check(how .. ' add', a, b, c)
+                 a = #t check(how .. ' len', a, b, c)
+                 a = -t check(how .. ' unm', a, b, c)
+                 a = t .. u check(how .. ' concat', a, b, c)
+                 a = 1
+                 if t == u then check(how .. ' eq', a, b, c) end
+                 if t < u then check(how .. ' lt', a, b, c) end
+                 t.foo = 2 check(how .. ' newindex', a, b, c)
+             end
+             all('plain')
+             local function wrap(f) for name in calls do m[name] = f end end
+             -- through a tail call, a yield and a native
+             wrap(function() return extra() end) all('tail')
+             wrap(function() return table.unpack({ 1, 2, 3, 4 }) end) all('native tail')
+             wrap(function(...) return 1, 2, 3, 4 end) all('variadic')
+             wrap(function() coroutine.yield() return 1, 2, 3, 4 end)
+             local co = coroutine.create(function() all('yield') return 'done' end)
+             local ok, last
+             repeat ok, last = coroutine.resume(co) assert(ok, last) until last == 'done'
+             return #got, table.concat(got, ', ')",
+        );
+        assert_eq!(out, "0 ");
+    });
+}
