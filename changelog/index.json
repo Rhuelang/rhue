@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.15.2.md",
+      "tag": "3.15.2",
+      "title": "Metamethod fix, and faster ones",
+      "version": "3.15.2",
+      "date": "2026-12-26"
+    },
+    {
       "file": "v3.15.1.md",
       "tag": "3.15.1",
       "title": "Faster host calls and coroutines",
