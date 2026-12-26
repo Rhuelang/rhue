@@ -2873,11 +2873,24 @@ impl Vm {
     /// about it (no `pcall`, no metamethod), in the next spare frame. That one
     /// already has the callee's `cl`. `false` when the stack's full.
     #[inline]
+    fn push_plain(
+        &mut self,
+        f: &mut Frame,
+        callee: FnRef,
+        func_slot: usize,
+        nargs: usize,
+        ret_want: u32,
+    ) -> bool {
+        self.push_plain_here(f, callee, func_slot, nargs, ret_want)
+    }
+
+    /// [`push_plain`](Self::push_plain), but always inlined.
+    #[inline(always)]
     #[expect(
         clippy::cast_possible_truncation,
         reason = "stack slots stay far under u32, the stack is capped"
     )]
-    fn push_plain(
+    fn push_plain_here(
         &mut self,
         f: &mut Frame,
         callee: FnRef,
@@ -4229,7 +4242,7 @@ impl Vm {
                 return Ok(());
             }
         }
-        self.index_meta(f, at, global, Value::String(field), dest)
+        self.index_meta(f, at, global, Value::String(field), dest, false)
     }
 
     /// Runs `f` until it returns from the frame `run` started with. There are
@@ -4481,9 +4494,9 @@ impl Vm {
                 // a table read that missed on a table with a metatable has to
                 // go through `__index`
                 macro_rules! index_slow {
-                    ($obj:expr, $key:expr) => {{
+                    ($obj:expr, $key:expr, $missed:expr) => {{
                         sync!();
-                        self.index_meta(f, at, $obj, $key, base + a)?;
+                        self.index_meta(f, at, $obj, $key, base + a, $missed)?;
                         gc!();
                         continue 'frame;
                     }};
@@ -4796,11 +4809,11 @@ impl Vm {
                                 let table = self.heap.table(t);
                                 let v = table.get(key);
                                 if v.is_nil() && table.meta().is_some() {
-                                    index_slow!(obj, key);
+                                    index_slow!(obj, key, true);
                                 }
                                 regs!()[a] = v;
                             }
-                            _ => index_slow!(obj, key),
+                            _ => index_slow!(obj, key, false),
                         }
                     }
                     Op::GetField => {
@@ -4822,12 +4835,12 @@ impl Vm {
                                 {
                                     match meta::class_lookup(&self.heap, &self.events, m, s, hint) {
                                         Some(found) => v = found,
-                                        None => index_slow!(obj, key),
+                                        None => index_slow!(obj, key, true),
                                     }
                                 }
                                 regs!()[a] = v;
                             }
-                            _ => index_slow!(obj, key),
+                            _ => index_slow!(obj, key, false),
                         }
                     }
                     Op::SetTable => {
@@ -4915,7 +4928,7 @@ impl Vm {
                                 } else {
                                     sync!();
                                     self.stack[base + a + 1] = obj;
-                                    self.index_meta(f, at, obj, key, base + a)?;
+                                    self.index_meta(f, at, obj, key, base + a, true)?;
                                     gc!();
                                     continue 'frame;
                                 }
@@ -4932,7 +4945,7 @@ impl Vm {
                                     None => {
                                         sync!();
                                         self.stack[base + a + 1] = obj;
-                                        self.index_meta(f, at, obj, key, base + a)?;
+                                        self.index_meta(f, at, obj, key, base + a, false)?;
                                         gc!();
                                         continue 'frame;
                                     }
@@ -4941,7 +4954,7 @@ impl Vm {
                             _ => {
                                 sync!();
                                 self.stack[base + a + 1] = obj;
-                                self.index_meta(f, at, obj, key, base + a)?;
+                                self.index_meta(f, at, obj, key, base + a, false)?;
                                 gc!();
                                 continue 'frame;
                             }

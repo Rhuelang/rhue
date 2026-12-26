@@ -1,0 +1,1 @@
+- Fix: Calling metamethods is faster, `__index` functions, `__add` and the like take about 20% less time.

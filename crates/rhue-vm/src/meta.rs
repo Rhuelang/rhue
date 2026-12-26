@@ -15,11 +15,12 @@
 //! (and metamethods reached from natives) still run nested.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 
 use crate::coroutine::Pending;
-use crate::heap::{StrRef, TableRef};
+use crate::heap::{Function, StrRef, TableRef};
 use crate::{Frame, MAX_NATIVE_DEPTH, Rets, Thrown, Value, Vm, arith_values, compare};
 
 /// Where a metamethod's result goes.
@@ -167,7 +168,20 @@ impl Vm {
     }
 
     /// `v`'s metamethod for `e`, or nil.
+    #[inline(always)]
     pub(crate) fn metamethod(&self, v: Value, e: Event) -> Value {
+        // nearly always a table, the rest can stay out of line
+        if let Value::Table(t) = v {
+            return match self.heap.table(t).meta() {
+                Some(m) => self.heap.table(m).get_str(self.events.get(e)),
+                None => Value::Nil,
+            };
+        }
+        self.metamethod_slow(v, e)
+    }
+
+    #[inline(never)]
+    fn metamethod_slow(&self, v: Value, e: Event) -> Value {
         match self.metatable_of(v) {
             Some(m) => self.heap.table(m).get_str(self.events.get(e)),
             None => Value::Nil,
@@ -233,8 +247,36 @@ impl Vm {
         if !self.ensure_stack(slot + 1 + n) {
             return Err(self.throw(f, pc, "stack overflow".into()));
         }
-        self.stack[slot] = h;
-        self.stack[slot + 1..slot + 1 + n].copy_from_slice(args);
+        // one by one, that's quicker than a `memcpy` this small
+        let window = &mut self.stack[slot..slot + 1 + n];
+        window[0] = h;
+        for (to, v) in window[1..].iter_mut().zip(args) {
+            *to = *v;
+        }
+        // the way `CALL` starts a function, and `RETURN` hands the result
+        // over. it goes right where the instruction wants it
+        if let Value::Function(callee) = h
+            && let Function::Lua(cl) = self.heap.function(callee)
+            && !cl.proto.is_vararg
+            && let Some(spare) = self.frames.next()
+        {
+            if !Rc::ptr_eq(&spare.cl, cl) {
+                crate::frames::set_closure(spare, cl);
+            }
+            let want = u32::from(dest != MetaDest::Discard);
+            if !self.push_plain_here(f, callee, slot, n, want) {
+                return Err(self.throw(f, pc, "stack overflow".into()));
+            }
+            match dest {
+                MetaDest::Reg(r) => f.ret_to = r as u32,
+                MetaDest::Cond(expect) => {
+                    f.after = crate::After::Cond(expect);
+                    f.plain = false;
+                }
+                MetaDest::Discard => {}
+            }
+            return Ok(());
+        }
         let frames = self.frames.len();
         let want = if dest == MetaDest::Discard { 0 } else { 1 };
         let mut top = 0;
@@ -273,6 +315,8 @@ impl Vm {
 
     /// `obj[key]` with `__index`, for `GETTABLE`, `GETFIELD` and `SELF`. The
     /// value goes to `dest` (now, or when an `__index` function returns).
+    /// `missed` is whether the caller looked in `obj` (a table) already and
+    /// didn't find anything.
     #[inline(never)]
     pub(crate) fn index_meta(
         &mut self,
@@ -281,19 +325,23 @@ impl Vm {
         obj: Value,
         key: Value,
         dest: usize,
+        missed: bool,
     ) -> Result<(), Thrown> {
         let found = |vm: &mut Vm, v: Value| {
             vm.stack[dest] = v;
             Ok(())
         };
         let mut obj = obj;
+        let mut missed = missed;
         for _ in 0..MAX_CHAIN {
             let handler = match obj {
                 Value::Table(t) => {
                     let table = self.heap.table(t);
-                    let v = table.get(key);
-                    if v != Value::Nil {
-                        return found(self, v);
+                    if !std::mem::take(&mut missed) {
+                        let v = table.get(key);
+                        if !v.is_nil() {
+                            return found(self, v);
+                        }
                     }
                     match table.meta() {
                         Some(m) => self
