@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 3.4 | 3.8 | 55.2 | 1.1× slower | 16× slower |
-| `callbacks` | 9.8 | 5.8 | 111 | 1.7× faster | 11× slower |
-| `classes` | 228 | 173 | 2198 | 1.3× faster | 9.6× slower |
-| `closures` | 43.9 | 27.0 | 558 | 1.6× faster | 13× slower |
-| `coroutines` | 77.4 | 43.9 | 386 | 1.8× faster | 5.0× slower |
-| `fib` | 25.0 | 16.2 | 364 | 1.5× faster | 15× slower |
-| `instances` | 44.6 | 75.8 | 251 | 1.7× slower | 5.6× slower |
-| `loops` | 66.9 | 80.6 | 1660 | 1.2× slower | 25× slower |
-| `methods` | 95.1 | 81.5 | 828 | 1.2× faster | 8.7× slower |
-| `patterns` | 144 | 123 | 4105 | 1.2× faster | 29× slower |
-| `strings` | 40.4 | 43.3 | 518 | 1.1× slower | 13× slower |
-| `tables` | 36.2 | 36.9 | 491 | 1.0× slower | 14× slower |
+| `arrays` | 3.4 | 3.7 | 53.9 | 1.1× slower | 16× slower |
+| `callbacks` | 9.8 | 5.8 | 118 | 1.7× faster | 12× slower |
+| `classes` | 230 | 171 | 2286 | 1.3× faster | 9.9× slower |
+| `closures` | 43.4 | 26.6 | 587 | 1.6× faster | 14× slower |
+| `coroutines` | 59.9 | 43.1 | 395 | 1.4× faster | 6.6× slower |
+| `fib` | 25.2 | 15.9 | 393 | 1.6× faster | 16× slower |
+| `instances` | 44.1 | 76.1 | 252 | 1.7× slower | 5.7× slower |
+| `loops` | 67.0 | 80.6 | 1678 | 1.2× slower | 25× slower |
+| `methods` | 95.1 | 80.3 | 859 | 1.2× faster | 9.0× slower |
+| `patterns` | 145 | 124 | 4147 | 1.2× faster | 29× slower |
+| `strings` | 41.4 | 43.8 | 498 | 1.1× slower | 12× slower |
+| `tables` | 35.8 | 37.1 | 482 | 1.0× slower | 13× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.
