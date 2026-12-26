@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: Assigning to `math.pi`, `math.huge`, `utf8.charpattern`, `vector.zero` or `vector.one` is a type error. The libraries are frozen, so it only failed once the script ran.
+
 ## [3.15.2] - 2026-12-26
 
 A security fix for metamethods, and calling them is faster. Update if you run scripts you don't trust next to ones you do.

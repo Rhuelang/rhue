@@ -1,0 +1,1 @@
+- Fix: Assigning to `math.pi`, `math.huge`, `utf8.charpattern`, `vector.zero` or `vector.one` is a type error. The libraries are frozen, so it only failed once the script ran.

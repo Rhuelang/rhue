@@ -266,7 +266,7 @@ const BUILTINS: &[(&str, &str)] = &[
             max: (number, ...number) -> number, clamp: (number, number, number) -> number,
             lerp: (number, number, number) -> number, noise: (number, number?, number?) -> number,
             random: (number?, number?) -> number, randomseed: (number) -> (),
-            pi: number, huge: number,
+            read pi: number, read huge: number,
         }",
     ),
     (
@@ -286,7 +286,7 @@ const BUILTINS: &[(&str, &str)] = &[
             len: (string, number?, number?) -> (number?, number?),
             offset: (string, number, number?) -> number?,
             codes: (string) -> ((string, number) -> (number?, number), string, number),
-            charpattern: string,
+            read charpattern: string,
         }",
     ),
     (
@@ -324,7 +324,7 @@ const BUILTINS: &[(&str, &str)] = &[
             abs: (vector) -> vector, sign: (vector) -> vector,
             clamp: (vector, vector, vector) -> vector,
             max: (vector, ...vector) -> vector, min: (vector, ...vector) -> vector,
-            zero: vector, one: vector,
+            read zero: vector, read one: vector,
         }",
     ),
     // `buffer` is a host type with no members, declared just by mentioning it
