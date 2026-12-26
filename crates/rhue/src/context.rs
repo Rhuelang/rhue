@@ -322,8 +322,8 @@ impl<'a> Context<'a> {
     /// Wraps a Rust function as a script function value (without making it a
     /// global), like for handing a callback back to a script.
     pub fn create_function<M>(&mut self, name: &str, f: impl crate::IntoNative<M>) -> Function {
-        let native = f.into_native(Rc::from(name));
-        let v = self.vm().native(name, native);
+        let (native, plain) = f.into_natives(Rc::from(name));
+        let v = self.vm().host_native(name, native, plain);
         let Value::Function(f) = self.lift(v) else {
             unreachable!("native returns a function")
         };
