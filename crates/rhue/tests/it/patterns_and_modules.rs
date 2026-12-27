@@ -632,3 +632,28 @@ fn require_paths_go_through_assert() {
     e.compile("t", own).unwrap();
     assert!(asked.borrow().is_empty());
 }
+
+#[test]
+fn os_time_takes_any_date() {
+    let mut e = Engine::new();
+    let src = "
+        local n = 0
+        for _, field in {'year', 'month', 'day', 'hour', 'min', 'sec'} do
+            for _, v in {1e15, -1e15, 2^53, 2^62, -2^63, 1e300, -1e300} do
+                local t = {year = 2020, month = 1, day = 1}
+                t[field] = v
+                assert(type(os.time(t)) == 'number')
+                n += 1
+            end
+        end
+        for _, v in {1e15, -1e15, 2^62, -2^63, 1e300, -1e300} do pcall(os.date, '!*t', v) n += 1 end
+        return n";
+    assert_eq!(run(&mut e, src), "48");
+    assert_eq!(
+        run(
+            &mut e,
+            "return os.time({year = 2020, month = 1, day = 1e15}) > 8e19"
+        ),
+        "true"
+    );
+}
