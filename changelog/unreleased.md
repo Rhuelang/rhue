@@ -3,3 +3,4 @@
 - Fix: `#` counts past nils in a constructor, `{...}`, `table.pack`, `table.move` and lists from the host, the way Luau does. `#{1, nil, 3}` was 1 and it's 3 now, and `table.unpack` gives all three.
 - Fix: `xpcall` runs its handler where the error happened, so `debug.traceback` as the handler shows the functions that led there. It only showed the `xpcall` itself.
 - Fix: `xpcall` gives one result from its handler, any after that got passed on too.
+- Fix: `table.insert` and `table.remove` take positions outside the list, like in Luau. `table.insert(t, 100, "x")` sets `t[100]`, and `table.remove(t, 100)` does nothing instead of raising an error.

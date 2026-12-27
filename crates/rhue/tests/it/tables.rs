@@ -273,6 +273,40 @@ fn class_pattern_with_closures() {
     );
 }
 
+/// Positions outside the list aren't errors, like Luau: `insert` sets that key
+/// and `remove` does nothing.
+#[test]
+fn insert_and_remove_outside_the_list() {
+    let mut e = Engine::new();
+    e.eval(
+        r##"
+        --!nolint
+        local t = { 1, 2 }
+        table.insert(t, 100, "far")
+        table.insert(t, 0, "zero")
+        table.insert(t, -5, "minus")
+        assert(#t == 2 and t[100] == "far" and t[0] == "zero" and t[-5] == "minus")
+        table.insert(t, 3, 3)
+        table.insert(t, 1, 0)
+        assert(table.concat(t, " ") == "0 1 2 3")
+
+        for _, at in { -1, 0, 5, 100, math.huge, -math.huge } do
+            assert(select("#", table.remove(t, at)) == 0)
+        end
+        assert(#t == 4 and t[100] == "far" and t[0] == "zero")
+        assert(select("#", table.remove({})) == 0 and table.remove({}) == nil)
+        assert(table.remove(t, 4) == 3 and table.remove(t) == 2 and #t == 2)
+
+        -- still can't change a frozen one, but there's nothing to change here
+        local frozen = table.freeze({ 1 })
+        assert(select("#", table.remove(frozen, 5)) == 0)
+        assert(not pcall(table.remove, frozen, 1))
+        assert(not pcall(table.insert, frozen, 5, 1))
+        "##,
+    )
+    .unwrap_or_else(|err| panic!("{}", err.render(false)));
+}
+
 #[test]
 fn string_methods() {
     assert_eq!(one("return ('hello'):upper()"), "\"HELLO\"");
