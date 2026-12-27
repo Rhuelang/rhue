@@ -1747,7 +1747,7 @@ impl Compiler<'_> {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     self.bool_from_condition(expr, target)?;
                 }
-                BinOp::Concat => self.binary_rr(Op::Concat, lhs, rhs, target, span)?,
+                BinOp::Concat => self.concat(lhs, rhs, target, span)?,
                 _ => {
                     let aop = fold::arith_op(*op).expect("remaining operators are arithmetic");
                     self.arith(aop, lhs, rhs, target, span)?;
@@ -1805,10 +1805,38 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn binary_rr(&mut self, op: Op, lhs: &Expr, rhs: &Expr, target: u8, span: Span) -> CResult {
-        let left = self.operand(lhs, Some(target))?;
+    /// Whether `expr` is a local or a constant, getting one never runs any
+    /// script code.
+    fn is_plain(&self, expr: &Expr) -> bool {
+        match &strip_groups(expr).kind {
+            ExprKind::Name(name) => matches!(self.res.binding(name), Binding::Local(_)),
+            ExprKind::Nil
+            | ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::String(_)
+            | ExprKind::Bytes(_) => true,
+            _ => false,
+        }
+    }
+
+    /// `lhs .. rhs`. Luau copies a local on the left before it gets to the right
+    /// side, so in `a .. f()` it's `a` from before `f` ran. Arithmetic doesn't
+    /// (there or here). The copy's only made when it could matter, that's a local
+    /// some closure writes to.
+    fn concat(&mut self, lhs: &Expr, rhs: &Expr, target: u8, span: Span) -> CResult {
+        let mut left = self.operand(lhs, Some(target))?;
+        if let ExprKind::Name(name) = &strip_groups(lhs).kind
+            && let Binding::Local(id) = self.res.binding(name)
+            && self.res.is_captured(id)
+            && let Var::Register(_) = self.var(name)?
+            && !self.is_plain(rhs)
+        {
+            let copy = self.alloc_reg(span)?;
+            self.emit(Instr::abc(Op::Move, copy, left.reg, 0), lhs.span);
+            left.reg = copy;
+        }
         let right = self.operand(rhs, None)?;
-        self.emit(Instr::abc(op, target, left.reg, right.reg), span);
+        self.emit(Instr::abc(Op::Concat, target, left.reg, right.reg), span);
         self.free_to(left.restore);
         Ok(())
     }

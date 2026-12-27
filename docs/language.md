@@ -187,4 +187,5 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `--!strict` code with a type error doesn't run, the error comes back from `compile` or `eval` like a syntax error would.
 - `#` on a list with holes is only the same as Luau's when the list was made that way (`{1, nil, 3}`, `table.pack`). Once a script sets things to nil itself it can be a different one of the spots before a hole.
 - An `xpcall` handler that fails gives you its own error. Luau says `error in error handling`.
+- `a:m(f())` looks up `m` before `f()` runs, like Lua does. Luau looks it up after, so you only see it if `f` errors or swaps the method out.
 - The REPL keeps `local`s between entries.

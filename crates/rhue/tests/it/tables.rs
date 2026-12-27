@@ -273,6 +273,34 @@ fn class_pattern_with_closures() {
     );
 }
 
+/// `a .. f()` uses `a` from before `f` ran, like Luau (arithmetic doesn't).
+#[test]
+fn concat_reads_a_local_before_the_right_side_runs() {
+    let mut e = Engine::new();
+    e.eval(
+        r#"
+        --!nolint
+        local a, b = 1, 5
+        local function f() a += 1 b += 1 return "x" end
+        assert(a .. f() == "1x")
+        assert(a .. b .. f() == "26x")
+        assert(a .. f() .. b == "3x8")
+        assert(f() .. a == "x5")
+        assert((a) .. (f()) == "5x")
+        a = "s"
+        local g = function() a = "t" return "x" end
+        a ..= g()
+        assert(a == "sx")
+        local t = setmetatable({}, { __index = function() a = "u" return "x" end })
+        assert(a .. t.k == "sxx" and a == "u")
+        local n = 1
+        local function h() n = 2 return 10 end
+        assert(n + h() == 12)
+        "#,
+    )
+    .unwrap_or_else(|err| panic!("{}", err.render(false)));
+}
+
 /// Positions outside the list aren't errors, like Luau: `insert` sets that key
 /// and `remove` does nothing.
 #[test]

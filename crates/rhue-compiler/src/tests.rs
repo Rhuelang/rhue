@@ -81,6 +81,24 @@ fn locals_are_read_in_place() {
     );
 }
 
+/// `a .. f()` copies `a` first when `f` could change it. Everything else reads
+/// it in place.
+#[test]
+fn concat_only_copies_a_local_that_can_change() {
+    let moves = |src: &str| code(src).iter().filter(|l| l.contains("MOVE")).count();
+    let write = "local a = 'x' local w = function() a = 'y' end ";
+    assert_eq!(moves(&format!("{write} return a .. g()")), 1);
+    for src in [
+        "local a = 'x' a = 'z' return a .. g()",
+        "local a = 'x' local r = function() return a end return a .. g()",
+        &format!("{write} return a .. 'k'"),
+        &format!("{write} local b = 'k' return a .. b"),
+        &format!("{write} return g() .. a"),
+    ] {
+        assert_eq!(moves(src), 0, "{src}");
+    }
+}
+
 #[test]
 fn assignment_targets_the_local_directly() {
     assert_eq!(
