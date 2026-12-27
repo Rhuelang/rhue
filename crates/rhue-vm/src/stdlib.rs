@@ -901,11 +901,16 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         3 => {
             let n = ctx.heap().table(t).len() as i64;
             let pos = int(ctx, args, 1, "insert")?;
-            if pos < 1 || pos > n + 1 {
-                return Err("invalid argument #2 to 'insert' (position out of bounds)".into());
+            let v = args[2];
+            // nothing to move up past the ends, it's just `t[pos] = v`
+            if pos < 1 || pos > n {
+                return ctx
+                    .heap_mut()
+                    .set_growing(t, Value::Number(pos as f64), v)
+                    .map(|()| smallvec![])
+                    .map_err(|e| NativeError::Message(e.message().into()));
             }
             ctx.charge((n - pos + 1) as u64 / 4)?;
-            let v = args[2];
             ctx.heap_mut().with_table(t, |tbl| {
                 let mut i = n;
                 while i >= pos {
@@ -922,22 +927,14 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 }
 
 fn table_remove(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let t = writable_arg(ctx, args, 0, "remove")?;
+    let t = table_arg(args, 0, "remove")?;
     let n = ctx.heap().table(t).len() as i64;
     let pos = opt_int(ctx, args, 1, "remove", n)?;
-    if n == 0 && args.len() < 2 {
-        return Ok(smallvec![Value::Nil]);
+    // outside the list there's nothing to take out
+    if pos < 1 || pos > n {
+        return Ok(smallvec![]);
     }
-    if n + 1 == pos {
-        let v = ctx.heap().table(t).get_int(pos as usize);
-        ctx.heap_mut()
-            .with_table(t, |tbl| tbl.set(Value::Number(pos as f64), Value::Nil))
-            .ok();
-        return Ok(smallvec![v]);
-    }
-    if pos < 1 || pos > n + 1 {
-        return Err("invalid argument #2 to 'remove' (position out of bounds)".into());
-    }
+    writable_arg(ctx, args, 0, "remove")?;
     ctx.charge((n - pos) as u64 / 4)?;
     let removed = ctx.heap().table(t).get_int(pos as usize);
     ctx.heap_mut().with_table(t, |tbl| {
