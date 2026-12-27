@@ -754,6 +754,9 @@ struct Raised {
     value: Value,
     /// Instruction-limit errors can't be caught by scripts.
     catchable: bool,
+    /// The instruction that failed, if it's one of the running frame's own. The
+    /// frame's `pc` isn't kept up to date for those.
+    at: Option<usize>,
 }
 
 impl Thrown {
@@ -762,7 +765,19 @@ impl Thrown {
             error,
             value,
             catchable,
+            at: None,
         })))
+    }
+
+    fn failed_at(mut self, pc: usize) -> Thrown {
+        if let Some(r) = &mut self.0 {
+            r.at = Some(pc);
+        }
+        self
+    }
+
+    fn take_at(&mut self) -> Option<usize> {
+        self.0.as_mut()?.at.take()
     }
 
     fn yield_signal() -> Thrown {
@@ -3121,6 +3136,7 @@ impl Vm {
     fn throw(&mut self, frame: &Frame, pc: usize, message: String) -> Thrown {
         let error = self.error_at(frame, pc, String::new());
         self.raise(error, NativeError::Message(message), 0)
+            .failed_at(pc)
     }
 
     fn throw_here(&mut self, message: String) -> Thrown {
@@ -3131,7 +3147,7 @@ impl Vm {
     /// Turns a native's error into a throw at the call site in `frame`.
     fn native_throw(&mut self, frame: &Frame, pc: usize, e: NativeError) -> Thrown {
         let error = self.error_at(frame, pc, String::new());
-        self.raise(error, e, 0)
+        self.raise(error, e, 0).failed_at(pc)
     }
 
     fn native_throw_here(&mut self, e: NativeError) -> Thrown {
@@ -3604,7 +3620,20 @@ impl Vm {
 
     /// Pops frames until a protected one, whose caller gets `false, value`.
     /// Reaching this run's boundary passes the error on.
-    fn unwind(&mut self, f: &mut Frame, top: &mut usize, thrown: Thrown) -> Result<(), Thrown> {
+    fn unwind(&mut self, f: &mut Frame, top: &mut usize, mut thrown: Thrown) -> Result<(), Thrown> {
+        if let Some(pc) = thrown.take_at() {
+            f.set_pc(pc + 1);
+        }
+        // `xpcall`'s handler goes first, so it can see where it failed
+        let mut handled = None;
+        if let Some(handler) = self.waiting_handler(f)
+            && self.has_room_for_handler()
+        {
+            match self.run_handler(f, handler, thrown.value()) {
+                Ok(values) => handled = Some(values),
+                Err(t) => return self.raised(f, top, t),
+            }
+        }
         loop {
             self.close_upvalues(f.base());
             if f.after == After::Then {
@@ -3614,17 +3643,19 @@ impl Vm {
                     .expect("a call_then frame's continuation");
                 if wait.dest.catch != coroutine::Catch::None {
                     self.leave(f);
-                    return self.catch_then(f, wait.dest, thrown, top);
+                    return self.catch_then(f, wait.dest, thrown, handled, top);
                 }
             }
             if f.protected {
                 let (dest, want, xpcall) = (f.ret_to(), f.ret_want(), f.xpcall);
                 self.leave(f);
-                let values = if xpcall {
-                    let handler = self.stack[dest];
-                    self.run_handler(f, handler, thrown.value())?
-                } else {
-                    smallvec![Value::Bool(false), thrown.value()]
+                let values = match handled {
+                    Some(values) => values,
+                    None if xpcall => {
+                        let handler = self.stack[dest];
+                        self.run_handler(f, handler, thrown.value())?
+                    }
+                    None => smallvec![Value::Bool(false), thrown.value()],
                 };
                 let end = self.place_results(dest, &values, want);
                 if want.is_none() {
@@ -3637,6 +3668,43 @@ impl Vm {
             }
             self.leave(f);
         }
+    }
+
+    /// The handler an error in `f` goes to, if what catches it is an `xpcall`
+    /// in this run.
+    fn waiting_handler(&mut self, f: &Frame) -> Option<Value> {
+        let mut then = self.thens().len();
+        let mut depth = self.frames.len();
+        let mut frame = f;
+        loop {
+            if frame.after == After::Then {
+                then -= 1;
+                let dest = self.heap.thread(self.current).state.thens[then].dest;
+                match dest.catch {
+                    coroutine::Catch::None => {}
+                    coroutine::Catch::Pcall => return None,
+                    coroutine::Catch::Xpcall => return Some(self.stack[dest.slot]),
+                }
+            }
+            if frame.protected {
+                return frame.xpcall.then(|| self.stack[frame.ret_to()]);
+            }
+            if depth == self.boundary {
+                return None;
+            }
+            depth -= 1;
+            frame = self.frames.get(depth)?;
+        }
+    }
+
+    /// Whether a handler can run on top of the frames that failed. After a
+    /// stack overflow it can't, so it waits until they're gone.
+    fn has_room_for_handler(&self) -> bool {
+        let frames = (self.max_frames / 8).clamp(4, 64);
+        self.frames.len() + frames < self.max_frames
+            && self.stack_top + frames * REG_WINDOW < MAX_STACK
+            && self.depth + 8 < MAX_NATIVE_DEPTH
+            && self.native_depth + 8 < MAX_NATIVE_DEPTH
     }
 
     /// Calls the function at `func_slot` with `nargs` arguments above it.
@@ -3904,8 +3972,8 @@ impl Vm {
     }
 
     /// `xpcall(g, handler, ...)`, `pcall` with the error value going through
-    /// `handler` first. Unlike Lua, the handler runs after the stack's
-    /// unwound, so it can't look at the failing frames.
+    /// `handler` first. It runs before the stack unwinds, so it can look at the
+    /// frames that failed (see [`unwind`](Self::unwind)).
     fn xpcall(
         &mut self,
         f: &mut Frame,
@@ -4100,15 +4168,15 @@ impl Vm {
     }
 
     /// `xpcall`'s handler on error value `value`, nested. Gives back what
-    /// `xpcall` returns: `false` and the handler's results, or `false` and the
-    /// handler's own error if it failed too.
+    /// `xpcall` returns: `false` and the handler's first result, or `false` and
+    /// the handler's own error if it failed too.
     fn run_handler(&mut self, f: &mut Frame, handler: Value, value: Value) -> Result<Rets, Thrown> {
         self.park(f);
         let result = self.call_top_thrown(handler, &[value]);
         self.unpark(f);
         let mut out = smallvec![Value::Bool(false)];
         match result {
-            Ok(values) => out.extend(values),
+            Ok(values) => out.push(values.first().copied().unwrap_or(Value::Nil)),
             Err(t) if t.catchable() => out.push(t.value()),
             Err(t) => return Err(t),
         }

@@ -555,6 +555,111 @@ fn pcall_and_error() {
 }
 
 #[test]
+fn xpcall_gives_one_result_from_its_handler() {
+    let fails = "local function f() error('e', 0) end";
+    assert_eq!(
+        run(&format!(
+            "{fails} return xpcall(f, function(e) return e, 2, 3 end)"
+        )),
+        ["false", "\"e\""]
+    );
+    assert_eq!(
+        run(&format!("{fails} return xpcall(f, function() end)")),
+        ["false", "nil"]
+    );
+    // nested, through the plain native
+    assert_eq!(
+        run(&format!(
+            "{fails} return pcall(xpcall, f, function(e) return e, 2, 3 end)"
+        )),
+        ["true", "false", "\"e\""]
+    );
+    assert_eq!(
+        run("return xpcall(function() return 1, 2, 3 end, print)"),
+        ["true", "1", "2", "3"]
+    );
+}
+
+#[test]
+fn xpcall_handlers_see_where_it_failed() {
+    let where_from = "local function where()
+             local s = ''
+             for level = 2, 5 do s ..= tostring((debug.info(level, 'n'))) .. (debug.info(level, 'l')) .. ' ' end
+             return s
+         end
+         local function inner()
+             local x = nil
+             return x.y
+         end
+         local function outer() inner() return 1 end
+         local function start() outer() return 1 end
+         ";
+    for call in [
+        "local _, s = xpcall(start, where) return s",
+        "local co = coroutine.wrap(function()
+             local _, s = xpcall(function() coroutine.yield() start() end, where)
+             return s
+         end) co() return co()",
+    ] {
+        let got = one(&format!("{where_from}{call}"));
+        assert!(
+            got.starts_with("\"inner8 outer10 start11 "),
+            "{call}: {got}"
+        );
+    }
+    // an error of its own points at the right line, and so does the caller's
+    let got = one(&format!(
+        "{where_from}local _, s = xpcall(function() start() end, debug.traceback) return s"
+    ));
+    for part in [":8:", ":10:", ":11:", ":12:"] {
+        assert!(got.contains(part), "{part} in {got}");
+    }
+}
+
+#[test]
+fn xpcall_handlers_share_variables_with_what_failed() {
+    assert_eq!(
+        run("local seen
+             local ok, r = xpcall(function()
+                 local v = 1
+                 seen = function() return v end
+                 v = 2
+                 error('x')
+             end, function()
+                 local junk = {}
+                 for i = 1, 20 do junk[i] = {i} end
+                 return seen()
+             end)
+             return ok, r, seen()"),
+        ["false", "2", "2"]
+    );
+}
+
+#[test]
+fn xpcall_handlers_still_run_after_a_stack_overflow() {
+    let src = "local function r() return 1 + r() end
+               return xpcall(r, function(e)
+                   local function deep(n) return if n == 0 then e else deep(n - 1) end
+                   return (deep(3))
+               end)";
+    let mut e = Engine::new();
+    let got: (bool, String) = e.eval_as(src).unwrap();
+    assert!(!got.0 && got.1.contains("stack overflow"), "{}", got.1);
+}
+
+#[test]
+fn an_xpcall_handler_can_run_out_of_instructions() {
+    let mut e = Engine::new();
+    e.set_instruction_limit(Some(10_000));
+    let err = e
+        .eval("return xpcall(function() local function f() error('x') end f() end, function() while true do end end)")
+        .unwrap_err();
+    assert!(err.to_string().contains("instruction"), "{err}");
+    // and the engine's fine after
+    assert_eq!(e.eval_as::<f64>("return 1 + 1").unwrap(), 2.0);
+}
+
+#[test]
 fn error_levels_point_at_the_caller() {
     let mut e = Engine::new();
     let src = "local function check(x)\n  if type(x) ~= 'number' then error('expected a number', 2) end\nend\ncheck('oops')";

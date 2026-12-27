@@ -87,7 +87,7 @@ impl Vm {
         match result {
             Ok(values) => self.finish_then(f, pc, wait, &values, top),
             Err(t) if dest.catch == Catch::None || !t.catchable() => Err(t),
-            Err(t) => self.catch_then(f, dest, t, top),
+            Err(t) => self.catch_then(f, dest, t, None, top),
         }
     }
 
@@ -164,24 +164,28 @@ impl Vm {
         if dest.catch == Catch::None || !thrown.catchable() {
             return Err(thrown);
         }
-        self.catch_then(f, dest, thrown, top)
+        self.catch_then(f, dest, thrown, None, top)
     }
 
     /// An error reached a `call_then` that `pcall` or `xpcall` sits around:
     /// their `false` and the error (or the handler's results) go where the
-    /// native's results would have.
+    /// native's results would have. `handled` is that already, if `xpcall`'s
+    /// handler ran before the frames went away.
     pub(crate) fn catch_then(
         &mut self,
         f: &mut Frame,
         dest: Parked,
         thrown: Thrown,
+        handled: Option<Rets>,
         top: &mut usize,
     ) -> Result<(), Thrown> {
-        let values = if dest.catch == Catch::Xpcall {
-            let handler = self.stack[dest.slot];
-            self.run_handler(f, handler, thrown.value())?
-        } else {
-            smallvec![Value::Bool(false), thrown.value()]
+        let values = match handled {
+            Some(values) => values,
+            None if dest.catch == Catch::Xpcall => {
+                let handler = self.stack[dest.slot];
+                self.run_handler(f, handler, thrown.value())?
+            }
+            None => smallvec![Value::Bool(false), thrown.value()],
         };
         let end = self.place_results(dest.slot, &values, dest.want);
         if dest.want.is_none() {
