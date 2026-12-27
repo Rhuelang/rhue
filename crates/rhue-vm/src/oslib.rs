@@ -290,7 +290,8 @@ fn os_difftime(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         None | Some(Value::Nil) => 0.0,
         Some(_) => crate::stdlib::num(ctx, args, 1, "difftime")?,
     };
-    Ok(smallvec![Value::Number(a - b)])
+    // whole seconds, like Luau's
+    Ok(smallvec![Value::Number(a.trunc() - b.trunc())])
 }
 
 // ─ utf8 ──────────────────────────────────────────────────────────────────────

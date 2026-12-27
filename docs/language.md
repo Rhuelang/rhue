@@ -188,4 +188,6 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `#` on a list with holes is only the same as Luau's when the list was made that way (`{1, nil, 3}`, `table.pack`). Once a script sets things to nil itself it can be a different one of the spots before a hole.
 - An `xpcall` handler that fails gives you its own error. Luau says `error in error handling`.
 - `a:m(f())` looks up `m` before `f()` runs, like Lua does. Luau looks it up after, so you only see it if `f` errors or swaps the method out.
+- A `for` with a step of 0 that would go round forever is an error. Luau just never stops.
+- `string.format` writes NaN as `nan` on every system. Luau gives you whatever C has there, like `-nan(ind)` on Windows.
 - The REPL keeps `local`s between entries.

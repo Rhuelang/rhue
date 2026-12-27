@@ -649,11 +649,142 @@ fn format_reads_numbers_from_strings() {
     for (src, want) in cases {
         assert_eq!(run(&format!("return {src}")), want, "{src}");
     }
-    for bad in ["''", "'x'", "'12x'", "'nan'"] {
+    for bad in ["''", "'x'", "'12x'", "'nano'"] {
         let e = error(&format!("return string.format('%d', {bad})"));
         assert!(e.contains("number expected, got string"), "{bad}: {e}");
     }
     assert_eq!(run("return string.format('%d %d', '1.5', -5.9)"), "1 -5");
+}
+
+/// Every one of these is what Luau gives.
+#[test]
+fn format_flags_match_c() {
+    let cases = [
+        (
+            "'%.4x|%#08x|%#.4X|%8.4x|%-6.4x|', 255, 255, 255, 255, 255",
+            "00ff|0x0000ff|0X00FF|    00ff|00ff  |",
+        ),
+        (
+            "'%.0d|%.0x|%08.4d|%05d|%u', 0, 0, -1, -7, -1",
+            "||   -0001|-0007|18446744073709551615",
+        ),
+        (
+            "'%.4o|%#o|%08x|%#x', 255, 255, 255, 0",
+            "0377|0377|000000ff|0",
+        ),
+        (
+            "'%.1f|%g|%e|%08.2f|%+.1f', -0, -0, -0, -0, -0",
+            "-0.0|-0|-0.000000e+00|-0000.00|-0.0",
+        ),
+        (
+            "'%f|%08.2f|%+08.1f|%G', 1/0, 1/0, -1/0, 1/0",
+            "inf|     inf|    -inf|INF",
+        ),
+        (
+            "'%#.0f|%#g|%#.0e|%.0f', 1.25, 100000, 1, 1.25",
+            "1.|100000.|1.e+00|1",
+        ),
+        (
+            "'%g|%.3g|%g|%g', 999999.9, 999.9, 0.0001, 0.00001",
+            "1e+06|1e+03|0.0001|1e-05",
+        ),
+    ];
+    for (args, want) in cases {
+        assert_eq!(
+            run(&format!("return string.format({args})")),
+            want,
+            "{args}"
+        );
+    }
+    // Luau's is whatever C has there, this is the same everywhere
+    assert_eq!(
+        run("return string.format('%f %+g %05.1f', 0/0, 0/0, 0/0)"),
+        "nan +nan   nan"
+    );
+}
+
+#[test]
+fn min_max_and_clamp_with_nan_and_zeros() {
+    let cases = [
+        (
+            "math.max(0/0, 1) ~= math.max(0/0, 1), math.min(0/0, 1) ~= math.min(0/0, 1)",
+            "true, true",
+        ),
+        ("math.max(1, 0/0, 2), math.min(2, 0/0, 1)", "2, 1"),
+        (
+            "1 / math.max(0, -0), 1 / math.max(-0, 0), 1 / math.min(-0, 0)",
+            "inf, -inf, -inf",
+        ),
+        (
+            "math.clamp(5, 0, 3), math.clamp(-5, 0, 3), 1 / math.clamp(-0, 0, 1)",
+            "3, 0, -inf",
+        ),
+        ("math.clamp(0/0, 0, 1) ~= math.clamp(0/0, 0, 1)", "true"),
+        ("math.max('3', 0/0), math.min('0x10', 20)", "3, 16"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run(&format!("return {src}")), want, "{src}");
+    }
+    for bad in ["1, 0/0, 2", "1, 0, 0/0", "1, 2, 0"] {
+        let e = error(&format!("return math.clamp({bad})"));
+        assert!(e.contains("max must be greater"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn tonumber_reads_what_luau_does() {
+    let cases = [
+        ("'inf'", "inf"),
+        ("' -Infinity '", "-inf"),
+        ("'0x1p4'", "16"),
+        ("'0x1P-2'", "0.25"),
+        ("'0x.8'", "0.5"),
+        ("'-0x1.8p+1'", "-3"),
+        ("'0x8.'", "8"),
+        ("'0x20000000000001'", "9007199254740992"),
+        ("'0x20000000000003'", "9007199254740996"),
+        ("'\\v5\\f'", "5"),
+        ("'0x1p99999999999999999999'", "inf"),
+        ("'0x1p-99999999999999999999'", "0"),
+        ("'0x' .. ('0'):rep(100) .. '7'", "7"),
+        ("'0x1' .. ('0'):rep(20) .. 'p-80'", "1"),
+        ("'0x0.' .. ('0'):rep(20) .. '1p84'", "1"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run(&format!("return tonumber({src})")), want, "{src}");
+    }
+    assert_eq!(
+        run("local n: any = tonumber('NaN') return n ~= n, '0x1p4' + 1"),
+        "true, 17"
+    );
+    // just past 64 bits, where the last digit decides which way it rounds
+    assert_eq!(
+        run(
+            "return tonumber('0x20000000000001000') == 2^65, tonumber('0x20000000000001001') == 2^65 + 2^13"
+        ),
+        "true, true"
+    );
+    for bad in [
+        "''",
+        "'0x'",
+        "'0x.'",
+        "'0xp4'",
+        "'0x1p'",
+        "'0x1p+'",
+        "'0x1p1.5'",
+        "'0x1.2.3'",
+        "'0x-1'",
+        "'infin'",
+        "'e5'",
+        "'- 1'",
+        "'--1'",
+        "'1e'",
+        "'1_000'",
+        "'\\u{a0}5'",
+        "'.'",
+    ] {
+        assert_eq!(run(&format!("return tonumber({bad})")), "nil", "{bad}");
+    }
 }
 
 // ─ Numbers in Strings ────────────────────────────────────────────────────────
@@ -753,7 +884,7 @@ fn operators_read_numbers_from_strings() {
     }
     let e = error("for i = 1, 'x' do end");
     assert!(e.contains("invalid 'for' limit"), "{e}");
-    let e = error("for i = 1, 2, '0' do end");
+    let e = error("for i = 2, 1, '0' do end");
     assert!(e.contains("step is zero"), "{e}");
     assert!(error("return '5' < 6").contains("attempt to compare"));
 }

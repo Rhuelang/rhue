@@ -286,7 +286,14 @@ fn numeric_for() {
 
 #[test]
 fn numeric_for_errors() {
-    assert_eq!(err("for i = 1, 10, 0 do end").1, "'for' step is zero");
+    // Luau skips a step of 0 when the start's before the limit, and never stops
+    // otherwise. that one's an error here
+    assert_eq!(
+        one("local c = 0 for i = 1, 10, 0 do c += 1 end return c"),
+        n(0.0)
+    );
+    assert_eq!(err("for i = 10, 1, 0 do end").1, "'for' step is zero");
+    assert_eq!(err("for i = 1, 1, 0 do end").1, "'for' step is zero");
     assert_eq!(
         err("for i = nil, 10 do end").1,
         "invalid 'for' initial value (number expected, got nil)"

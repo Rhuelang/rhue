@@ -24,6 +24,7 @@ use std::ops::Range;
 
 use crate::heap::{Fast, FastFn, FnRef};
 use crate::meta::Event;
+use crate::stdlib::{larger, smaller};
 use crate::table::SKIPS_PER_INSTRUCTION;
 use crate::{Value, Vm};
 
@@ -66,8 +67,8 @@ pub(crate) fn install(vm: &mut Vm) {
         ("math", "atan2", |vm, a| math2(&vm.stack[a], f64::atan2)),
         ("math", "deg", |vm, a| math1(&vm.stack[a], f64::to_degrees)),
         ("math", "rad", |vm, a| math1(&vm.stack[a], f64::to_radians)),
-        ("math", "min", |vm, a| fold(&vm.stack[a], f64::min)),
-        ("math", "max", |vm, a| fold(&vm.stack[a], f64::max)),
+        ("math", "min", |vm, a| fold(&vm.stack[a], smaller)),
+        ("math", "max", |vm, a| fold(&vm.stack[a], larger)),
         ("math", "clamp", clamp),
         ("math", "lerp", lerp),
         ("math", "noise", noise),
@@ -131,7 +132,7 @@ fn clamp(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
     let args = &vm.stack[args];
     match *args {
         [Value::Number(x), Value::Number(lo), Value::Number(hi)] if lo <= hi => {
-            Some(Fast::One(Value::Number(x.max(lo).min(hi))))
+            Some(Fast::One(Value::Number(smaller(larger(x, lo), hi))))
         }
         _ => None,
     }

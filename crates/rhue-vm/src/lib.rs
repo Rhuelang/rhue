@@ -4745,14 +4745,15 @@ impl Vm {
                             sync!();
                             continue 'frame;
                         };
-                        if step == 0.0 {
-                            fail!(at, "'for' step is zero");
-                        }
                         if if step > 0.0 {
                             start <= limit
                         } else {
                             start >= limit
                         } {
+                            // Luau goes round forever here
+                            if step == 0.0 {
+                                fail!(at, "'for' step is zero");
+                            }
                             regs!()[a + 3] = regs!()[a];
                         } else {
                             back_edge!(at, ins.by());
