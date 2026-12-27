@@ -30,14 +30,19 @@ fn buf(args: &[Value], i: usize, f: &str) -> Result<BufRef, NativeError> {
 }
 
 /// An integer argument (truncated toward zero, like Luau).
-fn int(args: &[Value], i: usize, f: &str) -> Result<i64, NativeError> {
-    Ok(num(args, i, f)?.trunc() as i64)
+fn int(ctx: &NativeCtx<'_>, args: &[Value], i: usize, f: &str) -> Result<i64, NativeError> {
+    Ok(num(ctx, args, i, f)?.trunc() as i64)
 }
 
-fn opt_int(args: &[Value], i: usize, f: &str) -> Result<Option<i64>, NativeError> {
+fn opt_int(
+    ctx: &NativeCtx<'_>,
+    args: &[Value],
+    i: usize,
+    f: &str,
+) -> Result<Option<i64>, NativeError> {
     match args.get(i) {
         None | Some(Value::Nil) => Ok(None),
-        _ => int(args, i, f).map(Some),
+        _ => int(ctx, args, i, f).map(Some),
     }
 }
 
@@ -69,7 +74,7 @@ macro_rules! numeric {
             Rc::new(|ctx: &mut NativeCtx<'_>, a: &[Value]| {
                 let b = buf(a, 0, $read)?;
                 let bytes = ctx.heap().buffer(b);
-                let r = range(bytes.len(), int(a, 1, $read)?, size_of::<$t>() as i64)?;
+                let r = range(bytes.len(), int(ctx, a, 1, $read)?, size_of::<$t>() as i64)?;
                 let v = <$t>::from_le_bytes(bytes[r].try_into().expect("sized"));
                 number(v as f64)
             }),
@@ -78,9 +83,9 @@ macro_rules! numeric {
             $write,
             Rc::new(|ctx: &mut NativeCtx<'_>, a: &[Value]| {
                 let b = buf(a, 0, $write)?;
-                let offset = int(a, 1, $write)?;
+                let offset = int(ctx, a, 1, $write)?;
                 // wrapped through a 64-bit integer, that's how Luau converts
-                let v = num(a, 2, $write)?.trunc() as i64 as $t;
+                let v = num(ctx, a, 2, $write)?.trunc() as i64 as $t;
                 let bytes = ctx.heap_mut().buffer_mut(b);
                 let r = range(bytes.len(), offset, size_of::<$t>() as i64)?;
                 bytes[r].copy_from_slice(&v.to_le_bytes());
@@ -94,7 +99,7 @@ macro_rules! numeric {
             Rc::new(|ctx: &mut NativeCtx<'_>, a: &[Value]| {
                 let b = buf(a, 0, $read)?;
                 let bytes = ctx.heap().buffer(b);
-                let r = range(bytes.len(), int(a, 1, $read)?, size_of::<$t>() as i64)?;
+                let r = range(bytes.len(), int(ctx, a, 1, $read)?, size_of::<$t>() as i64)?;
                 number(<$t>::from_le_bytes(bytes[r].try_into().expect("sized")) as f64)
             }),
         ));
@@ -102,8 +107,8 @@ macro_rules! numeric {
             $write,
             Rc::new(|ctx: &mut NativeCtx<'_>, a: &[Value]| {
                 let b = buf(a, 0, $write)?;
-                let offset = int(a, 1, $write)?;
-                let v = num(a, 2, $write)? as $t;
+                let offset = int(ctx, a, 1, $write)?;
+                let v = num(ctx, a, 2, $write)? as $t;
                 let bytes = ctx.heap_mut().buffer_mut(b);
                 let r = range(bytes.len(), offset, size_of::<$t>() as i64)?;
                 bytes[r].copy_from_slice(&v.to_le_bytes());
@@ -114,7 +119,7 @@ macro_rules! numeric {
 }
 
 fn create(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
-    let size = int(a, 0, "create")?;
+    let size = int(ctx, a, 0, "create")?;
     if size < 0 || size as usize > MAX_BUFFER {
         return Err(format!(
             "invalid argument #1 to 'create' (size must be between 0 and {MAX_BUFFER})"
@@ -151,7 +156,7 @@ fn len(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn readstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "readstring")?;
-    let (offset, count) = (int(a, 1, "readstring")?, int(a, 2, "readstring")?);
+    let (offset, count) = (int(ctx, a, 1, "readstring")?, int(ctx, a, 2, "readstring")?);
     let bytes = ctx.heap().buffer(b);
     let r = range(bytes.len(), offset, count)?;
     ctx.reserve(r.len())?;
@@ -161,9 +166,9 @@ fn readstring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn writestring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "writestring")?;
-    let offset = int(a, 1, "writestring")?;
+    let offset = int(ctx, a, 1, "writestring")?;
     let s = bytes_arg(ctx, a, 2, "writestring")?;
-    let count = opt_int(a, 3, "writestring")?.unwrap_or(s.len() as i64);
+    let count = opt_int(ctx, a, 3, "writestring")?.unwrap_or(s.len() as i64);
     if count < 0 || count as usize > s.len() {
         return Err("invalid argument #4 to 'writestring' (string length overflow)".into());
     }
@@ -175,11 +180,11 @@ fn writestring(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn copy(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let target = buf(a, 0, "copy")?;
-    let t_off = int(a, 1, "copy")?;
+    let t_off = int(ctx, a, 1, "copy")?;
     let source = buf(a, 2, "copy")?;
-    let s_off = opt_int(a, 3, "copy")?.unwrap_or(0);
+    let s_off = opt_int(ctx, a, 3, "copy")?.unwrap_or(0);
     let s_len = ctx.heap().buffer(source).len();
-    let count = opt_int(a, 4, "copy")?.unwrap_or((s_len as i64).saturating_sub(s_off));
+    let count = opt_int(ctx, a, 4, "copy")?.unwrap_or((s_len as i64).saturating_sub(s_off));
     let from = range(s_len, s_off, count)?;
     let to = range(ctx.heap().buffer(target).len(), t_off, count)?;
     ctx.spend_bytes(from.len());
@@ -196,10 +201,10 @@ fn copy(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn fill(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "fill")?;
-    let offset = int(a, 1, "fill")?;
-    let value = num(a, 2, "fill")?.trunc() as i64 as u8;
+    let offset = int(ctx, a, 1, "fill")?;
+    let value = num(ctx, a, 2, "fill")?.trunc() as i64 as u8;
     let len = ctx.heap().buffer(b).len();
-    let count = opt_int(a, 3, "fill")?.unwrap_or((len as i64).saturating_sub(offset));
+    let count = opt_int(ctx, a, 3, "fill")?.unwrap_or((len as i64).saturating_sub(offset));
     let r = range(len, offset, count)?;
     ctx.spend_bytes(r.len());
     ctx.heap_mut().buffer_mut(b)[r].fill(value);
@@ -209,12 +214,13 @@ fn fill(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 /// The bit range `[offset, offset + count)` (count 32 at most), the bytes it
 /// covers.
 fn bits(
+    ctx: &NativeCtx<'_>,
     len: usize,
     a: &[Value],
     f: &str,
 ) -> Result<(usize, u32, std::ops::Range<usize>), NativeError> {
-    let offset = int(a, 1, f)?;
-    let count = int(a, 2, f)?;
+    let offset = int(ctx, a, 1, f)?;
+    let count = int(ctx, a, 2, f)?;
     if !(0..=32).contains(&count) {
         return Err(
             format!("invalid argument #3 to '{f}' (bit count must be in [0, 32] range)").into(),
@@ -231,7 +237,7 @@ fn bits(
 fn readbits(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "readbits")?;
     let bytes = ctx.heap().buffer(b);
-    let (shift, count, r) = bits(bytes.len(), a, "readbits")?;
+    let (shift, count, r) = bits(ctx, bytes.len(), a, "readbits")?;
     let mut word = 0u64;
     for (i, &byte) in bytes[r].iter().enumerate() {
         word |= u64::from(byte) << (8 * i);
@@ -246,9 +252,9 @@ fn readbits(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
 
 fn writebits(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
     let b = buf(a, 0, "writebits")?;
-    let value = crate::bitlib::to_u32(num(a, 3, "writebits")?);
+    let value = crate::bitlib::to_u32(num(ctx, a, 3, "writebits")?);
     let len = ctx.heap().buffer(b).len();
-    let (shift, count, r) = bits(len, a, "writebits")?;
+    let (shift, count, r) = bits(ctx, len, a, "writebits")?;
     let bytes = &mut ctx.heap_mut().buffer_mut(b)[r];
     let mut word = 0u64;
     for (i, &byte) in bytes.iter().enumerate() {

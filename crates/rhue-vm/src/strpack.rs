@@ -242,7 +242,7 @@ pub(crate) fn string_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         out.resize(out.len() + item.pad, 0);
         match item.kind {
             Kind::Int { signed } => {
-                let x = num(args, arg, "pack")?;
+                let x = num(ctx, args, arg, "pack")?;
                 let size = item.size;
                 let n = if !signed && x >= 9_223_372_036_854_775_808.0 {
                     x as u64
@@ -268,7 +268,7 @@ pub(crate) fn string_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 arg += 1;
             }
             Kind::Float | Kind::Double => {
-                let x = num(args, arg, "pack")?;
+                let x = num(ctx, args, arg, "pack")?;
                 let mut bytes = if item.kind == Kind::Float {
                     (x as f32).to_le_bytes().to_vec()
                 } else {
@@ -362,7 +362,7 @@ pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         Value::String(s) => s,
         other => return Err(bad_arg(2, "unpack", "string", other)),
     };
-    let init = opt_int(args, 2, "unpack", 1)?;
+    let init = opt_int(ctx, args, 2, "unpack", 1)?;
     let len = ctx.heap().bytes(data).len() as i64;
     let start = if init < 0 { len + init + 1 } else { init } - 1;
     if !(0..=len).contains(&start) {

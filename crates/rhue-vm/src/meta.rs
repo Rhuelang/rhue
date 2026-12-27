@@ -21,6 +21,7 @@ use smallvec::SmallVec;
 
 use crate::coroutine::Pending;
 use crate::heap::{Function, StrRef, TableRef};
+use crate::stdlib::to_number;
 use crate::{Frame, MAX_NATIVE_DEPTH, Rets, Thrown, Value, Vm, arith_values, compare};
 
 /// Where a metamethod's result goes.
@@ -445,7 +446,7 @@ impl Vm {
         dest: usize,
     ) -> Result<(), Thrown> {
         match self.binary_metamethod(l, r, Event::of_arith(op)) {
-            Value::Nil => match arith_values(op, l, r) {
+            Value::Nil => match arith_values(op, l, r).or_else(|m| self.arith_text(op, l, r, m)) {
                 Ok(v) => {
                     self.stack[dest] = v;
                     Ok(())
@@ -454,6 +455,45 @@ impl Vm {
             },
             h => self.meta_call(f, pc, h, &[l, r], MetaDest::Reg(dest)),
         }
+    }
+
+    /// Arithmetic where a side is a string with a number in it, or `message` if
+    /// it still doesn't work out.
+    #[cold]
+    fn arith_text(
+        &self,
+        op: ArithOp,
+        l: Value,
+        r: Value,
+        message: String,
+    ) -> Result<Value, String> {
+        let read = |v| match v {
+            Value::String(_) => to_number(&self.heap, v).map(Value::Number),
+            v => Some(v),
+        };
+        match (read(l), read(r)) {
+            (Some(a), Some(b)) => arith_values(op, a, b).map_err(|_| message),
+            _ => Err(message),
+        }
+    }
+
+    /// Turns the start, limit and step of a `for` (in registers from `at`) into
+    /// numbers, or the error if one isn't.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn for_text(&mut self, f: &mut Frame, pc: usize, at: usize) -> Result<(), Thrown> {
+        for (i, what) in ["initial value", "limit", "step"].into_iter().enumerate() {
+            let v = self.stack[at + i];
+            let Some(n) = to_number(&self.heap, v) else {
+                let m = format!(
+                    "invalid 'for' {what} (number expected, got {})",
+                    v.type_name()
+                );
+                return Err(self.throw(f, pc, m));
+            };
+            self.stack[at + i] = Value::Number(n);
+        }
+        Ok(())
     }
 
     #[inline(never)]
@@ -470,6 +510,10 @@ impl Vm {
         }
         match self.metamethod(v, Event::Unm) {
             Value::Nil => {
+                if let Some(n) = to_number(&self.heap, v) {
+                    self.stack[dest] = Value::Number(-n);
+                    return Ok(());
+                }
                 let m = format!("attempt to perform arithmetic (unm) on {}", v.type_name());
                 Err(self.throw(f, pc, m))
             }

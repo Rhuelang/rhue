@@ -4735,33 +4735,28 @@ impl Vm {
                     }
 
                     Op::ForPrep => {
-                        let check = |v: Value, what: &str| match v {
-                            Value::Number(n) => Ok(n),
-                            other => Err(format!(
-                                "invalid 'for' {what} (number expected, got {})",
-                                other.type_name()
-                            )),
+                        let (Value::Number(start), Value::Number(limit), Value::Number(step)) =
+                            (regs!()[a], regs!()[a + 1], regs!()[a + 2])
+                        else {
+                            // strings become numbers in place, then it runs
+                            // again
+                            self.for_text(f, at, base + a)?;
+                            pc = at;
+                            sync!();
+                            continue 'frame;
                         };
-                        let run = (|| {
-                            let start = check(regs!()[a], "initial value")?;
-                            let limit = check(regs!()[a + 1], "limit")?;
-                            let step = check(regs!()[a + 2], "step")?;
-                            if step == 0.0 {
-                                return Err("'for' step is zero".to_string());
-                            }
-                            Ok(if step > 0.0 {
-                                start <= limit
-                            } else {
-                                start >= limit
-                            })
-                        })();
-                        match run {
-                            Ok(true) => regs!()[a + 3] = regs!()[a],
-                            Ok(false) => {
-                                back_edge!(at, ins.by());
-                                pc = offset(pc, ins.by());
-                            }
-                            Err(m) => fail!(at, "{m}"),
+                        if step == 0.0 {
+                            fail!(at, "'for' step is zero");
+                        }
+                        if if step > 0.0 {
+                            start <= limit
+                        } else {
+                            start >= limit
+                        } {
+                            regs!()[a + 3] = regs!()[a];
+                        } else {
+                            back_edge!(at, ins.by());
+                            pc = offset(pc, ins.by());
                         }
                     }
                     Op::ForLoop => {

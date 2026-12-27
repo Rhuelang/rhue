@@ -69,14 +69,14 @@ pub(crate) fn install(vm: &mut Vm) {
     let entries: &[(&str, crate::NativeFn)] = &[
         (
             "create",
-            Rc::new(|_, a| {
+            Rc::new(|ctx, a| {
                 let z = match a.get(2) {
                     None | Some(Value::Nil) => 0.0,
-                    Some(_) => num(a, 2, "create")?,
+                    Some(_) => num(ctx, a, 2, "create")?,
                 };
                 vector([
-                    num(a, 0, "create")? as f32,
-                    num(a, 1, "create")? as f32,
+                    num(ctx, a, 0, "create")? as f32,
+                    num(ctx, a, 1, "create")? as f32,
                     z as f32,
                 ])
             }),

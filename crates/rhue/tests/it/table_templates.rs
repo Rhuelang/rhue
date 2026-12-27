@@ -281,7 +281,7 @@ fn table_move() {
     assert!(error("table.move({1}, 1, 1, 1, table.freeze({}))").contains("readonly"));
     assert!(error("table.move({}, 1, 2^40, 1)").contains("too many elements"));
     assert!(error("table.move({}, 1, 3, 2^53)").contains("wrap around"));
-    assert!(error("table.move({}, 1, 1.5, 1)").contains("integer representation"));
+    assert_eq!(run("return #table.move({1, 2, 3}, 1, 2.9, 1, {})"), "2");
     assert!(error("table.move(1, 1, 1, 1)").contains("table expected"));
     let mut e = Engine::new();
     e.check(
