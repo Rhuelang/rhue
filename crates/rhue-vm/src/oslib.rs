@@ -70,8 +70,8 @@ fn os_clock(ctx: &mut NativeCtx<'_>, _: &[Value]) -> R {
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
-/// `days_from_civil`).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+/// `days_from_civil`). In `i128`, so no date a script can write overflows.
+fn days_from_civil(y: i128, m: i128, d: i128) -> i128 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -110,11 +110,11 @@ fn os_time(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         Some(Value::Table(t)) => t,
         Some(other) => return Err(bad_arg(1, "time", "table", other)),
     };
-    let mut field = |name: &str, default: Option<i64>| -> Result<i64, NativeError> {
+    let mut field = |name: &str, default: Option<i64>| -> Result<i128, NativeError> {
         let key = ctx.string(name);
         match ctx.heap().table(t).get(key) {
-            Value::Number(n) if rhue_bytecode::is_integer(n) => Ok(n as i64),
-            Value::Nil => default.ok_or_else(|| {
+            Value::Number(n) if rhue_bytecode::is_integer(n) => Ok((n as i64).into()),
+            Value::Nil => default.map(i128::from).ok_or_else(|| {
                 NativeError::Message(format!("field '{name}' missing in date table"))
             }),
             _ => Err(NativeError::Message(format!(
@@ -163,7 +163,7 @@ fn date_parts(t: i64) -> DateParts {
         sec: rem % 60,
         // 1970-01-01 was a Thursday (5 with Sunday = 1)
         wday: (days + 4).rem_euclid(7) + 1,
-        yday: days - days_from_civil(year, 1, 1) + 1,
+        yday: (i128::from(days) - days_from_civil(year.into(), 1, 1) + 1) as i64,
     }
 }
 
