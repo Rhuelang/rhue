@@ -940,3 +940,27 @@ fn a_yield_that_nobody_takes_leaves_nothing_behind() {
         assert_eq!(out, "0 7 nil 8 9");
     });
 }
+
+#[test]
+fn closing_gives_the_error_it_died_of() {
+    each(|e| {
+        let src = "
+            local function died(err)
+                local co = coroutine.create(function() error(err, 0) end)
+                coroutine.resume(co)
+                return co
+            end
+            local co = died('boom')
+            local obj = {}
+            local ok, err = coroutine.close(co)
+            local same = select(2, coroutine.close(died(obj))) == obj
+            local fine = coroutine.create(function() return 1 end)
+            coroutine.resume(fine)
+            return ok, err, coroutine.status(co), select('#', coroutine.close(co)), coroutine.close(co),
+                same, select('#', coroutine.close(fine)), select(2, coroutine.resume(co))";
+        assert_eq!(
+            run(e, src),
+            "false boom dead 1 true true 1 cannot resume dead coroutine"
+        );
+    });
+}

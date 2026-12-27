@@ -4140,10 +4140,11 @@ impl Vm {
             match self.stack[from + i] {
                 Value::String(s) => match self.heap.text_bytes(s) {
                     Some(t) => out.extend_from_slice(t),
+                    // a later piece can still have `__tostring`
                     None => {
                         self.scratch = out;
-                        let parts: Vec<Value> = self.stack[from..from + c].to_vec();
-                        self.stack[dest] = self.concat_bytes(&parts);
+                        let v = self.interp_meta(f, at, from, c)?;
+                        self.stack[dest] = v;
                         return Ok(());
                     }
                 },
@@ -5027,19 +5028,13 @@ impl Vm {
                             // `__iter` gives the iterator triple once on the
                             // first step, then the loop calls it
                             v @ (Value::Table(_) | Value::UserData(_))
-                                if match v {
-                                    Value::Table(t) => self.heap.table(t).meta(),
-                                    Value::UserData(u) => {
-                                        self.ud_types[self.heap.userdata(u).type_id as usize].meta
-                                    }
-                                    _ => None,
-                                }
-                                .is_some_and(|m| {
-                                    self.heap
-                                        .table(m)
-                                        .get_str(self.events.get(meta::Event::Iter))
-                                        != Value::Nil
-                                }) =>
+                                if has_event(
+                                    &self.heap,
+                                    &self.ud_types,
+                                    &self.events,
+                                    v,
+                                    meta::Event::Iter,
+                                ) =>
                             {
                                 sync!();
                                 self.iter_meta(f, at, base + a)?;
@@ -5055,7 +5050,15 @@ impl Vm {
                                 continue 'frame;
                             }
                             // luau's generalized iteration, `for k, v in t`
-                            Value::Table(t) => {
+                            v @ Value::Table(t)
+                                if !has_event(
+                                    &self.heap,
+                                    &self.ud_types,
+                                    &self.events,
+                                    v,
+                                    meta::Event::Call,
+                                ) =>
+                            {
                                 match self.heap.table(t).step(regs!()[a + 2], &cache[at]) {
                                     Ok((entry, skipped)) => {
                                         if skipped >= table::SKIPS_PER_INSTRUCTION {
@@ -5071,7 +5074,17 @@ impl Vm {
                                     Err(table::InvalidKey) => fail!(at, "invalid key to 'next'"),
                                 }
                             }
-                            Value::Function(_) => {
+                            // a callable one is the iterator itself
+                            v @ (Value::Function(_) | Value::Table(_) | Value::UserData(_))
+                                if !matches!(v, Value::UserData(_))
+                                    || has_event(
+                                        &self.heap,
+                                        &self.ud_types,
+                                        &self.events,
+                                        v,
+                                        meta::Event::Call,
+                                    ) =>
+                            {
                                 regs!()[a + 3] = regs!()[a];
                                 regs!()[a + 4] = regs!()[a + 1];
                                 regs!()[a + 5] = regs!()[a + 2];
@@ -5323,6 +5336,24 @@ fn take_budget(budget: &mut u64, reserve: &mut u64, n: u64) {
     let rest = n.saturating_sub(*budget);
     *budget = budget.saturating_sub(n);
     *reserve = reserve.saturating_sub(rest);
+}
+
+/// Whether `v` has metamethod `e`, for the dispatch loop (it has the registers
+/// borrowed).
+#[inline]
+fn has_event(
+    heap: &Heap,
+    ud_types: &[Class],
+    events: &meta::Events,
+    v: Value,
+    e: meta::Event,
+) -> bool {
+    let meta = match v {
+        Value::Table(t) => heap.table(t).meta(),
+        Value::UserData(u) => ud_types[heap.userdata(u).type_id as usize].meta,
+        _ => None,
+    };
+    meta.is_some_and(|m| heap.table(m).get_str(events.get(e)) != Value::Nil)
 }
 
 fn compare(op: Op, l: Value, r: Value, heap: &Heap) -> Result<bool, String> {

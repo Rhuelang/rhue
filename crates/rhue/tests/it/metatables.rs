@@ -633,3 +633,58 @@ fn a_metamethods_extra_results_go_nowhere() {
         assert_eq!(out, "0 ");
     });
 }
+
+#[test]
+fn eq_needs_both_tables_to_agree() {
+    each(|e| {
+        let src = "
+            local calls = 0
+            local function eq() calls += 1 return true end
+            local a, b = setmetatable({}, {__eq = eq}), setmetatable({}, {__eq = eq})
+            local other = setmetatable({}, {__eq = function() calls += 1 return true end})
+            return a == b, a == {}, {} == a, a == other, a ~= {}, calls";
+        assert_eq!(run(e, src), "true false false false true 1");
+    });
+}
+
+#[test]
+fn loops_call_callable_tables() {
+    each(|e| {
+        let src = "
+            local got = {}
+            local upto = setmetatable({field = 1}, {__call = function(self, state, last)
+                got.self = self
+                if (last or 0) < state then return (last or 0) + 1, 'v' end
+            end})
+            local sum, last = 0
+            for i, v in upto, 3 do sum += i last = v end
+            -- `__iter` goes first
+            local both = setmetatable({}, {
+                __call = function() error('called') end,
+                __iter = function() return next, {x = 1} end,
+            })
+            local keys = ''
+            for k in both do keys ..= k end
+            -- and one without `__call` is still just a table
+            for k in setmetatable({y = 1}, {}) do keys ..= k end
+            -- it can yield
+            local pause = setmetatable({}, {__call = function(_, _, n)
+                if not n then return coroutine.yield('paused') end
+            end})
+            local co = coroutine.wrap(function() for x in pause do return x end end)
+            return sum, last, got.self == upto, keys, co(), co('back')";
+        assert_eq!(run(e, src), "6 v true xy paused back");
+    });
+}
+
+#[test]
+fn interpolation_keeps_the_bytes_tostring_gives() {
+    each(|e| {
+        let src = r#"
+            local function t(s) return setmetatable({}, {__tostring = function() return s end}) end
+            local raw, ok = t('\xff'), t('ok')
+            return `a{raw}` == 'a\xff', `{'\xff'}{ok}` == '\xffok', `{ok}{'\xff'}{1}` == 'ok\xff1',
+                `{'\xff'}{nil}` == '\xffnil', `{ok}!`"#;
+        assert_eq!(run(e, src), "true true true true ok!");
+    });
+}

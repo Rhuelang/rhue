@@ -360,7 +360,7 @@ const BUILTINS: &[(&str, &str)] = &[
             wrap: ((...any) -> ...any) -> (...any) -> ...any,
             running: () -> thread,
             isyieldable: () -> boolean,
-            close: (thread) -> boolean,
+            close: (thread) -> (boolean, any?),
         }",
     ),
 ];
