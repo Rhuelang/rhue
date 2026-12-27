@@ -16,7 +16,8 @@ const WRITES: &[&str] = &[
     "getmetatable('').__index = {}",
     "rawset(getmetatable(''), '__add', function() return 1 end)",
     "table.insert(math, 1)",
-    "table.remove(string)",
+    "table.insert(math, 100, 1)",
+    "table.insert(math, -1, 1)",
     "table.sort(math)",
     "table.clear(string)",
     "setmetatable(math, {})",
@@ -70,6 +71,11 @@ fn assert_refuses_every_write(mut e: Engine) {
             "`{write}` failed with something else: {err}"
         );
     }
+    // a library has no list in it, so there's nothing to take out or refuse
+    assert_eq!(
+        e.eval_in(&a, "return table.remove(string)").unwrap(),
+        Vec::new()
+    );
     assert_eq!(e.eval_in(&b, ORIGINALS).unwrap(), originals());
     assert_eq!(e.eval_in(&a, ORIGINALS).unwrap(), originals());
     assert_eq!(e.eval(ORIGINALS).unwrap(), originals());
