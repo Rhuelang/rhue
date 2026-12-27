@@ -83,6 +83,12 @@ fn spacing_rules() {
             "local a, b = ...; return a\n",
         ),
         ("x = t [1] [2] . y", "x = t[1][2].y\n"),
+        ("@native  function f() end", "@native function f() end\n"),
+        (
+            "@[ native,deprecated{use='g'} ]local function f() end",
+            "@[native, deprecated{ use = 'g' }] local function f() end\n",
+        ),
+        ("g(@native function() end)", "g(@native function() end)\n"),
         ("local x = 1 -- note   ", "local x = 1 -- note\n"),
         ("local x = --[[inline]] 1", "local x = --[[inline]] 1\n"),
     ] {

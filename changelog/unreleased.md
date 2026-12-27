@@ -24,3 +24,8 @@
 - Fix: `table.clear` on the table you're looping over ends the loop. It raised `invalid key to 'next'`.
 - Fix: `tonumber` with a base takes numbers, and `0x` in base 16. Base 10 reads everything it does without one.
 - Fix: `string.unpack` and `utf8.codes` take a number as the string, like the rest of the library.
+- Feat: Luau's function attributes parse, `@native`, `@checked`, `@deprecated` and the `@[...]` list. They don't change how anything runs.
+- Fix: An escape that doesn't mean anything is just the character, like Luau. `"\q"` is `q`.
+- Fix: `\z` skips new lines too, so a string can go over a few lines with it. A `\` at the end of a line works in files with Windows line endings.
+- Fix: `\u{41}` works in an interpolated string, the `{` got read as a hole.
+- Fix: `\u{D800}` and the other surrogates are allowed in strings.

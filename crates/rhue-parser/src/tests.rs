@@ -225,7 +225,7 @@ fn expression_errors() {
         expr_err("t[1"),
         "expected `]` to close `[`, found end of input"
     );
-    assert_eq!(expr_err(r#""\q""#), "invalid escape sequence");
+    assert_eq!(expr_err(r#""\u{zz}""#), "invalid unicode code point");
 }
 
 #[test]
@@ -711,4 +711,77 @@ fn partial_matches_the_full_parse() {
             Err(e) => assert_eq!(e[0], errors[0], "{src:?}"),
         }
     }
+}
+
+#[test]
+fn attributes_before_functions() {
+    for src in [
+        "@native function f() end",
+        "@native local function f() end",
+        "@native @checked\n-- why\nfunction t.a:b() end",
+        "@[native] function f() end",
+        "@[native, checked, deprecated] function f() end",
+        "@[deprecated{use = 'x', reason = 'y'}] function f() end",
+        "@[deprecated({use = 'x'})] function f() end",
+        "@[native('x', 1, {true})] function f() end",
+        "f(@native function() end)",
+        "return @native function() end",
+        "local native = 1",
+    ] {
+        chunk(src);
+    }
+    // the statement starts at the attribute
+    let c = chunk("@native function f() end");
+    assert_eq!(c.body.stmts[0].span, Span::new(0, 24));
+
+    for (src, want) in [
+        ("@bad function f() end", "unknown attribute `@bad`"),
+        (
+            "@native @native function f() end",
+            "`@native` is there twice",
+        ),
+        (
+            "@[native, native] function f() end",
+            "`@native` is there twice",
+        ),
+        (
+            "@native local x = 5",
+            "expected a function after the attribute, found `local`",
+        ),
+        (
+            "@native",
+            "expected a function after the attribute, found end of input",
+        ),
+        (
+            "return @native 5",
+            "expected `function` after the attribute, found number",
+        ),
+        (
+            "@ native function f() end",
+            "expected an attribute right after `@`",
+        ),
+        (
+            "@[] function f() end",
+            "expected identifier for the attribute's name, found `]`",
+        ),
+        (
+            "@[native(x)] function f() end",
+            "attributes only take literals",
+        ),
+        (
+            "@[deprecated 'x'] function f() end",
+            "`@deprecated` takes `{use = \"...\", reason = \"...\"}`",
+        ),
+        (
+            "@[deprecated{foo = 'x'}] function f() end",
+            "`@deprecated` takes `{use = \"...\", reason = \"...\"}`",
+        ),
+    ] {
+        assert_eq!(chunk_errs(src)[0], want, "{src}");
+    }
+    // one bad attribute doesn't take the rest of the file with it
+    assert_eq!(
+        chunk_errs("@bad function f() end\n@worse function g() end").len(),
+        2
+    );
 }

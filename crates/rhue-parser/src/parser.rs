@@ -479,6 +479,7 @@ impl<'s> Parser<'s> {
                 | Token::Do
                 | Token::Return
                 | Token::Function
+                | Token::At
                 | Token::Break => return,
                 Token::Semi => {
                     self.bump();
@@ -648,6 +649,24 @@ impl<'s> Parser<'s> {
                     span,
                 ))
             }
+            Token::At => {
+                self.function_attributes()?;
+                let next = self.peek();
+                if next.token != Token::Function
+                    && !(next.token == Token::Local && self.peek_nth(1).token == Token::Function)
+                {
+                    return Err(error(
+                        format!(
+                            "expected a function after the attribute, found {}",
+                            next.token.describe()
+                        ),
+                        next.span,
+                    )
+                    .with_label_boxed("expected `function` or `local function`"));
+                }
+                let function = self.statement()?;
+                Ok(stmt(function.kind, function.span))
+            }
             Token::Ident if self.type_alias_starts() => self.type_alias(),
             Token::Ident if self.text(t.span) == "continue" && self.continue_is_statement() => {
                 self.bump();
@@ -655,6 +674,95 @@ impl<'s> Parser<'s> {
             }
             _ => self.expr_statement(),
         }
+    }
+
+    /// The attributes before a function, `@native` or `@[native, deprecated]`.
+    /// They're for Luau's compiler and linter, so they only get checked.
+    fn function_attributes(&mut self) -> PResult<()> {
+        let mut seen: Vec<Rc<str>> = Vec::new();
+        while let Some(at) = self.eat(Token::At) {
+            if self.peek().span.start != at.span.end {
+                return Err(error("expected an attribute right after `@`", at.span)
+                    .with_label_boxed("no space after this"));
+            }
+            let Some(open) = self.eat(Token::LBracket) else {
+                self.attribute_name(&mut seen)?;
+                continue;
+            };
+            loop {
+                let name = self.attribute_name(&mut seen)?;
+                self.attribute_args(name)?;
+                if self.eat(Token::Comma).is_none() {
+                    break;
+                }
+            }
+            self.expect_closer(Token::RBracket, open, "[")?;
+        }
+        Ok(())
+    }
+
+    fn attribute_name(&mut self, seen: &mut Vec<Rc<str>>) -> PResult<&'static str> {
+        const KNOWN: [&str; 3] = ["checked", "deprecated", "native"];
+        let t = self.expect(Token::Ident, "for the attribute's name")?;
+        let text = self.text(t.span);
+        let Some(name) = KNOWN.into_iter().find(|&k| k == text) else {
+            return Err(error(format!("unknown attribute `@{text}`"), t.span)
+                .with_label_boxed("there's `@native`, `@checked` and `@deprecated`"));
+        };
+        if seen.iter().any(|s| &**s == name) {
+            return Err(error(format!("`@{name}` is there twice"), t.span)
+                .with_label_boxed("already has this one"));
+        }
+        seen.push(name.into());
+        Ok(name)
+    }
+
+    /// What an attribute in a list takes, written like a call's arguments. Only
+    /// `@deprecated` cares: `{use = "...", reason = "..."}`.
+    fn attribute_args(&mut self, name: &str) -> PResult<()> {
+        let start = self.peek().span;
+        let args = match self.peek().token {
+            Token::String => {
+                let t = self.bump();
+                let kind = strings::literal(self.text(t.span), t.span).map_err(Box::new)?;
+                vec![Expr { kind, span: t.span }]
+            }
+            Token::LBrace => vec![self.table_constructor()?],
+            Token::LParen => {
+                let open = self.bump();
+                let args = if self.at(Token::RParen) {
+                    Vec::new()
+                } else {
+                    self.expr_list()?
+                };
+                self.expect_closer(Token::RParen, open, "(")?;
+                args
+            }
+            _ => return Ok(()),
+        };
+        let fine = if name == "deprecated" {
+            matches!(&args[..], [])
+                || matches!(&args[..], [Expr { kind: ExprKind::Table(items), .. }]
+                    if items.iter().all(is_deprecated_field))
+        } else {
+            args.iter().all(|a| match &a.kind {
+                ExprKind::Table(items) => items.iter().all(|i| is_literal(field_value(i))),
+                _ => is_literal(a),
+            })
+        };
+        if fine {
+            return Ok(());
+        }
+        let span = start.to(self.prev().span);
+        Err(if name == "deprecated" {
+            error(
+                "`@deprecated` takes `{use = \"...\", reason = \"...\"}`",
+                span,
+            )
+            .with_label_boxed("can't use this")
+        } else {
+            error("attributes only take literals", span).with_label_boxed("not a literal")
+        })
     }
 
     /// `continue` is only a keyword in context in Luau. It's a statement unless
@@ -1723,11 +1831,12 @@ impl<'s> Parser<'s> {
                 });
             }
             Token::LBrace => return self.table_constructor(),
-            Token::Function => {
-                let kw = self.bump();
+            Token::Function | Token::At => {
+                self.function_attributes()?;
+                let kw = self.expect(Token::Function, "after the attribute")?;
                 let func = self.function_body(None, kw, false)?;
                 return Ok(Expr {
-                    span: func.span,
+                    span: tok.span.to(func.span),
                     kind: ExprKind::Function(Rc::new(func)),
                 });
             }
@@ -2081,4 +2190,32 @@ fn compound_op(token: Token) -> Option<BinOp> {
         Token::DotDotEq => BinOp::Concat,
         _ => return None,
     })
+}
+
+fn is_literal(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Nil
+            | ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::String(_)
+            | ExprKind::Bytes(_)
+    )
+}
+
+fn field_value(item: &TableItem) -> &Expr {
+    match item {
+        TableItem::Positional(v) | TableItem::Keyed { value: v, .. } => v,
+    }
+}
+
+/// `use = "..."` or `reason = "..."`.
+fn is_deprecated_field(item: &TableItem) -> bool {
+    matches!(
+        item,
+        TableItem::Keyed {
+            key: Expr { kind: ExprKind::String(k), .. },
+            value: Expr { kind: ExprKind::String(_) | ExprKind::Bytes(_), .. },
+        } if matches!(&**k, "use" | "reason")
+    )
 }

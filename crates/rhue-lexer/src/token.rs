@@ -61,10 +61,11 @@ pub enum Token {
     #[regex(r"0[bB][01_]+", |lex| radix(lex, 2))]
     Number(f64),
 
-    #[regex(r#""([^"\\\n]|\\(.|\n))*""#)]
-    #[regex(r#"'([^'\\\n]|\\(.|\n))*'"#)]
-    #[regex(r#""([^"\\\n]|\\(.|\n))*"#, unterminated_string)]
-    #[regex(r#"'([^'\\\n]|\\(.|\n))*"#, unterminated_string)]
+    // `\z` skips the whitespace after it, new lines too
+    #[regex(r#""([^"\\\n]|\\(\r\n|z[ \t\r\n\f\v]*|.|\n))*""#)]
+    #[regex(r#"'([^'\\\n]|\\(\r\n|z[ \t\r\n\f\v]*|.|\n))*'"#)]
+    #[regex(r#""([^"\\\n]|\\(\r\n|z[ \t\r\n\f\v]*|.|\n))*"#, unterminated_string)]
+    #[regex(r#"'([^'\\\n]|\\(\r\n|z[ \t\r\n\f\v]*|.|\n))*"#, unterminated_string)]
     #[regex(r"\[=*\[", long_string)]
     String,
 
@@ -140,8 +141,8 @@ pub enum Token {
     Caret,
     #[token("#")]
     Hash,
-    /// Only for `@class(param)` in definitions files, scripts have no use
-    /// for it.
+    /// For attributes: `@native` before a function, `@class(param)` in
+    /// definitions files.
     #[token("@")]
     At,
     #[token("..")]

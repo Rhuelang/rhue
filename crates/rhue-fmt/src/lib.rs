@@ -497,6 +497,8 @@ fn space_between(items: &[Item<'_>], a: usize, before_a: Option<Token>, generic:
         _ => None,
     };
     match (ta, tb) {
+        // `@native`, `@[native]`
+        (At, _) => false,
         (LBrace, RBrace) => false,
         (LBrace, _) | (_, RBrace) => true,
         (_, RParen | RBracket | Comma | Semi | Dot | Question) => false,

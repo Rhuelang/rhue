@@ -17,7 +17,7 @@ pub fn literal(raw: &str, span: Span) -> Result<ExprKind, Diagnostic> {
     if raw.starts_with('[') {
         return Ok(ExprKind::String(Rc::from(decode_long(raw))));
     }
-    let bytes = escaped_bytes(&raw[1..raw.len() - 1], span.start + 1, false)?;
+    let bytes = escaped_bytes(&raw[1..raw.len() - 1], span.start + 1)?;
     Ok(match String::from_utf8(bytes) {
         Ok(text) => ExprKind::String(Rc::from(text)),
         Err(e) => ExprKind::Bytes(Rc::from(e.into_bytes())),
@@ -46,19 +46,19 @@ fn decode_long(raw: &str) -> String {
 
 #[allow(clippy::result_large_err)]
 fn decode_quoted(raw: &str, span: Span) -> Result<String, Diagnostic> {
-    decode_escaped(&raw[1..raw.len() - 1], span.start + 1, false)
+    decode_escaped(&raw[1..raw.len() - 1], span.start + 1)
 }
 
 /// Decodes a text piece of an interpolated string starting at byte `start` of
-/// the source. `` \` ``, `\{` and `\}` are escapes in there too.
+/// the source.
 #[allow(clippy::result_large_err)]
 pub fn decode_interp_text(body: &str, start: u32) -> Result<String, Diagnostic> {
-    decode_escaped(body, start, true)
+    decode_escaped(body, start)
 }
 
 #[allow(clippy::result_large_err)]
-fn decode_escaped(body: &str, base: u32, interp: bool) -> Result<String, Diagnostic> {
-    let bytes = escaped_bytes(body, base, interp)?;
+fn decode_escaped(body: &str, base: u32) -> Result<String, Diagnostic> {
+    let bytes = escaped_bytes(body, base)?;
     String::from_utf8(bytes).map_err(|_| {
         Diagnostic::error(
             "string is not valid UTF-8",
@@ -70,7 +70,7 @@ fn decode_escaped(body: &str, base: u32, interp: bool) -> Result<String, Diagnos
 }
 
 #[allow(clippy::result_large_err)]
-fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnostic> {
+fn escaped_bytes(body: &str, base: u32) -> Result<Vec<u8>, Diagnostic> {
     let mut bytes: Vec<u8> = Vec::with_capacity(body.len());
     let src = body.as_bytes();
     let err = |at: usize, len: usize, msg: &str| {
@@ -100,10 +100,6 @@ fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnos
             b'r' => bytes.push(b'\r'),
             b't' => bytes.push(b'\t'),
             b'v' => bytes.push(0x0b),
-            b'\\' => bytes.push(b'\\'),
-            b'"' => bytes.push(b'"'),
-            b'\'' => bytes.push(b'\''),
-            b'`' | b'{' | b'}' if interp => bytes.push(e),
             b'\n' => bytes.push(b'\n'),
             b'\r' => {
                 bytes.push(b'\n');
@@ -112,7 +108,10 @@ fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnos
                 }
             }
             b'z' => {
-                while src.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
+                while src
+                    .get(i)
+                    .is_some_and(|c| matches!(c, b' ' | b'\t'..=b'\r'))
+                {
                     i += 1;
                 }
             }
@@ -135,14 +134,22 @@ fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnos
                     return Err(err(start, i - start + 1, "unterminated `\\u{...}` escape"));
                 };
                 let digits = std::str::from_utf8(&src[i + 1..close]).unwrap_or("");
-                let ch = u32::from_str_radix(digits, 16)
-                    .ok()
-                    .and_then(char::from_u32);
-                let Some(ch) = ch else {
-                    return Err(err(start, close + 1 - start, "invalid unicode code point"));
-                };
-                let mut buf = [0; 4];
-                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                let code = Some(digits)
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .and_then(|d| u32::from_str_radix(d, 16).ok());
+                match (code, code.and_then(char::from_u32)) {
+                    (_, Some(ch)) => {
+                        bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    }
+                    // half of a surrogate pair, Luau writes it out anyway
+                    (Some(c @ 0xD800..=0xDFFF), _) => {
+                        let low = |shift: u32| 0x80 | (c >> shift & 0x3f) as u8;
+                        bytes.extend_from_slice(&[0xED, low(6), low(0)]);
+                    }
+                    _ => {
+                        return Err(err(start, close + 1 - start, "invalid unicode code point"));
+                    }
+                }
                 i = close + 1;
             }
             b'0'..=b'9' => {
@@ -158,7 +165,8 @@ fn escaped_bytes(body: &str, base: u32, interp: bool) -> Result<Vec<u8>, Diagnos
                 };
                 bytes.push(byte);
             }
-            _ => return Err(err(start, 2, "invalid escape sequence")),
+            // `\\`, the quotes, `\{`, and anything else is just itself
+            _ => bytes.push(e),
         }
     }
 
@@ -187,6 +195,9 @@ mod tests {
         assert_eq!(d(r#""\u{48}\u{e9}\u{1F600}""#), "Hé😀");
         assert_eq!(d("\"a\\z   \n   b\""), "ab");
         assert_eq!(d("\"line\\\nnext\""), "line\nnext");
+        assert_eq!(d("\"line\\\r\nnext\""), "line\nnext");
+        // what isn't an escape is itself
+        assert_eq!(d(r#""\q\-\{\é\X41""#), "q-{éX41");
     }
 
     #[test]
@@ -201,7 +212,7 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert_eq!(e(r#""\q""#), "invalid escape sequence");
+        assert_eq!(e(r#""\u{+41}""#), "invalid unicode code point");
         assert_eq!(e(r#""\x4""#), "`\\x` must be followed by two hex digits");
         assert_eq!(e(r#""\300""#), "decimal escape is larger than 255");
         assert_eq!(e(r#""\xff""#), "string is not valid UTF-8");
@@ -213,6 +224,7 @@ mod tests {
         let lit = |raw: &str| literal(raw, Span::new(0, rhue_common::offset(raw.len()))).unwrap();
         assert!(matches!(lit(r#""\xC3\xA9""#), ExprKind::String(s) if &*s == "é"));
         assert!(matches!(lit(r#""a\xff\0""#), ExprKind::Bytes(b) if &*b == b"a\xff\0"));
+        assert!(matches!(lit(r#""\u{D800}""#), ExprKind::Bytes(b) if &*b == b"\xED\xA0\x80"));
         assert!(matches!(lit(r#"'\200'"#), ExprKind::Bytes(b) if *b == [200]));
         // long strings have no escapes, so they're always text
         assert!(matches!(lit(r"[[\xff]]"), ExprKind::String(s) if &*s == r"\xff"));

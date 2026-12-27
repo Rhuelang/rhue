@@ -366,7 +366,7 @@ fn interpolation_syntax_errors() {
         ),
         ("return `abc", "unterminated string"),
         ("return `{x`", "unterminated string"),
-        ("return `a \\q`", "invalid escape sequence"),
+        ("return `a \\u{zz}`", "invalid unicode code point"),
         ("return `{1 +}`", "expected an expression"),
     ] {
         let err = e.eval(src).unwrap_err();

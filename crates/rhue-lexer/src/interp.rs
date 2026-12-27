@@ -27,6 +27,20 @@ pub enum ScanError {
     Unterminated(usize),
 }
 
+/// How long the escape at the start of `rest` is, as far as finding the end of
+/// the string goes. `\z` takes the whitespace after it, new lines too, and the
+/// `{` of a `\u{...}` isn't a hole.
+fn escape_len(rest: &[u8]) -> usize {
+    match (rest.get(1), rest.get(2)) {
+        (Some(b'z'), _) => {
+            let space = |b: &&u8| matches!(b, b' ' | b'\t'..=b'\r');
+            2 + rest[2..].iter().take_while(space).count()
+        }
+        (Some(b'\r'), Some(b'\n')) | (Some(b'u'), Some(b'{')) => 3,
+        _ => 2,
+    }
+}
+
 /// Scans the rest of an interpolated string after the opening backtick. Returns
 /// how many bytes it covers, closing backtick included.
 pub fn scan(rest: &[u8]) -> Result<usize, ScanError> {
@@ -35,7 +49,7 @@ pub fn scan(rest: &[u8]) -> Result<usize, ScanError> {
         match rest.get(i) {
             None | Some(b'\n') => return Err(ScanError::Unterminated(i)),
             Some(b'`') => return Ok(i + 1),
-            Some(b'\\') => i += 2,
+            Some(b'\\') => i += escape_len(&rest[i..]),
             Some(b'{') => i = scan_hole(rest, i + 1)?,
             Some(_) => i += 1,
         }
@@ -64,7 +78,7 @@ fn scan_hole(rest: &[u8], start: usize) -> Result<usize, ScanError> {
                 loop {
                     match rest.get(i) {
                         None | Some(b'\n') => return Err(ScanError::Unterminated(i)),
-                        Some(b'\\') => i += 2,
+                        Some(b'\\') => i += escape_len(&rest[i..]),
                         Some(&c) if c == q => {
                             i += 1;
                             break;
@@ -135,7 +149,7 @@ pub fn pieces(raw: &str) -> Vec<Piece> {
     let mut i = 1;
     while i < end {
         match bytes[i] {
-            b'\\' => i += 2,
+            b'\\' => i += escape_len(&bytes[i..]),
             b'{' => {
                 if i > text_start {
                     out.push(Piece::Text(text_start..i));
@@ -168,6 +182,10 @@ mod tests {
             ("`{`in {x}`}` after", 12),
             ("`{a --[[ } ]] }`", 16),
             ("`\\{ not a hole \\}`", 18),
+            ("`\\u{41}{x}`", 11),
+            ("`a\\z\n  b`", 9),
+            ("`{\"a\\z\n\"}`", 10),
+            ("`a\\\r\nb`", 7),
         ] {
             assert_eq!(scan(&src.as_bytes()[1..]).map(|n| n + 1), Ok(len), "{src}");
         }
