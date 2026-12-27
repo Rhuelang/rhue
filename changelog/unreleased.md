@@ -1,1 +1,3 @@
 - Fix: `#` counts past nils in a constructor, `{...}`, `table.pack`, `table.move` and lists from the host, the way Luau does. `#{1, nil, 3}` was 1 and it's 3 now, and `table.unpack` gives all three.
+- Fix: `xpcall` runs its handler where the error happened, so `debug.traceback` as the handler shows the functions that led there. It only showed the `xpcall` itself.
+- Fix: `xpcall` gives one result from its handler, any after that got passed on too.
