@@ -81,20 +81,10 @@ impl Value {
     }
 }
 
-/// `tostring` of a vector, the way Luau writes it: `1, 2, 3`.
+/// `tostring` of a vector, the way Luau writes it: `1, 2, 3`. Components show
+/// up as the number you'd read out of them, so 0.1 is `0.10000000149011612`.
 pub fn vector_text(v: [f32; 3]) -> String {
-    // each component at `f32` precision (`0.1`, not the `f64` it widens to)
-    v.map(|c| {
-        if !c.is_finite() {
-            format_number(f64::from(c))
-        } else if c.abs() < 1e16 {
-            c.to_string()
-        } else {
-            // `1e20` the way Lua writes it, `1e+20`
-            format!("{c:e}").replacen('e', "e+", 1)
-        }
-    })
-    .join(", ")
+    v.map(|c| format_number(f64::from(c))).join(", ")
 }
 
 #[cfg(test)]

@@ -10,3 +10,6 @@
 - Fix: `string.format` handles precision on `%x`, `%X` and `%o`, zeros after the `0x`, `-0`, `%u` with a negative number, and `%g` when rounding adds a digit.
 - Fix: `for i = 1, 3, 0` doesn't loop, like in Luau. It's still an error when it would never stop.
 - Fix: `os.difftime` counts whole seconds, like Luau.
+- Fix: Numbers print like Luau's. `1e16` is `10000000000000000` and `1e-6` is `0.000001`, the exponent starts at `1e+21` and `1e-07`.
+- Fix: NaN is always `nan`. It could be `-nan` depending on the CPU.
+- Fix: Vectors print their components in full, like Luau (`0.10000000149011612`, not `0.1`).

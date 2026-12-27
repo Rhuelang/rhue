@@ -318,7 +318,7 @@ fn fibonacci() {
 fn strings() {
     assert_eq!(one("return 'a' .. 'b' .. 'c'"), s("abc"));
     assert_eq!(one("return 1 .. 2"), s("12"));
-    assert_eq!(one("return 'x' .. 1.5 .. 'y' .. 10 ^ 20"), s("x1.5y1e+20"));
+    assert_eq!(one("return 'x' .. 1.5 .. 'y' .. 10 ^ 21"), s("x1.5y1e+21"));
     assert_eq!(one("return #'hello'"), n(5.0));
     assert_eq!(one("return #'héllo'"), n(6.0), "length is in bytes");
     assert_eq!(one(r#"return "tab\there\u{21}""#), s("tab\there!"));

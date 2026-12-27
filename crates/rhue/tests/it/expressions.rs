@@ -96,7 +96,13 @@ fn formatting_matches_luau() {
     assert_eq!(shown("1 + 2"), "3");
     assert_eq!(shown("7 / 2"), "3.5");
     assert_eq!(shown("0.1 + 0.2"), "0.30000000000000004");
-    assert_eq!(shown("10 ^ 20"), "1e+20");
+    assert_eq!(shown("10 ^ 20"), "100000000000000000000");
+    assert_eq!(shown("10 ^ 21"), "1e+21");
+    assert_eq!(shown("1e-6"), "0.000001");
+    assert_eq!(shown("1e-7"), "1e-07");
+    // Luau never puts a sign on it
+    assert_eq!(shown("0 / 0"), "nan");
+    assert_eq!(shown("-(0 / 0)"), "nan");
     assert_eq!(shown("1 / 0"), "inf");
     assert_eq!(shown("nil"), "nil");
     assert_eq!(shown("not nil"), "true");
