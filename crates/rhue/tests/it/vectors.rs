@@ -68,17 +68,17 @@ return a == b, a ~= vector.zero, rawequal(a, b), t[b], t[vector.create(-0, 0, 0)
 #[test]
 fn vector_arithmetic() {
     let src = "local a, b = vector.create(1, 2, 3), vector.create(4, 5, 6)
-return a + b, b - a, a * b, b / a, a * 2, 2 * a, b / 2, 12 / a, b // 4, -a";
+return a + b, b - a, a * b, b / a, a * 2, 2 * a, b / 2, 12 / a, b // 4, 7 // a, -a";
     assert_eq!(
         run(src),
-        "5, 7, 9 | 3, 3, 3 | 4, 10, 18 | 4, 2.5, 2 | 2, 4, 6 | 2, 4, 6 | 2, 2.5, 3 | 12, 6, 4 | 1, 1, 1 | -1, -2, -3"
+        "5, 7, 9 | 3, 3, 3 | 4, 10, 18 | 4, 2.5, 2 | 2, 4, 6 | 2, 4, 6 | 2, 2.5, 3 | 12, 6, 4 | 1, 1, 1 | 7, 3, 2 | -1, -2, -3"
     );
     for (expr, op) in [
         ("vector.one + 1", "add"),
         ("1 - vector.one", "sub"),
         ("vector.one % vector.one", "mod"),
         ("vector.one ^ 2", "pow"),
-        ("2 // vector.one", "idiv"),
+        ("2 % vector.one", "mod"),
     ] {
         assert!(
             error(&format!("return {expr}")).contains(&format!("arithmetic ({op})")),
@@ -88,6 +88,11 @@ return a + b, b - a, a * b, b / a, a * 2, 2 * a, b / 2, 12 / a, b // 4, -a";
     assert_eq!(
         error("return vector.one < vector.zero"),
         "attempt to compare vector < vector"
+    );
+    // 0.1 as an f32 is a bit over 0.1, so ten of them don't fit in 1
+    assert_eq!(
+        run("return vector.one // 0.1, 1 // (vector.one * 0.1)"),
+        "9, 9, 9 | 9, 9, 9"
     );
     // in compound assignment and loops, as any value
     assert_eq!(
@@ -347,4 +352,51 @@ fn vector_members_check() {
         .unwrap();
     // a vector still can't take a string
     assert!(host_check("return Vector3.one * \"2\"").is_err());
+}
+
+#[test]
+fn vector_lerp() {
+    let src = "local a, b = vector.create(1, 2, 3), vector.create(5, 0, 7)
+return vector.lerp(a, b, 0), vector.lerp(a, b, 0.5), vector.lerp(a, b, 2), vector.lerp(a, b, 1) == b,
+  vector.lerp(vector.zero, vector.one / 0, 1)";
+    assert_eq!(
+        run(src),
+        "1, 2, 3 | 3, 1, 5 | 9, -2, 11 | true | inf, inf, inf"
+    );
+    assert!(error("vector.lerp(vector.one, 5, 1)").contains("#2 to 'lerp'"));
+    assert!(error("vector.lerp(vector.one, vector.one)").contains("#3 to 'lerp'"));
+    assert!(
+        check("--!strict\nlocal v: vector = 7 // vector.lerp(vector.zero, vector.one, 0.5)")
+            .is_ok()
+    );
+    assert!(
+        check("--!strict\nlocal v = vector.lerp(vector.zero, vector.one, vector.one)").is_err()
+    );
+}
+
+#[test]
+fn buffers_hold_vectors() {
+    let src = "local b, v = buffer.create(16), vector.create(1.5, -2, 0.1)
+buffer.writevectorf32x3(b, 4, v)
+buffer.writevectorf32x2(b, 0, vector.create(9, 8, 7))
+return buffer.readvectorf32x3(b, 4), buffer.readvectorf32x2(b, 8), buffer.readf32(b, 0),
+  buffer.readvectorf32x3(b, 4).z == v.z";
+    assert_eq!(
+        run(src),
+        "8, -2, 0.10000000149011612 | -2, 0.10000000149011612, 0 | 9 | true"
+    );
+    for (call, fits) in [
+        ("readvectorf32x2(b, 8)", true),
+        ("readvectorf32x2(b, 9)", false),
+        ("readvectorf32x3(b, 4)", true),
+        ("readvectorf32x3(b, 5)", false),
+        ("readvectorf32x3(b, -1)", false),
+        ("writevectorf32x2(b, 9, vector.one)", false),
+        ("writevectorf32x3(b, 5, vector.one)", false),
+        ("writevectorf32x3(b, 2^53, vector.one)", false),
+    ] {
+        let ran = Engine::new().eval(&format!("local b = buffer.create(16) buffer.{call}"));
+        assert_eq!(ran.is_ok(), fits, "{call}");
+    }
+    assert!(error("buffer.writevectorf32x2(buffer.create(8), 0, 5)").contains("#3 to"));
 }

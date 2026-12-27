@@ -888,3 +888,51 @@ fn operators_read_numbers_from_strings() {
     assert!(e.contains("step is zero"), "{e}");
     assert!(error("return '5' < 6").contains("attempt to compare"));
 }
+
+#[test]
+fn math_constants_and_checks() {
+    for (expr, want) in [
+        ("math.e, math.tau == 2 * math.pi", "2.718281828459045, true"),
+        (
+            "math.phi, math.sqrt2",
+            "1.618033988749895, 1.4142135623730951",
+        ),
+        ("math.nan, math.nan == math.nan", "nan, false"),
+        (
+            "math.isnan(math.nan), math.isnan(1), math.isnan(math.huge)",
+            "true, false, false",
+        ),
+        (
+            "math.isinf(-math.huge), math.isinf(1), math.isinf(math.nan)",
+            "true, false, false",
+        ),
+        (
+            "math.isfinite('5'), math.isfinite(-math.huge), math.isfinite(math.nan)",
+            "true, false, false",
+        ),
+    ] {
+        assert_eq!(run(&format!("return {expr}")), want, "{expr}");
+    }
+}
+
+#[test]
+fn format_anything() {
+    let src = r#"local t = setmetatable({}, { __tostring = function() return "hey" end })
+return string.format("%*|%*|%*|%*|%*x%d%%", 1.5, nil, true, "a", t, 3)"#;
+    assert_eq!(run(src), "1.5|nil|true|a|heyx3%");
+    // bytes come through as they are
+    assert_eq!(run(r#"return #string.format("%*", "a\0\xff")"#), "3");
+    for (call, message) in [
+        ("('%*'):format()", "missing argument #2"),
+        ("('%5*'):format(1)", "doesn't take"),
+        (
+            "('%*'):format(setmetatable({}, { __tostring = function() error('boom') end }))",
+            "boom",
+        ),
+    ] {
+        let got = run(&format!(
+            "return select(2, pcall(function() return {call} end))"
+        ));
+        assert!(got.contains(message), "{call}: {got}");
+    }
+}

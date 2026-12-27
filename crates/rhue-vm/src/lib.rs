@@ -5322,8 +5322,8 @@ fn arith_values(op: ArithOp, l: Value, r: Value) -> Result<Value, String> {
 }
 
 /// Arithmetic with vectors, the way Luau defines it: componentwise between two
-/// vectors (`+ - * / //`), and scaling by a number (`v * n`, `n * v`, `v / n`,
-/// `n / v`, `v // n`). Done in `f32`.
+/// vectors (`+ - * / //`), and `* / //` with a number on either side. Done in
+/// `f32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "stack slots and pcs stay far under u32 (the stack and code are capped), opcodes are a byte"
@@ -5335,7 +5335,8 @@ fn vector_arith(op: ArithOp, l: Value, r: Value) -> Result<Value, String> {
             ArithOp::Sub => x - y,
             ArithOp::Mul => x * y,
             ArithOp::Div => x / y,
-            ArithOp::IDiv => (x / y).floor(),
+            // divided as `f64`, an `f32` could round up to the next whole number
+            ArithOp::IDiv => (f64::from(x) / f64::from(y)).floor() as f32,
             ArithOp::Mod | ArithOp::Pow => unreachable!("rejected below"),
         }
     };
@@ -5344,9 +5345,7 @@ fn vector_arith(op: ArithOp, l: Value, r: Value) -> Result<Value, String> {
         _ if matches!(op, ArithOp::Mod | ArithOp::Pow) => None,
         (Value::Vector(a), Value::Vector(b)) => Some([0, 1, 2].map(|i| apply(a[i], b[i]))),
         (Value::Vector(a), Value::Number(n)) if scalable => Some(a.map(|c| apply(c, n as f32))),
-        (Value::Number(n), Value::Vector(b)) if matches!(op, ArithOp::Mul | ArithOp::Div) => {
-            Some(b.map(|c| apply(n as f32, c)))
-        }
+        (Value::Number(n), Value::Vector(b)) if scalable => Some(b.map(|c| apply(n as f32, c))),
         _ => None,
     };
     v.map(Value::Vector).ok_or_else(|| {

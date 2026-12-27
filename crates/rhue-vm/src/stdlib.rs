@@ -12,6 +12,7 @@
 )]
 
 use std::cell::Cell;
+use std::f64::consts;
 use std::rc::Rc;
 
 use crate::heap::{Heap, StrRef};
@@ -225,6 +226,18 @@ pub(crate) fn install(vm: &mut Vm) {
                     })
                 }),
             ),
+            (
+                "isnan",
+                Rc::new(|ctx, a| math_is(ctx, a, "isnan", f64::is_nan)),
+            ),
+            (
+                "isinf",
+                Rc::new(|ctx, a| math_is(ctx, a, "isinf", f64::is_infinite)),
+            ),
+            (
+                "isfinite",
+                Rc::new(|ctx, a| math_is(ctx, a, "isfinite", f64::is_finite)),
+            ),
             ("log", Rc::new(math_log)),
             ("fmod", Rc::new(math_fmod)),
             ("min", Rc::new(|ctx, a| math_fold(ctx, a, "min", smaller))),
@@ -244,12 +257,19 @@ pub(crate) fn install(vm: &mut Vm) {
         ],
     );
     if let Value::Table(m) = math {
-        let pi = vm.string("pi");
-        let huge = vm.string("huge");
-        vm.heap_mut().with_table(m, |t| {
-            let _ = t.set(pi, Value::Number(std::f64::consts::PI));
-            let _ = t.set(huge, Value::Number(f64::INFINITY));
-        });
+        for (name, n) in [
+            ("pi", consts::PI),
+            ("tau", consts::TAU),
+            ("e", consts::E),
+            ("phi", PHI),
+            ("sqrt2", consts::SQRT_2),
+            ("huge", f64::INFINITY),
+            ("nan", f64::NAN),
+        ] {
+            let key = vm.string(name);
+            vm.heap_mut()
+                .with_table(m, |t| t.set(key, Value::Number(n)).is_ok());
+        }
     }
     vm.set_global("math", math);
     crate::coroutine::install(vm);
@@ -1586,6 +1606,22 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 (at, argn) = (at + 1, argn + 1);
                 continue;
             }
+            // whatever it is, the way `tostring` does it
+            (Some(b'*'), _) => {
+                let v = arg(args, argn, "format")?;
+                let v = ctx.tostring_meta(v)?.unwrap_or(v);
+                if let Value::String(s) = v {
+                    let size = ctx.heap().bytes(s).len();
+                    ctx.reserve(out.len() + size)?;
+                    ctx.charge(size as u64 / 8)?;
+                    out.extend_from_slice(ctx.heap().bytes(s));
+                } else {
+                    ctx.reserve(out.len())?;
+                    out.extend_from_slice(ctx.display(v).as_bytes());
+                }
+                (at, argn) = (at + 1, argn + 1);
+                continue;
+            }
             _ => {}
         }
         let mut flags = String::new();
@@ -1713,6 +1749,7 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                     other => ctx.display(other).into_bytes(),
                 }
             }
+            '*' => return Err("'%*' doesn't take a width or flags".into()),
             other => return Err(format!("invalid conversion '%{other}' to 'format'").into()),
         };
         let pad = if width == 0 {
@@ -1979,6 +2016,14 @@ fn math_clamp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         );
     }
     Ok(smallvec![Value::Number(smaller(larger(x, lo), hi))])
+}
+
+/// The golden ratio, `consts` only has it on newer Rusts.
+const PHI: f64 = 1.618_033_988_749_895;
+
+/// `math.isnan` and the other two.
+fn math_is(ctx: &mut NativeCtx<'_>, args: &[Value], fname: &str, is: fn(f64) -> bool) -> R {
+    Ok(smallvec![Value::Bool(is(num(ctx, args, 0, fname)?))])
 }
 
 fn math_lerp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {

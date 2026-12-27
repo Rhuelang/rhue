@@ -15,6 +15,7 @@ use smallvec::smallvec;
 
 use crate::heap::BufRef;
 use crate::stdlib::{bad_arg, bytes_arg, num};
+use crate::vectorlib::vec_arg;
 use crate::{NativeCtx, NativeError, Rets, Value, Vm};
 
 type R = Result<Rets, NativeError>;
@@ -116,6 +117,35 @@ macro_rules! numeric {
             }),
         ));
     };
+}
+
+/// `buffer.readvectorf32xN`, `N` `f32`s in a row. With two `z` is 0.
+fn readvector<const N: usize>(ctx: &mut NativeCtx<'_>, a: &[Value], f: &str) -> R {
+    let b = buf(a, 0, f)?;
+    let bytes = ctx.heap().buffer(b);
+    let r = range(
+        bytes.len(),
+        int(ctx, a, 1, f)?,
+        (N * size_of::<f32>()) as i64,
+    )?;
+    let mut v = [0.0; 3];
+    for (c, bytes) in v.iter_mut().zip(bytes[r].as_chunks().0) {
+        *c = f32::from_le_bytes(*bytes);
+    }
+    Ok(smallvec![Value::Vector(v)])
+}
+
+/// `buffer.writevectorf32xN`, the vector's first `N` components.
+fn writevector<const N: usize>(ctx: &mut NativeCtx<'_>, a: &[Value], f: &str) -> R {
+    let b = buf(a, 0, f)?;
+    let offset = int(ctx, a, 1, f)?;
+    let v = vec_arg(a, 2, f)?;
+    let bytes = ctx.heap_mut().buffer_mut(b);
+    let r = range(bytes.len(), offset, (N * size_of::<f32>()) as i64)?;
+    for (c, bytes) in v.iter().zip(bytes[r].as_chunks_mut().0) {
+        *bytes = c.to_le_bytes();
+    }
+    Ok(smallvec![])
 }
 
 fn create(ctx: &mut NativeCtx<'_>, a: &[Value]) -> R {
@@ -284,6 +314,22 @@ pub(crate) fn install(vm: &mut Vm) {
         ("fill", Rc::new(fill)),
         ("readbits", Rc::new(readbits)),
         ("writebits", Rc::new(writebits)),
+        (
+            "readvectorf32x2",
+            Rc::new(|ctx, a| readvector::<2>(ctx, a, "readvectorf32x2")),
+        ),
+        (
+            "readvectorf32x3",
+            Rc::new(|ctx, a| readvector::<3>(ctx, a, "readvectorf32x3")),
+        ),
+        (
+            "writevectorf32x2",
+            Rc::new(|ctx, a| writevector::<2>(ctx, a, "writevectorf32x2")),
+        ),
+        (
+            "writevectorf32x3",
+            Rc::new(|ctx, a| writevector::<3>(ctx, a, "writevectorf32x3")),
+        ),
     ];
     numeric!(entries, "readi8", "writei8", i8, int);
     numeric!(entries, "readu8", "writeu8", u8, int);

@@ -17,7 +17,7 @@ use crate::{NativeError, Rets, Value, Vm};
 type R = Result<Rets, NativeError>;
 type V = [f32; 3];
 
-fn vec_arg(args: &[Value], i: usize, f: &str) -> Result<V, NativeError> {
+pub(crate) fn vec_arg(args: &[Value], i: usize, f: &str) -> Result<V, NativeError> {
     match args.get(i).copied().unwrap_or(Value::Nil) {
         Value::Vector(v) => Ok(v),
         other => Err(bad_arg(i + 1, f, "vector", other)),
@@ -151,6 +151,19 @@ pub(crate) fn install(vm: &mut Vm) {
                     }
                 }
                 vector([0, 1, 2].map(|k| v[k].max(lo[k]).min(hi[k])))
+            }),
+        ),
+        (
+            "lerp",
+            Rc::new(|ctx, a| {
+                let (x, y) = (vec_arg(a, 0, "lerp")?, vec_arg(a, 1, "lerp")?);
+                let t = num(ctx, a, 2, "lerp")? as f32;
+                // exact at both ends, like `math.lerp`
+                vector(if t == 1.0 {
+                    y
+                } else {
+                    [0, 1, 2].map(|k| x[k] + (y[k] - x[k]) * t)
+                })
             }),
         ),
         ("max", fold("max", f32::max)),
