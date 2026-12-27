@@ -14,6 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `xpcall` runs its handler where the error happened, so `debug.traceback` as the handler shows the functions that led there. It only showed the `xpcall` itself.
 - Fix: `xpcall` gives one result from its handler, any after that got passed on too.
 - Fix: `table.insert` and `table.remove` take positions outside the list, like in Luau. `table.insert(t, 100, "x")` sets `t[100]`, and `table.remove(t, 100)` does nothing instead of raising an error.
+- Fix: `a .. f()` and `a ..= f()` use the `a` from before `f` ran, like in Luau. If `f` changed it you'd get the new one.
 
 ## [3.15.3] - 2026-12-26
 
