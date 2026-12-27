@@ -6,8 +6,11 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.15.3] - 2026-12-26
 
+A fix for `os.time`, and a few places where scripts quietly got a different answer than Luau gives. Update if you run scripts you don't trust in a build with overflow checks on.
+
+- Fix: `os.time` takes any date. A huge one overflowed, which panicked in builds with overflow checks on (debug builds have them).
 - Fix: Assigning to `math.pi`, `math.huge`, `utf8.charpattern`, `vector.zero` or `vector.one` is a type error. The libraries are frozen, so it only failed once the script ran.
 - Fix: Loops call a table with `__call`, `for x in callable do` went over its fields instead.
 - Fix: `coroutine.close` gives `false` and the error for a coroutine that died of one, it always said `true`.
