@@ -409,7 +409,7 @@ impl Checker<'_> {
     }
 
     /// Arithmetic involving a vector, the way Luau allows it: `+ - * / //`
-    /// between vectors, and `v * n`, `n * v`, `v / n`, `n / v`, `v // n`.
+    /// between vectors, and `* / //` with a number on either side.
     /// `None` when neither side is a vector, or when the other side has its
     /// own metamethod for it (a host's `transform * vector`).
     fn vector_arith(
@@ -429,7 +429,7 @@ impl Checker<'_> {
         let other_ok = match (lv, rv) {
             (true, true) => !matches!(op, Mod | Pow),
             (true, false) => r.is_any() || (matches!(op, Mul | Div | IDiv) && number(self, r)),
-            (false, true) => l.is_any() || (matches!(op, Mul | Div) && number(self, l)),
+            (false, true) => l.is_any() || (matches!(op, Mul | Div | IDiv) && number(self, l)),
             (false, false) => unreachable!("one is a vector"),
         };
         if !other_ok {

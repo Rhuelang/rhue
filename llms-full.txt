@@ -893,12 +893,12 @@ Libraries, exactly what's in them:
 - `coroutine`: close, create, isyieldable, resume, running, status, wrap, yield
 - `table`: clear, clone, concat, create, find, freeze, insert, isfrozen, move, pack, remove, sort, unpack
 - `string`: byte, char, find, format, gmatch, gsub, len, lower, match, rep, reverse, split, sub, upper
-- `math`: abs, acos, asin, atan, atan2, ceil, clamp, cos, cosh, deg, exp, floor, fmod, frexp, huge, ldexp, lerp, log, log10, map, max, min, modf, noise, pi, pow, rad, random, randomseed, round, sign, sin, sinh, sqrt, tan, tanh
+- `math`: abs, acos, asin, atan, atan2, ceil, clamp, cos, cosh, deg, e, exp, floor, fmod, frexp, huge, isfinite, isinf, isnan, ldexp, lerp, log, log10, map, max, min, modf, nan, noise, phi, pi, pow, rad, random, randomseed, round, sign, sin, sinh, sqrt, sqrt2, tan, tanh, tau
 - `utf8`: char, codepoint, codes, len, offset
 - `os`: clock, date, difftime, time (dates are UTC)
 - `bit32`: arshift, band, bnot, bor, btest, bxor, byteswap, countlz, countrz, extract, lrotate, lshift, replace, rrotate, rshift
-- `buffer`: copy, create, fill, fromstring, len, readbits, readf32, readf64, readi8, readi16, readi32, readu8, readu16, readu32, readstring, tostring, writebits, writef32, writef64, writei8, writei16, writei32, writeu8, writeu16, writeu32, writestring
-- `vector`: abs, angle, ceil, clamp, create, cross, dot, floor, magnitude, max, min, normalize, one, sign, zero
+- `buffer`: copy, create, fill, fromstring, len, readbits, readf32, readf64, readi8, readi16, readi32, readu8, readu16, readu32, readstring, readvectorf32x2, readvectorf32x3, tostring, writebits, writef32, writef64, writei8, writei16, writei32, writeu8, writeu16, writeu32, writestring, writevectorf32x2, writevectorf32x3
+- `vector`: abs, angle, ceil, clamp, create, cross, dot, floor, lerp, magnitude, max, min, normalize, one, sign, zero
 - `debug`: info, traceback
 - `task` (only if the host opened it): wait, delay, spawn, defer, cancel
 

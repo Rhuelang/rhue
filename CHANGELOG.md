@@ -23,6 +23,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: Numbers print like Luau's. `1e16` is `10000000000000000` and `1e-6` is `0.000001`, the exponent starts at `1e+21` and `1e-07`.
 - Fix: NaN is always `nan`. It could be `-nan` depending on the CPU.
 - Fix: Vectors print their components in full, like Luau (`0.10000000149011612`, not `0.1`).
+- Feat: `math.e`, `tau`, `phi`, `sqrt2` and `nan`, plus `math.isnan`, `math.isinf` and `math.isfinite`.
+- Feat: `vector.lerp`, and `buffer.readvectorf32x2`, `readvectorf32x3`, `writevectorf32x2` and `writevectorf32x3` for vectors in buffers.
+- Feat: `%*` in `string.format` takes any value and prints it like `tostring`, `__tostring` included.
+- Fix: `7 // v` works on a vector, like `7 / v` already did.
+- Fix: `//` on vectors rounds down the exact result, like Luau. `vector.one // 0.1` is 9, and it was 10 because the division got rounded first.
 
 ## [3.15.3] - 2026-12-26
 
