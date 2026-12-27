@@ -358,6 +358,12 @@ impl Checker<'_> {
         if let Some(t) = self.vector_arith(op, l, r, event, op_span) {
             return t;
         }
+        // without a `__le`, `l <= r` is `not (r < l)`
+        let by_lt = event == "__le"
+            && [l, r].iter().all(|t| {
+                self.metamethod(t, "__le").is_none() && self.metamethod(t, "__lt").is_some()
+            });
+        let (l, r, event) = if by_lt { (r, l, "__lt") } else { (l, r, event) };
         if !event.is_empty()
             && let Some(result) = self.meta_operator(l, r, event, op_span)
         {

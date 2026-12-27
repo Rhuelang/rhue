@@ -5087,6 +5087,11 @@ impl Vm {
                                 }
                                 continue;
                             }
+                            if table.is_cleared() {
+                                charge!(at, cost);
+                                regs!()[a + 3] = Value::Nil;
+                                continue;
+                            }
                         }
                         match regs!()[a] {
                             // `__iter` gives the iterator triple once on the
@@ -5134,6 +5139,9 @@ impl Vm {
                                             regs!()[a + 3 + i] =
                                                 if i == 1 { v } else { Value::Nil };
                                         }
+                                    }
+                                    Err(table::InvalidKey) if self.heap.table(t).is_cleared() => {
+                                        regs!()[a + 3] = Value::Nil;
                                     }
                                     Err(table::InvalidKey) => fail!(at, "invalid key to 'next'"),
                                 }

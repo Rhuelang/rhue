@@ -936,3 +936,35 @@ return string.format("%*|%*|%*|%*|%*x%d%%", 1.5, nil, true, "a", t, 3)"#;
         assert!(got.contains(message), "{call}: {got}");
     }
 }
+
+#[test]
+fn tonumber_with_a_base() {
+    for (args, want) in [
+        ("12, 16", "18"),
+        ("12, 10", "12"),
+        ("1.5, 10", "1.5"),
+        ("1.5, 16", "nil"),
+        ("true, 10", "nil"),
+        ("'1e1', 10", "10"),
+        ("'0x1F', 10", "31"),
+        ("'0x1F', 16", "31"),
+        ("' -0X1f ', 16", "-31"),
+        ("'0x', 16", "nil"),
+        ("'0x1', 8", "nil"),
+        ("'-+1', 8", "nil"),
+        ("'++1', 8", "nil"),
+        ("'z', 36", "35"),
+    ] {
+        assert_eq!(run(&format!("return tonumber({args})")), want, "{args}");
+    }
+    assert!(error("return tonumber(true, 16)").contains("string expected, got boolean"));
+}
+
+#[test]
+fn numbers_as_strings_everywhere() {
+    assert_eq!(run("return string.unpack('bb', 12)"), "49, 50, 3");
+    assert_eq!(
+        run("local s = '' for i, c in utf8.codes(12) do s ..= i .. ':' .. c .. ' ' end return s"),
+        "1:49 2:50 "
+    );
+}
