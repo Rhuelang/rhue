@@ -1,1 +1,5 @@
 - Fix: Assigning to `math.pi`, `math.huge`, `utf8.charpattern`, `vector.zero` or `vector.one` is a type error. The libraries are frozen, so it only failed once the script ran.
+- Fix: Loops call a table with `__call`, `for x in callable do` went over its fields instead.
+- Fix: `coroutine.close` gives `false` and the error for a coroutine that died of one, it always said `true`.
+- Fix: String interpolation asks for `__tostring` even next to a string that isn't UTF-8, and keeps the exact bytes it returns.
+- Fix: `==` between two tables only calls `__eq` when both have the same one, like Luau. Host classes still pick for themselves.

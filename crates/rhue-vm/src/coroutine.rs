@@ -380,7 +380,15 @@ impl Vm {
                 self.close_upvalues(0);
                 let state = self.take_state();
                 self.keep_spare(state);
-                self.heap.thread_state_mut(co).thens.clear();
+                let st = self.heap.thread_state_mut(co);
+                st.thens.clear();
+                // for `coroutine.close`
+                if let (ThreadEnd::Failed, Err(e)) = (end, &result)
+                    && e.catchable()
+                {
+                    st.stack = vec![e.value()];
+                    st.stack_top = 1;
+                }
                 let (t, bytes) = self.heap.thread_and_bytes(co);
                 t.account(bytes);
                 self.finish_thread(co, end);
@@ -879,6 +887,16 @@ impl Vm {
         }
     }
 
+    /// The error a coroutine died of, if it did and nothing closed it since. It
+    /// stays in the dead thread's stack, so the collector already finds it.
+    pub(crate) fn thread_error(&self, co: ThreadRef) -> Option<Value> {
+        let t = self.heap.thread(co);
+        match t.end {
+            Some(ThreadEnd::Failed) => t.state.stack.first().copied(),
+            _ => None,
+        }
+    }
+
     /// `coroutine.close`, kills a suspended (or dead) coroutine and closes the
     /// upvalues still open on its stack.
     pub fn close_thread(&mut self, co: ThreadRef) -> Result<(), String> {
@@ -1151,6 +1169,10 @@ fn isyieldable(ctx: &mut NativeCtx<'_>, _args: &[Value]) -> R {
 
 fn close(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = thread_arg(args, "close")?;
+    let error = ctx.vm().thread_error(t);
     ctx.vm().close_thread(t)?;
-    Ok(smallvec![Value::Bool(true)])
+    Ok(match error {
+        Some(e) => smallvec![Value::Bool(false), e],
+        None => smallvec![Value::Bool(true)],
+    })
 }

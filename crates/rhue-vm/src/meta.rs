@@ -521,7 +521,8 @@ impl Vm {
 
     /// `l == r` for two values that aren't raw-equal (`expect` is the
     /// instruction's `A`). `__eq` only applies when both are tables, or both
-    /// host objects.
+    /// host objects. Two tables have to agree on it, like in Luau. Host classes
+    /// don't, one can have an `==` for another.
     #[inline(never)]
     pub(crate) fn eq_meta(
         &mut self,
@@ -530,13 +531,17 @@ impl Vm {
         (l, r): (Value, Value),
         expect: bool,
     ) -> Result<(), Thrown> {
-        let h = if matches!(
-            (l, r),
-            (Value::Table(_), Value::Table(_)) | (Value::UserData(_), Value::UserData(_))
-        ) {
-            self.binary_metamethod(l, r, Event::Eq)
-        } else {
-            Value::Nil
+        let h = match (l, r) {
+            (Value::Table(_), Value::Table(_)) => {
+                let h = self.metamethod(l, Event::Eq);
+                if h == self.metamethod(r, Event::Eq) {
+                    h
+                } else {
+                    Value::Nil
+                }
+            }
+            (Value::UserData(_), Value::UserData(_)) => self.binary_metamethod(l, r, Event::Eq),
+            _ => Value::Nil,
         };
         match h {
             Value::Nil => self.finish_cond(f, false, expect),
@@ -608,7 +613,7 @@ impl Vm {
         Ok(true)
     }
 
-    /// `INTERP` when a piece might have `__tostring`.
+    /// `INTERP` when a piece might have `__tostring`, or isn't UTF-8.
     pub(crate) fn interp_meta(
         &mut self,
         f: &mut Frame,
@@ -616,25 +621,29 @@ impl Vm {
         from: usize,
         count: usize,
     ) -> Result<Value, Thrown> {
-        let mut out = String::new();
+        let mut out = Vec::new();
         for i in 0..count {
             let v = self.stack[from + i];
+            if let Value::String(s) = v {
+                out.extend_from_slice(self.heap.bytes(s));
+                continue;
+            }
             let handler = match v {
                 Value::Table(_) | Value::UserData(_) => self.metamethod(v, Event::ToString),
                 _ => Value::Nil,
             };
             if handler == Value::Nil {
-                out.push_str(&self.display(v));
+                out.extend_from_slice(self.display(v).as_bytes());
                 continue;
             }
             match self.call_meta1(f, pc, handler, &[v])? {
                 Value::String(s) => {
                     // each piece can be big, so check as it grows
-                    let text = self.heap.get(s);
-                    if self.heap.would_exceed(out.len() + text.len()) {
+                    let bytes = self.heap.bytes(s);
+                    if self.heap.would_exceed(out.len() + bytes.len()) {
                         return Err(self.out_of_memory(f, pc));
                     }
-                    out.push_str(text);
+                    out.extend_from_slice(bytes);
                 }
                 _ => {
                     return Err(self.throw(f, pc, "'__tostring' must return a string".into()));
@@ -642,7 +651,7 @@ impl Vm {
             }
         }
         self.spend_bytes(out.len());
-        Ok(Value::String(self.heap.intern_owned(out)))
+        Ok(Value::String(self.heap.intern_bytes(&out)))
     }
 
     /// `tostring(v)` with `__tostring`, for natives (`tostring`, `print`).
