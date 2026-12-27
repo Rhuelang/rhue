@@ -190,4 +190,7 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `a:m(f())` looks up `m` before `f()` runs, like Lua does. Luau looks it up after, so you only see it if `f` errors or swaps the method out.
 - A `for` with a step of 0 that would go round forever is an error. Luau just never stops.
 - `string.format` writes NaN as `nan` on every system. Luau gives you whatever C has there, like `-nan(ind)` on Windows.
+- `a < b` works when only one side has a `__lt`, or they have different ones. Luau wants the same one on both, and so do `<=` without a `__le` and `table.sort` here.
+- `string.gsub` with a table looks things up raw, so an `__index` on it does nothing.
+- `tonumber("-10", 2)` is -2, and a number too big for 64 bits is nil. Luau wraps the first one around to 18446744073709551616 and gives you the same for the second.
 - The REPL keeps `local`s between entries.

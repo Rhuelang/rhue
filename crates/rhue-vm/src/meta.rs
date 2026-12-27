@@ -605,12 +605,25 @@ impl Vm {
     ) -> Result<(), Thrown> {
         let event = if op == Op::Lt { Event::Lt } else { Event::Le };
         match self.binary_metamethod(l, r, event) {
-            Value::Nil => match compare(op, l, r, &self.heap) {
-                Ok(b) => self.finish_cond(f, b, expect),
-                Err(m) => Err(self.throw(f, pc, m)),
+            Value::Nil => match self.shared_lt(l, r) {
+                // `l <= r` is `not (r < l)`
+                Some(lt) if op == Op::Le => {
+                    self.meta_call(f, pc, lt, &[r, l], MetaDest::Cond(!expect))
+                }
+                _ => match compare(op, l, r, &self.heap) {
+                    Ok(b) => self.finish_cond(f, b, expect),
+                    Err(m) => Err(self.throw(f, pc, m)),
+                },
             },
             h => self.meta_call(f, pc, h, &[l, r], MetaDest::Cond(expect)),
         }
+    }
+
+    /// The `__lt` both of them have, if it's the same one. Luau only sorts and
+    /// does `<=` with it then.
+    pub(crate) fn shared_lt(&self, a: Value, b: Value) -> Option<Value> {
+        let lt = self.metamethod(a, Event::Lt);
+        (lt != Value::Nil && lt == self.metamethod(b, Event::Lt)).then_some(lt)
     }
 
     /// Makes the value at `slot` callable. While it isn't a function its
@@ -689,6 +702,9 @@ impl Vm {
                     }
                     out.extend_from_slice(bytes);
                 }
+                Value::Number(n) => {
+                    out.extend_from_slice(rhue_bytecode::format_number(n).as_bytes());
+                }
                 _ => {
                     return Err(self.throw(f, pc, "'__tostring' must return a string".into()));
                 }
@@ -712,6 +728,9 @@ impl Vm {
             .map_err(|t| crate::NativeError::Rethrow(Box::new(crate::Rethrown(t))))?;
         match results.first() {
             Some(s @ Value::String(_)) => Ok(Some(*s)),
+            Some(&Value::Number(n)) => Ok(Some(Value::String(
+                self.heap.intern(&rhue_bytecode::format_number(n)),
+            ))),
             _ => Err(crate::NativeError::Message(
                 "'__tostring' must return a string".into(),
             )),

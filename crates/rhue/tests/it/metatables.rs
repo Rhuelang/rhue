@@ -161,7 +161,7 @@ fn metatable_errors_and_protection() {
     assert_eq!(
         fails(
             &mut e,
-            "return tostring(setmetatable({}, {__tostring = function() return 1 end}))"
+            "return tostring(setmetatable({}, {__tostring = function() return {} end}))"
         ),
         "'__tostring' must return a string"
     );
@@ -687,4 +687,167 @@ fn interpolation_keeps_the_bytes_tostring_gives() {
                 `{'\xff'}{nil}` == '\xffnil', `{ok}!`"#;
         assert_eq!(run(e, src), "true true true true ok!");
     });
+}
+
+#[test]
+fn le_falls_back_to_lt() {
+    let setup = "local mt = { __lt = function(a, b) return a.v < b.v end }
+        local function T(v) return setmetatable({ v = v }, mt) end\n";
+    each(|e| {
+        assert_eq!(
+            run(
+                e,
+                &format!(
+                    "{setup}return T(1) <= T(2), T(2) <= T(1), T(1) <= T(1), T(1) >= T(2), not (T(1) <= T(2))"
+                )
+            ),
+            "true false true false false"
+        );
+        // `b < a`, not `a < b`, and only when both have the same one
+        assert_eq!(
+            run(
+                e,
+                "local got
+                local mt = { __lt = function(a, b) got = a.n .. b.n return false end }
+                local a, b = setmetatable({ n = 'a' }, mt), setmetatable({ n = 'b' }, mt)
+                return a <= b, got"
+            ),
+            "true ba"
+        );
+        assert_eq!(
+            fails(
+                e,
+                &format!(
+                    "{setup}return T(1) <= setmetatable({{ v = 1 }}, {{ __lt = function() end }})"
+                )
+            ),
+            "attempt to compare table <= table"
+        );
+        // a `__le` still wins
+        assert_eq!(
+            run(e, "local mt = { __le = function() return true end, __lt = function() return true end }
+                local a = setmetatable({}, mt) return a <= a"),
+            "true"
+        );
+        // it can yield, and loops on it too
+        assert_eq!(
+            run(
+                e,
+                "local mt = { __lt = function(a, b) coroutine.yield() return a.v < b.v end }
+                local a, b = setmetatable({ v = 0 }, mt), setmetatable({ v = 3 }, mt)
+                local co = coroutine.create(function() while a <= b do a.v += 1 end return a.v end)
+                local n, ok, v = 0
+                repeat ok, v = coroutine.resume(co) n += 1 until coroutine.status(co) == 'dead'
+                return n, ok, v"
+            ),
+            "6 true 4"
+        );
+    });
+}
+
+#[test]
+fn sort_goes_by_lt() {
+    let setup = "local mt = { __lt = function(a, b) return a.v < b.v end }
+        local function T(v) return setmetatable({ v = v }, mt) end
+        local function show(t) for i, x in t do t[i] = x.v end return table.concat(t, ',') end\n";
+    each(|e| {
+        assert_eq!(
+            run(
+                e,
+                &format!("{setup}local t = {{T(3), T(1), T(2)}} table.sort(t) return show(t)")
+            ),
+            "1,2,3"
+        );
+        assert_eq!(
+            run(e, &format!("{setup}local t = {{}} for i = 1, 60 do t[i] = T(i * 37 % 61) end
+                table.sort(t) for i = 1, 60 do if t[i].v ~= i then return i end end return 'sorted'")),
+            "sorted"
+        );
+        for bad in [
+            "{T(1), 2}",
+            "{T(1), {}}",
+            "{{}, {}}",
+            "{1, 'a'}",
+            "{true, false}",
+        ] {
+            assert!(
+                fails(e, &format!("{setup}table.sort({bad})")).contains("mixed types"),
+                "{bad}"
+            );
+        }
+        // one thing's always sorted
+        assert_eq!(run(e, "local t = {{}} table.sort(t) return #t"), "1");
+        // taking the metatable away halfway doesn't stop it
+        assert_eq!(
+            run(
+                e,
+                "local mt = {} local t = {}
+                mt.__lt = function(a, b) mt.__lt = nil return a.v < b.v end
+                for i = 1, 5 do t[i] = setmetatable({ v = -i }, mt) end
+                table.sort(t) return t[1].v, t[5].v"
+            ),
+            "-5 -1"
+        );
+    });
+}
+
+#[test]
+fn tostring_can_return_a_number() {
+    each(|e| {
+        assert_eq!(
+            run(
+                e,
+                "local x = setmetatable({}, { __tostring = function() return 1.5 end })
+                return tostring(x), type(tostring(x)), `<{x}>`, string.format('%*', x)"
+            ),
+            "1.5 string <1.5> 1.5"
+        );
+    });
+}
+
+#[test]
+fn clearing_a_table_ends_its_loop() {
+    each(|e| {
+        for iter in ["t", "pairs(t)", "next, t"] {
+            for t in [
+                "{a = 1, b = 2, c = 3}",
+                "{1, 2, 3}",
+                "{1, 2, x = 3}",
+                "setmetatable({a = 1, b = 2}, {})",
+            ] {
+                assert_eq!(
+                    run(
+                        e,
+                        &format!(
+                            "local t, n = {t}, 0
+                        for k in {iter} do n += 1 table.clear(t) end return n"
+                        )
+                    ),
+                    "1",
+                    "{iter} {t}"
+                );
+            }
+        }
+        assert_eq!(
+            fails(e, "return next({a = 1}, 'b')"),
+            "invalid key to 'next'"
+        );
+        assert_eq!(fails(e, "return next({}, 'b')"), "invalid key to 'next'");
+    });
+}
+
+#[test]
+fn le_with_only_lt_checks() {
+    let mut e = Engine::new();
+    let setup = "--!strict
+type T = setmetatable<{ v: number }, { __lt: (T, T) -> boolean }>
+local a: T = nil :: any\n";
+    assert_eq!(
+        type_errors(&mut e, &format!("{setup}local b: boolean = a <= a")),
+        [""; 0]
+    );
+    assert_eq!(
+        type_errors(&mut e, &format!("{setup}local b = a <= 5")).len(),
+        1
+    );
 }

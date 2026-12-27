@@ -789,6 +789,13 @@ impl Table {
         self.array.iter().all(|v| *v == Value::Nil) && self.hash.values().all(|v| *v == Value::Nil)
     }
 
+    /// Nothing in it, not even keys that got set to nil. When a loop finds it
+    /// like that `table.clear` ran in the middle, so the loop's over.
+    #[inline]
+    pub(crate) fn is_cleared(&self) -> bool {
+        self.array.is_empty() && self.hash.len() == 0
+    }
+
     /// Lua's `next`: the entry after `key` (nil means the first), or `None` at
     /// the end. `Err` if `key` isn't in the table.
     pub fn next(&self, key: Value) -> Result<Option<(Value, Value)>, InvalidKey> {

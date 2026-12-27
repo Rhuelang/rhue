@@ -440,10 +440,8 @@ fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 /// `for pos, code in utf8.codes(s)`.
 fn utf8_codes(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let s = match args.first().copied() {
-        Some(v @ Value::String(_)) => v,
-        other => return Err(bad_arg(1, "codes", "string", other.unwrap_or(Value::Nil))),
-    };
+    let s = Value::String(str_arg(ctx, args, 0, "codes")?);
+    ctx.root(s);
     let iter = ctx.vm().native(
         "codes_iter",
         Rc::new(|ctx: &mut NativeCtx<'_>, args: &[Value]| -> R {

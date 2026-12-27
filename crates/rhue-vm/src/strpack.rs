@@ -15,7 +15,7 @@
 use smallvec::smallvec;
 
 use crate::heap::StrRef;
-use crate::stdlib::{bad_arg, bytes_arg, num, opt_int};
+use crate::stdlib::{bytes_arg, num, opt_int, str_arg};
 use crate::{NativeCtx, NativeError, Rets, Value};
 
 type R = Result<Rets, NativeError>;
@@ -358,10 +358,8 @@ fn slice(ctx: &mut NativeCtx<'_>, s: StrRef, a: usize, b: usize) -> Value {
 
 pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = bytes_arg(ctx, args, 0, "unpack")?;
-    let data = match args.get(1).copied().unwrap_or(Value::Nil) {
-        Value::String(s) => s,
-        other => return Err(bad_arg(2, "unpack", "string", other)),
-    };
+    let data = str_arg(ctx, args, 1, "unpack")?;
+    ctx.root(Value::String(data));
     let init = opt_int(ctx, args, 2, "unpack", 1)?;
     let len = ctx.heap().bytes(data).len() as i64;
     let start = if init < 0 { len + init + 1 } else { init } - 1;

@@ -18,3 +18,9 @@
 - Feat: `%*` in `string.format` takes any value and prints it like `tostring`, `__tostring` included.
 - Fix: `7 // v` works on a vector, like `7 / v` already did.
 - Fix: `//` on vectors rounds down the exact result, like Luau. `vector.one // 0.1` is 9, and it was 10 because the division got rounded first.
+- Feat: `<=` and `>=` use `__lt` when there's no `__le`, like Luau.
+- Feat: `table.sort` sorts objects that share a `__lt`, no function needed.
+- Fix: `__tostring` can return a number.
+- Fix: `table.clear` on the table you're looping over ends the loop. It raised `invalid key to 'next'`.
+- Fix: `tonumber` with a base takes numbers, and `0x` in base 16. Base 10 reads everything it does without one.
+- Fix: `string.unpack` and `utf8.codes` take a number as the string, like the rest of the library.

@@ -659,22 +659,35 @@ fn tonumber(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         ctx.spend(ctx.heap().bytes(s).len() as u64 / 16);
     }
     let result = match (v, base) {
-        (Value::Number(n), None) => Some(n),
-        (Value::String(_), None) => parse_number(ctx.str(v).expect("is a string")),
-        (Value::String(_), Some(b)) => {
-            let s = ctx.str(v).expect("is a string").trim().to_ascii_lowercase();
-            let (neg, digits) = match s.strip_prefix('-') {
-                Some(rest) => (true, rest.to_string()),
-                None => (false, s),
-            };
-            u64::from_str_radix(&digits, b)
-                .ok()
-                .map(|n| if neg { -(n as f64) } else { n as f64 })
+        (_, Some(b)) if b != 10 => {
+            let s = str_arg(ctx, args, 0, "tonumber")?;
+            parse_digits(ctx.heap().get(s), b)
         }
-        (_, Some(_)) => return Err("invalid argument #1 to 'tonumber' (string expected)".into()),
+        (Value::Number(n), _) => Some(n),
+        (Value::String(_), _) => parse_number(ctx.str(v).expect("is a string")),
         _ => None,
     };
     Ok(smallvec![result.map_or(Value::Nil, Value::Number)])
+}
+
+/// A whole number in some other base, with a sign and spaces around it if it
+/// likes. Hex can start with `0x`.
+fn parse_digits(s: &str, base: u32) -> Option<f64> {
+    let s = s.trim();
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let digits = match digits.strip_prefix("0x").or(digits.strip_prefix("0X")) {
+        Some(rest) if base == 16 => rest,
+        _ => digits,
+    };
+    // it'd take another sign
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
+    let n = u64::from_str_radix(digits, base).ok()? as f64;
+    Some(if neg { -n } else { n })
 }
 
 /// Luau's number syntax: decimal, hex (with a fraction and a `p` exponent if it
@@ -1223,6 +1236,29 @@ fn table_sort(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let n = ctx.heap().table(t).len();
     ctx.charge(n as u64 / 8)?;
     let mut items: Vec<Value> = (1..=n).map(|i| ctx.heap().table(t).get_int(i)).collect();
+    let same = |kind: fn(&Value) -> bool| items.iter().all(kind);
+    let plain = items.len() <= 1
+        || same(|v| matches!(v, Value::Number(_)))
+        || same(|v| matches!(v, Value::String(_)));
+    let comparator = match comparator {
+        None if !plain => {
+            // objects that all have the same `__lt` go by that
+            let first = items[0];
+            let lt = ctx.vm().shared_lt(first, first).filter(|_| {
+                let vm = ctx.vm();
+                items.iter().all(|&v| vm.shared_lt(first, v).is_some())
+            });
+            let Some(lt) = lt else {
+                return Err(
+                    "attempt to compare mixed types in 'sort' (all numbers or all strings expected)"
+                        .into(),
+                );
+            };
+            ctx.root(lt);
+            Some(lt)
+        }
+        given => given,
+    };
     match comparator {
         Some(f) => {
             // the comparator might change the table, so the items get rooted
@@ -1237,14 +1273,6 @@ fn table_sort(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             })?;
         }
         None => {
-            let all_numbers = items.iter().all(|v| matches!(v, Value::Number(_)));
-            let all_strings = items.iter().all(|v| matches!(v, Value::String(_)));
-            if !all_numbers && !all_strings {
-                return Err(
-                    "attempt to compare mixed types in 'sort' (all numbers or all strings expected)"
-                        .into(),
-                );
-            }
             let meter = ctx.meter();
             let heap = ctx.heap();
             // comparing two costs about what going over 16 bytes does, plus
