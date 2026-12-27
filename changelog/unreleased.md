@@ -1,1 +1,3 @@
+- Feat: Strings with a number in them work as numbers in arithmetic, `for` loops and the built-in functions, like in Luau. `"5" + 1` is 6 and `("x"):rep("3")` is `xxx`.
+- Fix: Built-in functions cut off a fraction where they need a whole number, like Luau, instead of raising an error. `("hello"):sub(1.9, 3.9)` is `hel`.
 - Fix: `#` counts past nils in a constructor, `{...}`, `table.pack`, `table.move` and lists from the host, the way Luau does. `#{1, nil, 3}` was 1 and it's 3 now, and `table.unpack` gives all three.

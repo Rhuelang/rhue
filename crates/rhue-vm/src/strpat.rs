@@ -66,7 +66,7 @@ fn find_aux(ctx: &mut NativeCtx<'_>, args: &[Value], find: bool) -> R {
     // these. nothing in here runs the collector
     let s = str_arg(ctx, args, 0, fname)?;
     let pat = str_arg(ctx, args, 1, fname)?;
-    let init = opt_int(args, 2, fname, 1)?;
+    let init = opt_int(ctx, args, 2, fname, 1)?;
     let Some(start) = start_index(ctx.heap().bytes(s).len(), init) else {
         return Ok(smallvec![Value::Nil]);
     };
@@ -115,7 +115,7 @@ pub(crate) fn string_match(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 pub(crate) fn string_gmatch(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = bytes_arg(ctx, args, 0, "gmatch")?;
     let pat = bytes_arg(ctx, args, 1, "gmatch")?;
-    let init = opt_int(args, 2, "gmatch", 1)?;
+    let init = opt_int(ctx, args, 2, "gmatch", 1)?;
     let start = start_index(s.len(), init).unwrap_or(s.len() + 1);
     let src: Rc<[u8]> = Rc::from(s);
     let pat: Rc<[u8]> = Rc::from(pat);
@@ -183,7 +183,7 @@ pub(crate) fn string_gsub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let src = s.as_slice();
     let max = match args.get(3) {
         None | Some(Value::Nil) => usize::MAX,
-        Some(_) => opt_int(args, 3, "gsub", 0)?.max(0) as usize,
+        Some(_) => opt_int(ctx, args, 3, "gsub", 0)?.max(0) as usize,
     };
     let (anchor, p) = if pat.first() == Some(&b'^') {
         (true, 1)

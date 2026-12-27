@@ -113,13 +113,15 @@ fn os_time(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut field = |name: &str, default: Option<i64>| -> Result<i128, NativeError> {
         let key = ctx.string(name);
         match ctx.heap().table(t).get(key) {
-            Value::Number(n) if rhue_bytecode::is_integer(n) => Ok((n as i64).into()),
             Value::Nil => default.map(i128::from).ok_or_else(|| {
                 NativeError::Message(format!("field '{name}' missing in date table"))
             }),
-            _ => Err(NativeError::Message(format!(
-                "field '{name}' is not an integer"
-            ))),
+            v => match crate::stdlib::to_number(ctx.heap(), v) {
+                Some(n) => Ok((n as i64).into()),
+                None => Err(NativeError::Message(format!(
+                    "field '{name}' is not a number"
+                ))),
+            },
         }
     };
     let year = field("year", None)?;
@@ -202,7 +204,7 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = fmt.strip_prefix('!').unwrap_or(&fmt);
     let t = match args.get(1) {
         None | Some(Value::Nil) => now(ctx)? as i64,
-        Some(_) => opt_int(args, 1, "date", 0)?,
+        Some(_) => opt_int(ctx, args, 1, "date", 0)?,
     };
     let d = date_parts(t);
     if fmt.starts_with("*t") {
@@ -282,11 +284,11 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![ctx.string(&out)])
 }
 
-fn os_difftime(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let a = crate::stdlib::num(args, 0, "difftime")?;
+fn os_difftime(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let a = crate::stdlib::num(ctx, args, 0, "difftime")?;
     let b = match args.get(1) {
         None | Some(Value::Nil) => 0.0,
-        Some(_) => crate::stdlib::num(args, 1, "difftime")?,
+        Some(_) => crate::stdlib::num(ctx, args, 1, "difftime")?,
     };
     Ok(smallvec![Value::Number(a - b)])
 }
@@ -296,7 +298,7 @@ fn os_difftime(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn utf8_char(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut out = String::new();
     for i in 0..args.len() {
-        let c = crate::stdlib::int(args, i, "char")?;
+        let c = crate::stdlib::int(ctx, args, i, "char")?;
         let ch = u32::try_from(c)
             .ok()
             .and_then(char::from_u32)
@@ -332,9 +334,9 @@ fn rel(i: i64, len: usize) -> i64 {
 fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = str_arg(ctx, args, 0, "codepoint")?;
     let s = ctx.heap().bytes(s);
-    let i = opt_int(args, 1, "codepoint", 1)?;
+    let i = opt_int(ctx, args, 1, "codepoint", 1)?;
     let i0 = rel(i, s.len());
-    let j0 = rel(opt_int(args, 2, "codepoint", i)?, s.len());
+    let j0 = rel(opt_int(ctx, args, 2, "codepoint", i)?, s.len());
     if i0 < 0 {
         return Err("bad argument #2 to 'codepoint' (out of bounds)".into());
     }
@@ -359,8 +361,8 @@ fn utf8_codepoint(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn utf8_len(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = str_arg(ctx, args, 0, "len")?;
     let s = ctx.heap().bytes(s);
-    let i0 = rel(opt_int(args, 1, "len", 1)?, s.len());
-    let j0 = rel(opt_int(args, 2, "len", -1)?, s.len());
+    let i0 = rel(opt_int(ctx, args, 1, "len", 1)?, s.len());
+    let j0 = rel(opt_int(ctx, args, 2, "len", -1)?, s.len());
     if i0 < 0 || i0 > s.len() as i64 {
         return Err("bad argument #2 to 'len' (initial position out of bounds)".into());
     }
@@ -391,9 +393,9 @@ fn utf8_offset(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = str_arg(ctx, args, 0, "offset")?;
     let b = ctx.heap().bytes(s);
     let len = b.len() as i64;
-    let mut n = crate::stdlib::int(args, 1, "offset")?;
+    let mut n = crate::stdlib::int(ctx, args, 1, "offset")?;
     let default = if n >= 0 { 1 } else { len + 1 };
-    let mut i = rel(opt_int(args, 2, "offset", default)?, b.len());
+    let mut i = rel(opt_int(ctx, args, 2, "offset", default)?, b.len());
     if i < 0 || i > len {
         return Err("bad argument #3 to 'offset' (position out of bounds)".into());
     }
@@ -446,7 +448,7 @@ fn utf8_codes(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         Rc::new(|ctx: &mut NativeCtx<'_>, args: &[Value]| -> R {
             let s = str_arg(ctx, args, 0, "codes")?;
             let s = ctx.heap().bytes(s);
-            let pos = crate::stdlib::int(args, 1, "codes")?;
+            let pos = crate::stdlib::int(ctx, args, 1, "codes")?;
             // skip the character at `pos` (1-based), then report the next
             let mut k = pos.max(0) as usize;
             if pos > 0 {

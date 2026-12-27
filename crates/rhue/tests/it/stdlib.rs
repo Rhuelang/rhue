@@ -615,7 +615,7 @@ fn bare_format_specs_match_the_long_way() {
             assert(string.format("<%s>", s) == string.format("<%1s>", s))
         end
         assert(string.format("%s", "") == "")
-        for _, bad in { 1.5, 2^63, 0/0, "x", {} } do
+        for _, bad in { 2^63, 0/0, "x", {} } do
             -- on one line, it's in the message
             local e1, e2 = select(2, pcall(string.format, "%s%d", 1, bad)), select(2, pcall(string.format, "%s%1d", 1, bad))
             assert(e1 == e2 and e1:find("argument #3"), e1 .. " / " .. e2)
@@ -653,6 +653,107 @@ fn format_reads_numbers_from_strings() {
         let e = error(&format!("return string.format('%d', {bad})"));
         assert!(e.contains("number expected, got string"), "{bad}: {e}");
     }
-    let e = error("return string.format('%d', '1.5')");
-    assert!(e.contains("no integer representation"), "{e}");
+    assert_eq!(run("return string.format('%d %d', '1.5', -5.9)"), "1 -5");
+}
+
+// ─ Numbers in Strings ────────────────────────────────────────────────────────
+
+/// Luau takes a string with a number in it wherever a number goes, and cuts
+/// fractions off where it needs a whole one.
+#[test]
+fn builtins_read_numbers_from_strings() {
+    let cases = [
+        (
+            "math.floor('12.5'), math.max('3', 2), math.sqrt(' 9 ')",
+            "12, 3, 3",
+        ),
+        ("math.clamp('5', '1', '3'), math.abs('-0x10')", "3, 16"),
+        ("('x'):rep('3'), ('x'):rep(2.9)", "xxx, xx"),
+        ("('hello'):sub(1.9, 3.9), ('hello'):sub('-2')", "hel, lo"),
+        (
+            "('hello'):sub(0/0, 2), ('hello'):sub(1, math.huge)",
+            "he, hello",
+        ),
+        ("('hello'):byte('2'), string.char('65', 66.9)", "101, AB"),
+        (
+            "('hello'):find('l', '4'), ('aaa'):gsub('a', 'b', '2')",
+            "4, bba, 2",
+        ),
+        (
+            "bit32.band('7', 3.9), bit32.lshift(1, '3'), bit32.extract(255, '2', '3')",
+            "3, 8, 7",
+        ),
+        (
+            "table.concat({'a', 'b', 'c'}, '-', '2'), table.remove({1, 2}, '1')",
+            "b-c, 1",
+        ),
+        ("table.unpack({1, 2, 3}, '2', 3.5)", "2, 3"),
+        (
+            "#table.create(2.7, 0), table.find({1, 2, 1}, 1, '2')",
+            "2, 3",
+        ),
+        ("select('2', 1, 2, 3)", "2, 3"),
+        ("tonumber('10', '16'), utf8.char('65', 66.5)", "16, AB"),
+        ("vector.create('1', 2, '3')", "1, 2, 3"),
+        (
+            "#string.pack('i4', '5'), buffer.len(buffer.create('8'))",
+            "4, 8",
+        ),
+        (
+            "os.time({ year = '2020', month = 1.9, day = '2' })",
+            "1577966400",
+        ),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run(&format!("return {src}")), want, "{src}");
+    }
+    for bad in ["'x'", "''", "'1_000'", "'1 2'", "true", "{}"] {
+        let e = error(&format!("return math.floor({bad})"));
+        assert!(e.contains("number expected, got"), "{bad}: {e}");
+    }
+    // one that's huge isn't worth reading
+    let e = error("return math.floor(('1'):rep(2000))");
+    assert!(e.contains("number expected, got string"), "{e}");
+}
+
+#[test]
+fn operators_read_numbers_from_strings() {
+    let cases = [
+        ("s + 1, 1 + s, s + s", "6, 6, 10"),
+        (
+            "s - 1, s * 2, s / 2, s // 2, s % 3, s ^ 2",
+            "4, 10, 2.5, 2, 2, 25",
+        ),
+        ("-s, -'0x10', ' 3 ' + 1", "-5, -16, 4"),
+        ("vector.create(1, 2, 3) * s", "5, 10, 15"),
+        // not for comparing, and concatenation stays text
+        ("s == 5, s .. 1", "false, 51"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(
+            run(&format!("local s: any = '5' return {src}")),
+            want,
+            "{src}"
+        );
+    }
+    assert_eq!(
+        run("local n = 0 for i = '1', '5', '2' do n += i end return n"),
+        "9"
+    );
+    for bad in [
+        "'x' + 1",
+        "1 + 'x'",
+        "'5' + {}",
+        "nil + '5'",
+        "-'x'",
+        "'x' + '5'",
+    ] {
+        let e = error(&format!("return {bad}"));
+        assert!(e.contains("attempt to perform arithmetic"), "{bad}: {e}");
+    }
+    let e = error("for i = 1, 'x' do end");
+    assert!(e.contains("invalid 'for' limit"), "{e}");
+    let e = error("for i = 1, 2, '0' do end");
+    assert!(e.contains("step is zero"), "{e}");
+    assert!(error("return '5' < 6").contains("attempt to compare"));
 }

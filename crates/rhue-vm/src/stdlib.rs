@@ -14,7 +14,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::heap::StrRef;
+use crate::heap::{Heap, StrRef};
 use crate::table::{InvalidKey, SKIPS_PER_INSTRUCTION};
 use crate::{BYTES_PER_INSTRUCTION, NativeCtx, NativeError, Rets, Special, Table, Value, Vm};
 use smallvec::smallvec;
@@ -169,34 +169,52 @@ pub(crate) fn install(vm: &mut Vm) {
     let math = library(
         vm,
         &[
-            ("abs", Rc::new(|_, a| math1(a, "abs", f64::abs))),
-            ("floor", Rc::new(|_, a| math1(a, "floor", f64::floor))),
-            ("ceil", Rc::new(|_, a| math1(a, "ceil", f64::ceil))),
-            ("sqrt", Rc::new(|_, a| math1(a, "sqrt", f64::sqrt))),
-            ("exp", Rc::new(|_, a| math1(a, "exp", f64::exp))),
-            ("sin", Rc::new(|_, a| math1(a, "sin", f64::sin))),
-            ("cos", Rc::new(|_, a| math1(a, "cos", f64::cos))),
-            ("tan", Rc::new(|_, a| math1(a, "tan", f64::tan))),
-            ("asin", Rc::new(|_, a| math1(a, "asin", f64::asin))),
-            ("acos", Rc::new(|_, a| math1(a, "acos", f64::acos))),
-            ("atan", Rc::new(|_, a| math1(a, "atan", f64::atan))),
-            ("atan2", Rc::new(|_, a| math2(a, "atan2", f64::atan2))),
-            ("sinh", Rc::new(|_, a| math1(a, "sinh", f64::sinh))),
-            ("cosh", Rc::new(|_, a| math1(a, "cosh", f64::cosh))),
-            ("tanh", Rc::new(|_, a| math1(a, "tanh", f64::tanh))),
-            ("pow", Rc::new(|_, a| math2(a, "pow", f64::powf))),
-            ("log10", Rc::new(|_, a| math1(a, "log10", f64::log10))),
-            ("deg", Rc::new(|_, a| math1(a, "deg", f64::to_degrees))),
-            ("rad", Rc::new(|_, a| math1(a, "rad", f64::to_radians))),
+            ("abs", Rc::new(|ctx, a| math1(ctx, a, "abs", f64::abs))),
+            (
+                "floor",
+                Rc::new(|ctx, a| math1(ctx, a, "floor", f64::floor)),
+            ),
+            ("ceil", Rc::new(|ctx, a| math1(ctx, a, "ceil", f64::ceil))),
+            ("sqrt", Rc::new(|ctx, a| math1(ctx, a, "sqrt", f64::sqrt))),
+            ("exp", Rc::new(|ctx, a| math1(ctx, a, "exp", f64::exp))),
+            ("sin", Rc::new(|ctx, a| math1(ctx, a, "sin", f64::sin))),
+            ("cos", Rc::new(|ctx, a| math1(ctx, a, "cos", f64::cos))),
+            ("tan", Rc::new(|ctx, a| math1(ctx, a, "tan", f64::tan))),
+            ("asin", Rc::new(|ctx, a| math1(ctx, a, "asin", f64::asin))),
+            ("acos", Rc::new(|ctx, a| math1(ctx, a, "acos", f64::acos))),
+            ("atan", Rc::new(|ctx, a| math1(ctx, a, "atan", f64::atan))),
+            (
+                "atan2",
+                Rc::new(|ctx, a| math2(ctx, a, "atan2", f64::atan2)),
+            ),
+            ("sinh", Rc::new(|ctx, a| math1(ctx, a, "sinh", f64::sinh))),
+            ("cosh", Rc::new(|ctx, a| math1(ctx, a, "cosh", f64::cosh))),
+            ("tanh", Rc::new(|ctx, a| math1(ctx, a, "tanh", f64::tanh))),
+            ("pow", Rc::new(|ctx, a| math2(ctx, a, "pow", f64::powf))),
+            (
+                "log10",
+                Rc::new(|ctx, a| math1(ctx, a, "log10", f64::log10)),
+            ),
+            (
+                "deg",
+                Rc::new(|ctx, a| math1(ctx, a, "deg", f64::to_degrees)),
+            ),
+            (
+                "rad",
+                Rc::new(|ctx, a| math1(ctx, a, "rad", f64::to_radians)),
+            ),
             ("modf", Rc::new(math_modf)),
             ("frexp", Rc::new(math_frexp)),
             ("ldexp", Rc::new(math_ldexp)),
             ("map", Rc::new(math_map)),
-            ("round", Rc::new(|_, a| math1(a, "round", f64::round))),
+            (
+                "round",
+                Rc::new(|ctx, a| math1(ctx, a, "round", f64::round)),
+            ),
             (
                 "sign",
-                Rc::new(|_, a| {
-                    math1(a, "sign", |x| {
+                Rc::new(|ctx, a| {
+                    math1(ctx, a, "sign", |x| {
                         if x > 0.0 {
                             1.0
                         } else if x < 0.0 {
@@ -209,16 +227,16 @@ pub(crate) fn install(vm: &mut Vm) {
             ),
             ("log", Rc::new(math_log)),
             ("fmod", Rc::new(math_fmod)),
-            ("min", Rc::new(|_, a| math_fold(a, "min", f64::min))),
-            ("max", Rc::new(|_, a| math_fold(a, "max", f64::max))),
+            ("min", Rc::new(|ctx, a| math_fold(ctx, a, "min", f64::min))),
+            ("max", Rc::new(|ctx, a| math_fold(ctx, a, "max", f64::max))),
             ("clamp", Rc::new(math_clamp)),
             ("lerp", Rc::new(math_lerp)),
             ("noise", Rc::new(math_noise)),
-            ("random", Rc::new(move |_, a| math_random(&s1, a))),
+            ("random", Rc::new(move |ctx, a| math_random(ctx, &s1, a))),
             (
                 "randomseed",
-                Rc::new(move |_, a| {
-                    let x = num(a, 0, "randomseed")?;
+                Rc::new(move |ctx, a| {
+                    let x = num(ctx, a, 0, "randomseed")?;
                     s2.set((x.to_bits() ^ 0x9E37_79B9_7F4A_7C15) | 1);
                     Ok(smallvec![])
                 }),
@@ -392,25 +410,56 @@ pub(crate) fn arg(args: &[Value], i: usize, fname: &str) -> Result<Value, Native
         .ok_or_else(|| NativeError::Message(format!("missing argument #{} to '{fname}'", i + 1)))
 }
 
-pub(crate) fn num(args: &[Value], i: usize, fname: &str) -> Result<f64, NativeError> {
-    match args.get(i).copied().unwrap_or(Value::Nil) {
-        Value::Number(n) => Ok(n),
-        other => Err(bad_arg(i + 1, fname, "number", other)),
+/// A number, or a string that `tonumber` would turn into one.
+#[inline]
+pub(crate) fn num(
+    ctx: &NativeCtx<'_>,
+    args: &[Value],
+    i: usize,
+    fname: &str,
+) -> Result<f64, NativeError> {
+    match args.get(i) {
+        Some(Value::Number(n)) => Ok(*n),
+        other => num_from(ctx.heap(), other.copied().unwrap_or(Value::Nil), i, fname),
     }
 }
 
-pub(crate) fn int(args: &[Value], i: usize, fname: &str) -> Result<i64, NativeError> {
-    let n = num(args, i, fname)?;
-    if !rhue_bytecode::is_integer(n) {
-        return Err(NativeError::Message(format!(
-            "invalid argument #{} to '{fname}' (number has no integer representation)",
-            i + 1
-        )));
+#[cold]
+#[inline(never)]
+fn num_from(heap: &Heap, v: Value, i: usize, fname: &str) -> Result<f64, NativeError> {
+    to_number(heap, v).ok_or_else(|| bad_arg(i + 1, fname, "number", v))
+}
+
+/// The longest string arithmetic and builtins take as a number. They don't
+/// charge for reading it, so it can't be huge (`tonumber` takes any).
+const MAX_NUMBER_TEXT: usize = 1024;
+
+/// `v` as a number, if it's one or a string that holds one.
+pub(crate) fn to_number(heap: &Heap, v: Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => Some(n),
+        Value::String(s) if heap.bytes(s).len() <= MAX_NUMBER_TEXT => parse_number(heap.text(s)?),
+        _ => None,
     }
-    Ok(n as i64)
+}
+
+/// [`num`] with the fraction cut off, like Luau. NaN is 0, and anything too big
+/// is the closest that fits.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "cutting it off is the point"
+)]
+pub(crate) fn int(
+    ctx: &NativeCtx<'_>,
+    args: &[Value],
+    i: usize,
+    fname: &str,
+) -> Result<i64, NativeError> {
+    Ok(num(ctx, args, i, fname)? as i64)
 }
 
 pub(crate) fn opt_int(
+    ctx: &NativeCtx<'_>,
     args: &[Value],
     i: usize,
     fname: &str,
@@ -418,7 +467,7 @@ pub(crate) fn opt_int(
 ) -> Result<i64, NativeError> {
     match args.get(i) {
         None | Some(Value::Nil) => Ok(default),
-        _ => int(args, i, fname),
+        _ => int(ctx, args, i, fname),
     }
 }
 
@@ -581,10 +630,10 @@ fn tonumber(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let v = arg(args, 0, "tonumber")?;
     let base = match args.get(1) {
         None | Some(Value::Nil) => None,
-        Some(Value::Number(b)) if rhue_bytecode::is_integer(*b) && (2.0..=36.0).contains(b) => {
-            Some(*b as u32)
-        }
-        Some(_) => return Err("invalid argument #2 to 'tonumber' (base out of range)".into()),
+        Some(_) => match int(ctx, args, 1, "tonumber")? {
+            b @ 2..=36 => Some(b as u32),
+            _ => return Err("invalid argument #2 to 'tonumber' (base out of range)".into()),
+        },
     };
     if let Value::String(s) = v {
         ctx.spend(ctx.heap().bytes(s).len() as u64 / 16);
@@ -636,12 +685,14 @@ fn parse_number(s: &str) -> Option<f64> {
     Some(if neg { -value } else { value })
 }
 
-fn error(_ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+fn error(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let value = args.first().copied().unwrap_or(Value::Nil);
     let level = match args.get(1) {
         None | Some(Value::Nil) => 1,
-        Some(Value::Number(n)) if *n >= 0.0 => *n as u32,
-        Some(other) => return Err(bad_arg(2, "error", "number", *other)),
+        Some(&v) => match to_number(ctx.heap(), v) {
+            Some(n) if n >= 0.0 => n as u32,
+            _ => return Err(bad_arg(2, "error", "number", v)),
+        },
     };
     Err(NativeError::Raise { value, level })
 }
@@ -692,10 +743,7 @@ fn select(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     if ctx.str(n) == Some("#") {
         return Ok(smallvec![Value::Number(rest.len() as f64)]);
     }
-    let Value::Number(i) = n else {
-        return Err(bad_arg(1, "select", "number", n));
-    };
-    let i = i as i64;
+    let i = int(ctx, args, 0, "select")?;
     let len = rest.len() as i64;
     let start = if i < 0 { len + i } else { i - 1 };
     if i == 0 || start < 0 {
@@ -761,7 +809,7 @@ fn next_entry(
 
 fn ipairs_iter(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "ipairs")?;
-    let i = (num(args, 1, "ipairs")? as usize).saturating_add(1);
+    let i = (num(ctx, args, 1, "ipairs")? as usize).saturating_add(1);
     match ctx.heap().table(t).get_int(i) {
         Value::Nil => Ok(smallvec![Value::Nil]),
         v => Ok(smallvec![Value::Number(i as f64), v]),
@@ -770,8 +818,8 @@ fn ipairs_iter(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "unpack")?;
-    let i = opt_int(args, 1, "unpack", 1)?;
-    let j = opt_int(args, 2, "unpack", ctx.heap().table(t).len() as i64)?;
+    let i = opt_int(ctx, args, 1, "unpack", 1)?;
+    let j = opt_int(ctx, args, 2, "unpack", ctx.heap().table(t).len() as i64)?;
     if j.saturating_sub(i) >= 8000 {
         return Err("too many results to unpack".into());
     }
@@ -813,8 +861,7 @@ fn collectgarbage(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         "step" => {
             let kb = match args.get(1) {
                 None | Some(Value::Nil) => 0.0,
-                Some(&Value::Number(n)) => n,
-                Some(&v) => return Err(bad_arg(2, "collectgarbage", "number", v)),
+                Some(_) => num(ctx, args, 1, "collectgarbage")?,
             };
             let heap = ctx.heap().stats().bytes;
             let vm = ctx.vm();
@@ -852,7 +899,7 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         }
         3 => {
             let n = ctx.heap().table(t).len() as i64;
-            let pos = int(args, 1, "insert")?;
+            let pos = int(ctx, args, 1, "insert")?;
             if pos < 1 || pos > n + 1 {
                 return Err("invalid argument #2 to 'insert' (position out of bounds)".into());
             }
@@ -876,7 +923,7 @@ fn table_insert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_remove(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = writable_arg(ctx, args, 0, "remove")?;
     let n = ctx.heap().table(t).len() as i64;
-    let pos = opt_int(args, 1, "remove", n)?;
+    let pos = opt_int(ctx, args, 1, "remove", n)?;
     if n == 0 && args.len() < 2 {
         return Ok(smallvec![Value::Nil]);
     }
@@ -910,8 +957,8 @@ fn table_concat(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     };
     let sep = String::from_utf8(sep).map_err(|e| e.into_bytes());
     let n = ctx.heap().table(t).len() as i64;
-    let i = opt_int(args, 2, "concat", 1)?;
-    let j = opt_int(args, 3, "concat", n)?;
+    let i = opt_int(ctx, args, 2, "concat", 1)?;
+    let j = opt_int(ctx, args, 3, "concat", n)?;
     let mut out = StrBuf::default();
     let mut last = 0;
     for k in i..=j {
@@ -1049,7 +1096,7 @@ fn table_clear(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_find(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "find")?;
     let needle = arg(args, 1, "find")?;
-    let start = opt_int(args, 2, "find", 1)?.max(1) as usize;
+    let start = opt_int(ctx, args, 2, "find", 1)?.max(1) as usize;
     let tbl = ctx.heap().table(t);
     let mut i = start;
     let found = loop {
@@ -1067,7 +1114,7 @@ fn table_find(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 }
 
 fn table_create(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let n = int(args, 0, "create")?;
+    let n = int(ctx, args, 0, "create")?;
     if !(0..=1 << 26).contains(&n) {
         return Err("invalid argument #1 to 'create' (size out of range)".into());
     }
@@ -1083,9 +1130,9 @@ fn table_create(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_move(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     const MAX_MOVE: i64 = 1 << 26;
     let a1 = table_arg(args, 0, "move")?;
-    let f = int(args, 1, "move")?;
-    let e = int(args, 2, "move")?;
-    let t = int(args, 3, "move")?;
+    let f = int(ctx, args, 1, "move")?;
+    let e = int(ctx, args, 2, "move")?;
+    let t = int(ctx, args, 3, "move")?;
     let a2 = match args.get(4) {
         None | Some(Value::Nil) => a1,
         Some(_) => writable_arg(ctx, args, 4, "move")?,
@@ -1282,8 +1329,8 @@ pub(crate) fn byte_range(len: usize, i: i64, j: i64) -> (usize, usize) {
 fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     // bytes, like Luau, so a cut through a character keeps the bytes it got
     if let Some(&Value::String(s)) = args.first() {
-        let i = opt_int(args, 1, "sub", 1)?;
-        let j = opt_int(args, 2, "sub", -1)?;
+        let i = opt_int(ctx, args, 1, "sub", 1)?;
+        let j = opt_int(ctx, args, 2, "sub", -1)?;
         let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
         ctx.spend_bytes(b - a);
         return Ok(smallvec![Value::String(
@@ -1291,15 +1338,15 @@ fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         )]);
     }
     let s = bytes_arg(ctx, args, 0, "sub")?;
-    let i = opt_int(args, 1, "sub", 1)?;
-    let j = opt_int(args, 2, "sub", -1)?;
+    let i = opt_int(ctx, args, 1, "sub", 1)?;
+    let j = opt_int(ctx, args, 2, "sub", -1)?;
     let (a, b) = byte_range(s.len(), i, j);
     Ok(smallvec![ctx.string_from_bytes(&s[a..b])])
 }
 
 fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = bytes_arg(ctx, args, 0, "rep")?;
-    let n = int(args, 1, "rep")?.max(0) as usize;
+    let n = int(ctx, args, 1, "rep")?.max(0) as usize;
     let sep = match args.get(2) {
         None | Some(Value::Nil) => Vec::new(),
         Some(_) => bytes_arg(ctx, args, 2, "rep")?,
@@ -1326,8 +1373,8 @@ fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 fn string_byte(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = str_arg(ctx, args, 0, "byte")?;
-    let i = opt_int(args, 1, "byte", 1)?;
-    let j = opt_int(args, 2, "byte", i)?;
+    let i = opt_int(ctx, args, 1, "byte", 1)?;
+    let j = opt_int(ctx, args, 2, "byte", i)?;
     let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
     ctx.reserve((b - a) * size_of::<Value>())?;
     ctx.charge((b - a) as u64 / 8)?;
@@ -1338,7 +1385,7 @@ fn string_byte(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn string_char(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let mut out = Vec::with_capacity(args.len());
     for i in 0..args.len() {
-        let c = int(args, i, "char")?;
+        let c = int(ctx, args, i, "char")?;
         let byte = u8::try_from(c).map_err(|_| {
             NativeError::Message(format!(
                 "invalid argument #{} to 'char' (value out of range)",
@@ -1447,17 +1494,17 @@ fn format_num(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<f64, Nati
     let text = args.get(i).and_then(|&v| ctx.str(v));
     match text.and_then(parse_number) {
         Some(n) => Ok(n),
-        None => num(args, i, "format"),
+        None => num(ctx, args, i, "format"),
     }
 }
 
-/// A `%d`-style argument. A whole number past what fits in 64 bits errors like
-/// a fraction does, rather than printing as the nearest one that fits.
+/// A `%d`-style argument, with the fraction cut off. One past what fits in 64
+/// bits errors rather than printing as the nearest one that fits.
 fn format_int(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<i64, NativeError> {
     let n = format_num(ctx, args, i)?;
     // -2^63 fits, 2^63 doesn't (both exact as floats)
     let two_63 = -(i64::MIN as f64);
-    if !rhue_bytecode::is_integer(n) || !(-two_63..two_63).contains(&n) {
+    if !(-two_63..two_63).contains(&n) {
         return Err(NativeError::Message(format!(
             "invalid argument #{} to 'format' (number has no integer representation)",
             i + 1
@@ -1732,29 +1779,29 @@ fn quote(s: &[u8]) -> Vec<u8> {
 
 // ─ Math ──────────────────────────────────────────────────────────────────────
 
-fn math1(args: &[Value], fname: &str, f: impl Fn(f64) -> f64) -> R {
-    Ok(smallvec![Value::Number(f(num(args, 0, fname)?))])
+fn math1(ctx: &NativeCtx<'_>, args: &[Value], fname: &str, f: impl Fn(f64) -> f64) -> R {
+    Ok(smallvec![Value::Number(f(num(ctx, args, 0, fname)?))])
 }
 
-fn math2(args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
-    let (a, b) = (num(args, 0, fname)?, num(args, 1, fname)?);
+fn math2(ctx: &NativeCtx<'_>, args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
+    let (a, b) = (num(ctx, args, 0, fname)?, num(ctx, args, 1, fname)?);
     Ok(smallvec![Value::Number(f(a, b))])
 }
 
-fn math_fold(args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
-    let mut acc = num(args, 0, fname)?;
+fn math_fold(ctx: &NativeCtx<'_>, args: &[Value], fname: &str, f: impl Fn(f64, f64) -> f64) -> R {
+    let mut acc = num(ctx, args, 0, fname)?;
     for i in 1..args.len() {
-        acc = f(acc, num(args, i, fname)?);
+        acc = f(acc, num(ctx, args, i, fname)?);
     }
     Ok(smallvec![Value::Number(acc)])
 }
 
-fn math_log(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let x = num(args, 0, "log")?;
+fn math_log(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(ctx, args, 0, "log")?;
     Ok(smallvec![Value::Number(match args.get(1) {
         None | Some(Value::Nil) => x.ln(),
         _ => {
-            let b = num(args, 1, "log")?;
+            let b = num(ctx, args, 1, "log")?;
             if b == 2.0 {
                 x.log2()
             } else if b == 10.0 {
@@ -1766,14 +1813,14 @@ fn math_log(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
     })])
 }
 
-fn math_fmod(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let (a, b) = (num(args, 0, "fmod")?, num(args, 1, "fmod")?);
+fn math_fmod(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let (a, b) = (num(ctx, args, 0, "fmod")?, num(ctx, args, 1, "fmod")?);
     Ok(smallvec![Value::Number(a % b)])
 }
 
 /// The whole part (rounded toward zero) and what's left.
-fn math_modf(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let x = num(args, 0, "modf")?;
+fn math_modf(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(ctx, args, 0, "modf")?;
     let whole = x.trunc();
     let frac = if x.is_infinite() { 0.0 } else { x - whole };
     Ok(smallvec![Value::Number(whole), Value::Number(frac)])
@@ -1781,8 +1828,8 @@ fn math_modf(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
 
 /// `m, e` with `x == m * 2^e` and `0.5 <= |m| < 1` (0, inf and nan come back
 /// as they are, with `e` 0).
-fn math_frexp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let (m, e) = frexp(num(args, 0, "frexp")?);
+fn math_frexp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let (m, e) = frexp(num(ctx, args, 0, "frexp")?);
     Ok(smallvec![Value::Number(m), Value::Number(f64::from(e))])
 }
 
@@ -1802,9 +1849,9 @@ pub(crate) fn frexp(x: f64) -> (f64, i32) {
     (m, exp - 1022 + bias)
 }
 
-fn math_ldexp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let m = num(args, 0, "ldexp")?;
-    let e = num(args, 1, "ldexp")?;
+fn math_ldexp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let m = num(ctx, args, 0, "ldexp")?;
+    let e = num(ctx, args, 1, "ldexp")?;
     Ok(smallvec![Value::Number(ldexp(m, e))])
 }
 
@@ -1826,18 +1873,18 @@ pub(crate) fn ldexp(m: f64, e: f64) -> f64 {
 }
 
 /// `x` moved from the range `in_min..in_max` to `out_min..out_max`.
-fn math_map(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let x = num(args, 0, "map")?;
-    let (a, b) = (num(args, 1, "map")?, num(args, 2, "map")?);
-    let (c, d) = (num(args, 3, "map")?, num(args, 4, "map")?);
+fn math_map(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(ctx, args, 0, "map")?;
+    let (a, b) = (num(ctx, args, 1, "map")?, num(ctx, args, 2, "map")?);
+    let (c, d) = (num(ctx, args, 3, "map")?, num(ctx, args, 4, "map")?);
     Ok(smallvec![Value::Number(c + (x - a) * (d - c) / (b - a))])
 }
 
-fn math_clamp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+fn math_clamp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let (x, lo, hi) = (
-        num(args, 0, "clamp")?,
-        num(args, 1, "clamp")?,
-        num(args, 2, "clamp")?,
+        num(ctx, args, 0, "clamp")?,
+        num(ctx, args, 1, "clamp")?,
+        num(ctx, args, 2, "clamp")?,
     );
     if lo > hi {
         return Err(
@@ -1847,11 +1894,11 @@ fn math_clamp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![Value::Number(x.max(lo).min(hi))])
 }
 
-fn math_lerp(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
+fn math_lerp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let (a, b, t) = (
-        num(args, 0, "lerp")?,
-        num(args, 1, "lerp")?,
-        num(args, 2, "lerp")?,
+        num(ctx, args, 0, "lerp")?,
+        num(ctx, args, 1, "lerp")?,
+        num(ctx, args, 2, "lerp")?,
     );
     Ok(smallvec![Value::Number(lerp(a, b, t))])
 }
@@ -1861,13 +1908,13 @@ pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     if t == 1.0 { b } else { a + (b - a) * t }
 }
 
-fn math_noise(_: &mut NativeCtx<'_>, args: &[Value]) -> R {
-    let x = num(args, 0, "noise")?;
+fn math_noise(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let x = num(ctx, args, 0, "noise")?;
     let mut yz = [0.0; 2];
     for (i, slot) in yz.iter_mut().enumerate() {
         match args.get(i + 1).copied().unwrap_or(Value::Nil) {
             Value::Nil => {}
-            _ => *slot = num(args, i + 1, "noise")?,
+            _ => *slot = num(ctx, args, i + 1, "noise")?,
         }
     }
     Ok(smallvec![Value::Number(noise(x, yz[0], yz[1]))])
@@ -1957,7 +2004,7 @@ fn grad(hash: i32, x: f32, y: f32, z: f32) -> f32 {
 }
 
 /// xorshift64*. Small, fast, deterministic per seed. Not cryptographic.
-fn math_random(state: &Cell<u64>, args: &[Value]) -> R {
+fn math_random(ctx: &NativeCtx<'_>, state: &Cell<u64>, args: &[Value]) -> R {
     let mut x = state.get();
     x ^= x >> 12;
     x ^= x << 25;
@@ -1968,11 +2015,11 @@ fn math_random(state: &Cell<u64>, args: &[Value]) -> R {
         0 => Ok(smallvec![Value::Number(r)]),
         _ => {
             let (lo, hi) = if args.len() == 1 {
-                (1.0, num(args, 0, "random")?)
+                (1.0, num(ctx, args, 0, "random")?)
             } else {
-                (num(args, 0, "random")?, num(args, 1, "random")?)
+                (num(ctx, args, 0, "random")?, num(ctx, args, 1, "random")?)
             };
-            let (lo, hi) = (lo.floor(), hi.floor());
+            let (lo, hi) = (lo.trunc(), hi.trunc());
             if lo > hi {
                 return Err("invalid argument #2 to 'random' (interval is empty)".into());
             }

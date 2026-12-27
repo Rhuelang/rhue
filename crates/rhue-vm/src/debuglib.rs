@@ -14,7 +14,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::debug::Spot;
 use crate::heap::{Function, ThreadRef};
-use crate::stdlib::{bad_arg, num, text_arg};
+use crate::stdlib::{bad_arg, num, text_arg, to_number};
 use crate::{Frame, NativeCtx, NativeError, Rets, RuntimeError, TRACE_COST, TraceEntry, Value, Vm};
 
 type R = Result<Rets, NativeError>;
@@ -56,7 +56,7 @@ fn traceback(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     };
     let level = match args.get(i + 1) {
         None | Some(Value::Nil) => default,
-        Some(_) => num(args, i + 1, "traceback")?.trunc() as i64,
+        Some(_) => num(ctx, args, i + 1, "traceback")?.trunc() as i64,
     };
     if level < 0 {
         return Err("invalid argument #2 to 'traceback' (level can't be negative)".into());
@@ -149,7 +149,10 @@ fn info(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     }
     let facts = match target {
         Value::Function(_) => facts_of_function(ctx.vm(), target),
-        Value::Number(n) => {
+        Value::Number(_) | Value::String(_) => {
+            let Some(n) = to_number(ctx.heap(), target) else {
+                return Err(bad_arg(i + 1, "info", "function or level", target));
+            };
             let level = n.trunc() as i64;
             if level < 0 {
                 return Err("invalid argument #1 to 'info' (level can't be negative)".into());
