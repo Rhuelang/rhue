@@ -11,7 +11,8 @@
 //! 5. inside a closure, with the variables captured as upvalues and the
 //!    result assigned back to one of them through the closure.
 //!
-//! Errors have to match too, if the reference raises the VM has to raise.
+//! Strings with a number in them work in arithmetic, like Luau. Errors have to
+//! match too, if the reference raises the VM has to raise.
 
 use proptest::prelude::*;
 use rhue::{CompileOptions, Engine, Value};
@@ -73,6 +74,8 @@ type R = Result<V, ()>;
 fn num(v: &V) -> Result<f64, ()> {
     match v {
         V::Num(n) => Ok(*n),
+        // the ones here are all plain decimals when they're numbers at all
+        V::Str(s) => s.parse().map_err(drop),
         _ => Err(()),
     }
 }

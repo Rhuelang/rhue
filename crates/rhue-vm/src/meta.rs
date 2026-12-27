@@ -477,6 +477,25 @@ impl Vm {
         }
     }
 
+    /// Turns the start, limit and step of a `for` (in registers from `at`) into
+    /// numbers, or the error if one isn't.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn for_text(&mut self, f: &mut Frame, pc: usize, at: usize) -> Result<(), Thrown> {
+        for (i, what) in ["initial value", "limit", "step"].into_iter().enumerate() {
+            let v = self.stack[at + i];
+            let Some(n) = to_number(&self.heap, v) else {
+                let m = format!(
+                    "invalid 'for' {what} (number expected, got {})",
+                    v.type_name()
+                );
+                return Err(self.throw(f, pc, m));
+            };
+            self.stack[at + i] = Value::Number(n);
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(crate) fn unm_meta(
         &mut self,

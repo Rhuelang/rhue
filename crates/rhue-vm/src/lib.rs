@@ -4735,19 +4735,28 @@ impl Vm {
                     }
 
                     Op::ForPrep => {
-                        let at_three = (regs!()[a], regs!()[a + 1], regs!()[a + 2]);
-                        let run = for_runs(at_three).or_else(|m| {
-                            let read = for_text(&self.heap, at_three).ok_or(m)?;
-                            (regs!()[a], regs!()[a + 1], regs!()[a + 2]) = read;
-                            for_runs(read)
-                        });
-                        match run {
-                            Ok(true) => regs!()[a + 3] = regs!()[a],
-                            Ok(false) => {
-                                back_edge!(at, ins.by());
-                                pc = offset(pc, ins.by());
-                            }
-                            Err(m) => fail!(at, "{m}"),
+                        let (Value::Number(start), Value::Number(limit), Value::Number(step)) =
+                            (regs!()[a], regs!()[a + 1], regs!()[a + 2])
+                        else {
+                            // strings become numbers in place, then it runs
+                            // again
+                            self.for_text(f, at, base + a)?;
+                            pc = at;
+                            sync!();
+                            continue 'frame;
+                        };
+                        if step == 0.0 {
+                            fail!(at, "'for' step is zero");
+                        }
+                        if if step > 0.0 {
+                            start <= limit
+                        } else {
+                            start >= limit
+                        } {
+                            regs!()[a + 3] = regs!()[a];
+                        } else {
+                            back_edge!(at, ins.by());
+                            pc = offset(pc, ins.by());
                         }
                     }
                     Op::ForLoop => {
@@ -5290,41 +5299,6 @@ impl Vm {
 )]
 fn offset(pc: usize, by: i32) -> usize {
     (pc as i64 + by as i64) as usize
-}
-
-/// Whether a `for` with this start, limit and step runs at all.
-#[inline]
-fn for_runs((start, limit, step): (Value, Value, Value)) -> Result<bool, String> {
-    let check = |v: Value, what: &str| match v {
-        Value::Number(n) => Ok(n),
-        other => Err(format!(
-            "invalid 'for' {what} (number expected, got {})",
-            other.type_name()
-        )),
-    };
-    let start = check(start, "initial value")?;
-    let limit = check(limit, "limit")?;
-    let step = check(step, "step")?;
-    if step == 0.0 {
-        return Err("'for' step is zero".to_string());
-    }
-    Ok(if step > 0.0 {
-        start <= limit
-    } else {
-        start >= limit
-    })
-}
-
-/// The start, limit and step of a `for` as numbers, when some are strings with
-/// one in them.
-#[cold]
-#[inline(never)]
-fn for_text(
-    heap: &Heap,
-    (start, limit, step): (Value, Value, Value),
-) -> Option<(Value, Value, Value)> {
-    let read = |v| stdlib::to_number(heap, v).map(Value::Number);
-    Some((read(start)?, read(limit)?, read(step)?))
 }
 
 #[inline]
