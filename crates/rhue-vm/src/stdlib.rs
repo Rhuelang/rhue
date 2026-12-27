@@ -647,8 +647,9 @@ fn error(_ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 }
 
 /// `xpcall(f, handler, ...)`, like `pcall` but the error value goes through
-/// `handler` first. Unlike Lua, the handler runs after the stack's unwound, so
-/// it can't look at the failing frames.
+/// `handler` first. This one's for natives and the host calling it, a script's
+/// goes through `Vm::xpcall`. The frames that failed are gone by the time the
+/// handler runs here.
 fn xpcall(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let f = arg(args, 0, "xpcall")?;
     let handler = match args.get(1) {
@@ -664,7 +665,7 @@ fn xpcall(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         Err(NativeError::Rethrow(r)) if r.catchable() => {
             let mut out = smallvec![Value::Bool(false)];
             match ctx.call(handler, &[r.value()]) {
-                Ok(values) => out.extend(values),
+                Ok(values) => out.push(values.first().copied().unwrap_or(Value::Nil)),
                 Err(NativeError::Rethrow(h)) if h.catchable() => out.push(h.value()),
                 Err(e) => return Err(e),
             }
