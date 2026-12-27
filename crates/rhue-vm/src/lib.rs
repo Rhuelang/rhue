@@ -4975,7 +4975,7 @@ impl Vm {
                         // a table that's still being made isn't frozen
                         let _ = self
                             .heap
-                            .with_table(t, |tbl| tbl.set_run(start as i64 + 1, values));
+                            .with_table(t, |tbl| tbl.set_run(start as i64 + 1, values, c != 0));
                         refresh!();
                         gc!();
                     }

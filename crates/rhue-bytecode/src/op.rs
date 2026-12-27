@@ -144,7 +144,8 @@ opcodes! {
     /// `R(A+1) := R(B); R(A) := R(B)[K(C)]` (method lookup for `obj:m()`)
     SelfOp = "SELF",
     /// `R(A)[n + i] := R(A + i)` for `i` in `1..=B` (`B = 0`: up to `top`),
-    /// where `n` is the start offset in the `DATA` word after it.
+    /// where `n` is the start offset in the `DATA` word after it. `C = 1` when
+    /// another batch follows, so nils at the end of this one wait for it.
     SetList = "SETLIST",
     /// Never executed, it's an operand word for the instruction before it.
     Data = "DATA",

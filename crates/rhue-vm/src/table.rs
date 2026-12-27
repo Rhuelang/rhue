@@ -4,9 +4,11 @@
 //! **Array part.** Holds keys `1..=array.len()`. Setting `n + 1` appends and
 //! then pulls any following integer keys (`n + 2`, ...) over from the hash
 //! part, so a table filled in order stays entirely in the array. Setting the
-//! last element to nil pops it (and any nils before it), so `#t` is just
-//! `array.len()` unless the array has holes in the middle, then a binary search
-//! finds a border like Lua's `#` allows.
+//! last element to nil pops it (and any nils before it), so the last element is
+//! never nil and `#t` is just `array.len()`. Values that come all at once (a
+//! constructor, `table.pack`, `table.move`) go in with the nils between them, so
+//! `#{1, nil, 3}` is 3. If they end in nil, the array gets cut where Luau's `#`
+//! would land and what's after that goes in the hash part.
 //!
 //! **Hash part.** A `HashPart`, insertion-ordered and indexable, so `next` can
 //! resume from any key in O(1) (small parts are a vector searched linearly,
@@ -172,6 +174,20 @@ fn array_index(v: Value) -> Option<usize> {
 fn slot_of(n: f64) -> Option<usize> {
     let i = n as u32;
     (f64::from(i) == n).then(|| (i as usize).wrapping_sub(1))
+}
+
+/// A border in a list that ends in nil, the same one Luau's binary search finds
+/// when there's more than one.
+fn border(array: &[Value]) -> usize {
+    let (mut base, mut rest) = (0, array.len());
+    while rest > 1 {
+        let half = rest / 2;
+        if !array[base + half].is_nil() {
+            base += half;
+        }
+        rest -= half;
+    }
+    base + usize::from(array.get(base).is_some_and(|v| !v.is_nil()))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -614,6 +630,16 @@ impl Table {
         }
     }
 
+    /// `values` at `1..=n`, nils kept in place.
+    pub fn from_list(values: Vec<Value>) -> Self {
+        let mut t = Table {
+            array: values,
+            ..Table::default()
+        };
+        t.settle();
+        t
+    }
+
     /// `n` copies of `value` at `1..=n` (`table.create`).
     pub fn filled(n: usize, value: Value) -> Self {
         Self::filled_from(n, value, &mut Spare::default())
@@ -630,12 +656,16 @@ impl Table {
     }
 
     /// `t[at + i] = values[i]` for each value, raw and in order, like
-    /// `table.move` does. The part that lands in the array is one copy.
+    /// `table.move` does. The part that lands in the array is one copy, and
+    /// values that carry on from its end stay in it, nils too.
+    ///
+    /// `more` means another run comes right after this one, so nils at the end
+    /// have to stay until then.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "array indices are checked against the array's length first"
     )]
-    pub fn set_run(&mut self, at: i64, values: &[Value]) -> Result<(), KeyError> {
+    pub fn set_run(&mut self, at: i64, values: &[Value], more: bool) -> Result<(), KeyError> {
         if self.frozen {
             return frozen();
         }
@@ -649,31 +679,64 @@ impl Table {
             let start = at as usize - 1;
             self.array[start..start + inside].copy_from_slice(&values[..inside]);
         }
-        if inside > 0 && at as usize - 1 + inside == n {
-            // the copy reached the end, drop trailing nils like `set` would
-            while self.array.last() == Some(&Value::Nil) {
-                self.array.pop();
+        // the copy reached the end, or the run starts right after it
+        if at >= 1 && (at as usize).checked_add(inside) == Some(n + 1) {
+            self.append(&values[inside..]);
+            if !more {
+                self.settle();
             }
+            return Ok(());
         }
-        let mut done = inside;
-        // carrying on right past the end of a plain list: append the values up
-        // to the first nil in one go, which is what `set` would do one at a time
-        if at >= 1
-            && (at as usize).checked_add(done) == Some(self.array.len() + 1)
-            && self.hash.len() == 0
-        {
-            let rest = &values[done..];
-            let run = rest
-                .iter()
-                .position(|v| *v == Value::Nil)
-                .unwrap_or(rest.len());
-            self.array.extend_from_slice(&rest[..run]);
-            done += run;
-        }
-        for (i, &v) in values[done..].iter().enumerate() {
-            self.set(Value::Number((at + (done + i) as i64) as f64), v)?;
+        for (i, &v) in values[inside..].iter().enumerate() {
+            self.set(Value::Number((at + (inside + i) as i64) as f64), v)?;
         }
         Ok(())
+    }
+
+    /// Adds `values` at the end of the array part, nils too. Needs a
+    /// [`settle`](Self::settle) after.
+    fn append(&mut self, values: &[Value]) {
+        if self.hash.len() != 0 {
+            // some of the keys might be in the hash part already
+            for i in 1..=values.len() {
+                let key = Value::Number((self.array.len() + i) as f64);
+                if let Ok(Some(k)) = Key::from_value(key)
+                    && let Some(at) = self.hash.get_index_of(&k)
+                    && !self.hash.retire(at).is_nil()
+                {
+                    self.tombstones += 1;
+                }
+            }
+        }
+        self.array.extend_from_slice(values);
+    }
+
+    /// Makes the array part end in something that isn't nil again. It gets cut
+    /// at the border Luau's `#` would find in it.
+    #[inline]
+    fn settle(&mut self) {
+        if self.array.last() == Some(&Value::Nil) {
+            self.cut_at_border();
+        }
+        if self.hash.len() != 0 {
+            self.migrate_from_hash();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn cut_at_border(&mut self) {
+        let end = border(&self.array);
+        let rest: Vec<(usize, Value)> = (end..self.array.len())
+            .map(|i| (i + 1, self.array[i]))
+            .filter(|(_, v)| !v.is_nil())
+            .collect();
+        self.array.truncate(end);
+        for (i, v) in rest {
+            if let Ok(Some(k)) = Key::from_value(Value::Number(i as f64)) {
+                self.set_hash(k, v);
+            }
+        }
     }
 
     /// `t[from..from + len]` (raw), from the array part when it's there.
@@ -719,18 +782,7 @@ impl Table {
         if self.array[n - 1] != Value::Nil {
             return n;
         }
-        // binary search for a border inside the array. array[lo-1] is non-nil
-        // (or lo = 0), array[hi-1] is nil
-        let (mut lo, mut hi) = (0usize, n);
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            if self.array[mid - 1] == Value::Nil {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        lo
+        border(&self.array)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -859,6 +911,39 @@ mod tests {
     }
 
     #[test]
+    fn runs_keep_their_nils() {
+        let run = |vals: &[Option<f64>]| {
+            let vals: Vec<Value> = vals.iter().map(|v| v.map_or(Value::Nil, n)).collect();
+            let mut t = Table::default();
+            t.set_run(1, &vals, false).unwrap();
+            for (i, v) in vals.iter().enumerate() {
+                assert_eq!(t.get(n(i as f64 + 1.0)), *v);
+            }
+            assert_ne!(t.array.last(), Some(&Value::Nil));
+            t.len()
+        };
+        let (x, o) = (Some(1.0), None);
+        assert_eq!(run(&[x, o, x]), 3);
+        assert_eq!(run(&[o, o, x]), 3);
+        assert_eq!(run(&[x, o, x, o]), 3);
+        assert_eq!(run(&[x, o, x, o, o, o]), 1);
+        assert_eq!(run(&[o, o]), 0);
+    }
+
+    #[test]
+    fn a_run_takes_over_keys_from_the_hash() {
+        let mut t = Table::default();
+        for k in [2.0, 3.0, 5.0] {
+            t.set(n(k), n(-k)).unwrap();
+        }
+        t.set_run(1, &[n(1.0), Value::Nil, n(3.0), n(4.0)], false)
+            .unwrap();
+        assert_eq!(t.get(n(2.0)), Value::Nil);
+        assert_eq!(t.get(n(3.0)), n(3.0));
+        assert_eq!(t.len(), 5, "5 was in the hash already");
+    }
+
+    #[test]
     fn negative_zero_and_zero_are_the_same_key() {
         let mut t = Table::default();
         t.set(n(0.0), n(1.0)).unwrap();
@@ -894,6 +979,7 @@ mod tests {
     enum Op {
         Set(i8, Option<i8>),
         SetFloat(i8, Option<i8>),
+        Run(i8, Vec<Option<i8>>),
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -901,6 +987,11 @@ mod tests {
             (-3i8..40, prop::option::weighted(0.8, any::<i8>())).prop_map(|(k, v)| Op::Set(k, v)),
             (-3i8..40, prop::option::weighted(0.8, any::<i8>()))
                 .prop_map(|(k, v)| Op::SetFloat(k, v)),
+            (
+                -3i8..40,
+                prop::collection::vec(prop::option::weighted(0.6, any::<i8>()), 0..12)
+            )
+                .prop_map(|(k, v)| Op::Run(k, v)),
         ]
     }
 
@@ -916,6 +1007,20 @@ mod tests {
                 let (k, v) = match *o {
                     Op::Set(k, v) => (k as f64, v),
                     Op::SetFloat(k, v) => (k as f64 + 0.5, v),
+                    Op::Run(at, ref vals) => {
+                        let run: Vec<Value> =
+                            vals.iter().map(|v| v.map_or(Value::Nil, |v| n(v as f64))).collect();
+                        t.set_run(at.into(), &run, false).unwrap();
+                        for (i, v) in vals.iter().enumerate() {
+                            // `+ 0.0` so it's never -0
+                            let bits = (at as f64 + i as f64 + 0.0).to_bits();
+                            match v {
+                                Some(v) => { model.insert(bits, *v as f64); }
+                                None => { model.remove(&bits); }
+                            }
+                        }
+                        continue;
+                    }
                 };
                 let val = v.map_or(Value::Nil, |v| n(v as f64));
                 t.set(n(k), val).unwrap();

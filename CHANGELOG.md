@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: `#` counts past nils in a constructor, `{...}`, `table.pack`, `table.move` and lists from the host, the way Luau does. `#{1, nil, 3}` was 1 and it's 3 now, and `table.unpack` gives all three.
+
 ## [3.15.3] - 2026-12-26
 
 A fix for `os.time`, and a few places where scripts quietly got a different answer than Luau gives. Update if you run scripts you don't trust in a build with overflow checks on.

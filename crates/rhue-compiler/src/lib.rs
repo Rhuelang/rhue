@@ -1026,7 +1026,7 @@ impl Compiler<'_> {
                     let reg = self.alloc_reg(value.span)?;
                     if is_last && self.is_multi(&value) {
                         self.multi_into(&value, reg, None)?;
-                        self.set_list(base, 0, stored, value.span)?;
+                        self.set_list(base, 0, stored, false, value.span)?;
                         pending = 0;
                         self.free_to(base as u32 + 1);
                         continue;
@@ -1034,7 +1034,8 @@ impl Compiler<'_> {
                     self.expr_into(&value, reg)?;
                     pending += 1;
                     if pending == FLUSH {
-                        self.set_list(base, pending, stored, value.span)?;
+                        let more = ((stored + pending) as usize) < positional;
+                        self.set_list(base, pending, stored, more, value.span)?;
                         stored += pending;
                         pending = 0;
                         self.free_to(base as u32 + 1);
@@ -1067,7 +1068,7 @@ impl Compiler<'_> {
             }
         }
         if pending > 0 {
-            self.set_list(base, pending, stored, span)?;
+            self.set_list(base, pending, stored, false, span)?;
         }
         if !template.is_empty()
             && let Ok(t) = u16::try_from(self.fs.proto.templates.len())
@@ -1084,7 +1085,9 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn set_list(&mut self, table: u8, count: u32, already: u32, span: Span) -> CResult {
+    /// `more` when another batch follows, so the VM keeps nils at the end of
+    /// this one in place until it's there.
+    fn set_list(&mut self, table: u8, count: u32, already: u32, more: bool, span: Span) -> CResult {
         let start = i32::try_from(already)
             .ok()
             .filter(|&s| s <= Instr::MAX_SAX)
@@ -1103,7 +1106,7 @@ impl Compiler<'_> {
                 "too many values in one batch",
             )
         })?;
-        self.emit(Instr::abc(Op::SetList, table, count, 0), span);
+        self.emit(Instr::abc(Op::SetList, table, count, u8::from(more)), span);
         self.emit(Instr::asax(Op::Data, start), span);
         Ok(())
     }
