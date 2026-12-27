@@ -373,11 +373,8 @@ impl<'a> Context<'a> {
     }
 
     pub(crate) fn table_from_list(&mut self, values: Vec<Value>) -> Table {
-        let mut table = rhue_vm::Table::with_capacity(values.len(), 0);
-        for (i, v) in values.into_iter().enumerate() {
-            let v = self.lower(v);
-            let _ = table.set(rhue_vm::Value::Number((i + 1) as f64), v);
-        }
+        let values = values.into_iter().map(|v| self.lower(v)).collect();
+        let table = rhue_vm::Table::from_list(values);
         let t = self.vm_unparked().heap_mut().alloc_table(table);
         self.table_handle(t)
     }

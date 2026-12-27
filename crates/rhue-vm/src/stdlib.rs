@@ -1004,9 +1004,7 @@ impl StrBuf {
 fn table_pack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     ctx.spend(args.len() as u64 / 8);
     let mut t = Table::with_capacity(args.len(), 1);
-    for (i, v) in args.iter().enumerate() {
-        let _ = t.set(Value::Number((i + 1) as f64), *v);
-    }
+    let _ = t.set_run(1, args, false);
     let n = ctx.string("n");
     let _ = t.set(n, Value::Number(args.len() as f64));
     Ok(smallvec![ctx.new_table(t)])
@@ -1109,7 +1107,7 @@ fn table_move(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         ctx.charge(count as u64 / 8)?;
         let values = ctx.heap().table(a1).get_run(f, count);
         ctx.heap_mut()
-            .with_table(a2, |tbl| tbl.set_run(t, &values))
+            .with_table(a2, |tbl| tbl.set_run(t, &values, false))
             .map_err(|e| NativeError::Message(e.message().into()))?;
     }
     Ok(smallvec![Value::Table(a2)])

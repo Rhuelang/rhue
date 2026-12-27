@@ -150,6 +150,63 @@ fn length_and_holes() {
 }
 
 #[test]
+fn nils_in_a_constructor_count_like_luau() {
+    assert_eq!(one("return #{1, nil, 3}"), "3");
+    assert_eq!(one("return #{nil, nil, 3}"), "3");
+    assert_eq!(one("return #{1, nil, 3, nil}"), "3");
+    assert_eq!(one("return #{1, nil, 3, nil, nil, nil}"), "1");
+    assert_eq!(one("return #{nil}"), "0");
+    assert_eq!(one("return #{name = 'x', 1, nil, 3}"), "3");
+    // the constructor's nil wins over the key set before it
+    assert_eq!(one("local t = {[2] = 'x', 1, nil, 3} return t[2]"), "nil");
+    assert_eq!(
+        one("local function f(...) return #{...} end return f(1, nil, 3)"),
+        "3"
+    );
+    assert_eq!(run("return table.unpack({1, nil, 3})"), ["1", "nil", "3"]);
+    assert_eq!(
+        run("local t = table.pack(1, nil, 3) return #t, t.n"),
+        ["3", "3"]
+    );
+    assert_eq!(one("return #table.move({1, nil, 3}, 1, 3, 1, {})"), "3");
+    assert_eq!(
+        run("local t = {1, nil, 3} table.insert(t, 4) return #t, t[4], table.remove(t), #t"),
+        ["4", "4", "4", "3"]
+    );
+    // going through it skips the hole
+    assert_eq!(
+        one(
+            "local s = '' for k, v in {1, nil, 3, nil, nil, 6, nil} do s ..= k .. v .. ' ' end return s"
+        ),
+        "\"11 33 66 \""
+    );
+}
+
+#[test]
+fn a_host_list_keeps_its_nils() {
+    let mut e = Engine::new();
+    e.set_global("t", vec![Some(1.0), None, Some(3.0)]);
+    assert_eq!(e.eval_as::<f64>("return #t").unwrap(), 3.0);
+    let back: Vec<Option<f64>> = e.eval_as("return {1, nil, 3}").unwrap();
+    assert_eq!(back, [Some(1.0), None, Some(3.0)]);
+}
+
+#[test]
+fn nils_where_constructor_batches_meet() {
+    // batches are 50 long
+    let ones = |n: usize| "1, ".repeat(n);
+    let a = ones(49);
+    assert_eq!(one(&format!("return #{{{a} nil, 1}}")), "51");
+    assert_eq!(one(&format!("return #{{{a} nil, nil, nil, 1}}")), "53");
+    assert_eq!(one(&format!("return #{{{a} nil}}")), "49");
+    assert_eq!(one(&format!("return #{{{a} nil, x = 1}}")), "49");
+    let none = "local function none() end";
+    assert_eq!(one(&format!("{none} return #{{{a} nil, none()}}")), "49");
+    let nils = "nil, ".repeat(120);
+    assert_eq!(one(&format!("return #{{{nils} 1}}")), "121");
+}
+
+#[test]
 fn assignment_to_fields() {
     assert_eq!(one("local t = {n = 1} t.n += 10 t.n *= 2 return t.n"), "22");
     assert_eq!(one("local t = {'a'} t[1] ..= 'b' return t[1]"), "\"ab\"");
