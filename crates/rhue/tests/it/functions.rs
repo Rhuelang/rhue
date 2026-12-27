@@ -537,8 +537,8 @@ fn type_tonumber_select_assert() {
         [n(42.0), n(16.0), n(100.0), Value::Nil, n(7.0)]
     );
     assert_eq!(
-        run("return tonumber('ff', 16), tonumber('-101', 2), tonumber('nan'), tonumber('inf')"),
-        [n(255.0), n(-5.0), Value::Nil, Value::Nil]
+        run("return tonumber('ff', 16), tonumber('-101', 2), tonumber('nana'), tonumber('inf')"),
+        [n(255.0), n(-5.0), Value::Nil, n(f64::INFINITY)]
     );
     assert_eq!(
         run("return select('#'), select('#', nil, nil)"),

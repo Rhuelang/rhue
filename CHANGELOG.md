@@ -15,6 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `xpcall` gives one result from its handler, any after that got passed on too.
 - Fix: `table.insert` and `table.remove` take positions outside the list, like in Luau. `table.insert(t, 100, "x")` sets `t[100]`, and `table.remove(t, 100)` does nothing instead of raising an error.
 - Fix: `a .. f()` and `a ..= f()` use the `a` from before `f` ran, like in Luau. If `f` changed it you'd get the new one.
+- Fix: `math.max`, `math.min` and `math.clamp` treat NaN like Luau. A NaN in front stays NaN, and `math.clamp` refuses one as a limit.
+- Fix: `tonumber` takes `inf`, `nan` and hex with a fraction or exponent (`0x1p4`), and so does everything else that reads a number out of a string.
+- Fix: `string.format` handles precision on `%x`, `%X` and `%o`, zeros after the `0x`, `-0`, `%u` with a negative number, and `%g` when rounding adds a digit.
+- Fix: `for i = 1, 3, 0` doesn't loop, like in Luau. It's still an error when it would never stop.
+- Fix: `os.difftime` counts whole seconds, like Luau.
 
 ## [3.15.3] - 2026-12-26
 

@@ -227,8 +227,8 @@ pub(crate) fn install(vm: &mut Vm) {
             ),
             ("log", Rc::new(math_log)),
             ("fmod", Rc::new(math_fmod)),
-            ("min", Rc::new(|ctx, a| math_fold(ctx, a, "min", f64::min))),
-            ("max", Rc::new(|ctx, a| math_fold(ctx, a, "max", f64::max))),
+            ("min", Rc::new(|ctx, a| math_fold(ctx, a, "min", smaller))),
+            ("max", Rc::new(|ctx, a| math_fold(ctx, a, "max", larger))),
             ("clamp", Rc::new(math_clamp)),
             ("lerp", Rc::new(math_lerp)),
             ("noise", Rc::new(math_noise)),
@@ -657,32 +657,67 @@ fn tonumber(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![result.map_or(Value::Nil, Value::Number)])
 }
 
-/// Luau's number syntax, decimal (with an optional fraction/exponent) or hex,
-/// whitespace around it allowed. Unlike Rust's `parse` it rejects `inf`, `nan`
-/// and `infinity`.
+/// Luau's number syntax: decimal, hex (with a fraction and a `p` exponent if it
+/// likes), `inf`, `infinity` and `nan` in any case. Whitespace around it is
+/// fine.
 fn parse_number(s: &str) -> Option<f64> {
-    let s = s.trim();
+    let s = s.trim_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let (neg, body) = match s.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     let value = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        u64::from_str_radix(hex, 16).ok()? as f64
-    } else {
-        let ok = !body.is_empty()
-            && body
-                .chars()
-                .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
-            && body
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit() || c == '.');
-        if !ok {
-            return None;
-        }
+        parse_hex(hex.as_bytes())?
+    } else if body.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        // Rust takes the same decimals C does
         body.parse::<f64>().ok()?
+    } else if body.eq_ignore_ascii_case("inf") || body.eq_ignore_ascii_case("infinity") {
+        f64::INFINITY
+    } else if body.eq_ignore_ascii_case("nan") {
+        f64::NAN
+    } else {
+        return None;
     };
     Some(if neg { -value } else { value })
+}
+
+/// The part after `0x`: digits, maybe a `.` in there, maybe a `p` exponent.
+fn parse_hex(s: &[u8]) -> Option<f64> {
+    let (digits, exponent) = match s.iter().position(|c| matches!(c, b'p' | b'P')) {
+        Some(at) => (&s[..at], Some(&s[at + 1..])),
+        None => (s, None),
+    };
+    // the first 60 bits or so. a float only keeps 53, so past that it's enough to
+    // know there was something, that goes in the lowest bit
+    let (mut mantissa, mut scale) = (0u64, 0f64);
+    let (mut any, mut point) = (false, false);
+    for &c in digits {
+        if c == b'.' && !point {
+            point = true;
+            continue;
+        }
+        let d = u64::from((c as char).to_digit(16)?);
+        any = true;
+        if mantissa >> 60 == 0 {
+            mantissa = (mantissa << 4) | d;
+            scale -= if point { 4.0 } else { 0.0 };
+        } else {
+            mantissa |= u64::from(d != 0);
+            scale += if point { 0.0 } else { 4.0 };
+        }
+    }
+    if !any {
+        return None;
+    }
+    if let Some(e) = exponent {
+        let digits = e.strip_prefix(b"-").or(e.strip_prefix(b"+")).unwrap_or(e);
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        // as a float, so one with a lot of digits is just big
+        scale += std::str::from_utf8(e).ok()?.parse::<f64>().ok()?;
+    }
+    Some(ldexp(mantissa as f64, scale))
 }
 
 fn error(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -1606,9 +1641,12 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         let body: Vec<u8> = match conv {
             'd' | 'i' | 'u' => {
                 let n = format_int(ctx, args, i)?;
-                let s = n.unsigned_abs().to_string();
-                let zeros = precision.unwrap_or(0).saturating_sub(s.len());
-                (sign(n < 0, &flags) + &"0".repeat(zeros) + &s).into_bytes()
+                if conv == 'u' {
+                    least_digits((n as u64).to_string(), precision).into_bytes()
+                } else {
+                    let s = least_digits(n.unsigned_abs().to_string(), precision);
+                    (sign(n < 0, &flags) + &s).into_bytes()
+                }
             }
             // a byte, like C's
             'c' => vec![format_int(ctx, args, i)? as u8],
@@ -1619,6 +1657,7 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                     'X' => format!("{:X}", n),
                     _ => format!("{:o}", n),
                 };
+                let s = least_digits(s, precision);
                 let s = if flags.contains('#') && n != 0 {
                     (match conv {
                         'x' => "0x",
@@ -1634,20 +1673,26 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             }
             'f' | 'F' => {
                 let n = format_num(ctx, args, i)?;
-                (sign(n < 0.0, &flags) + &format!("{:.*}", precision.unwrap_or(6), n.abs()))
-                    .into_bytes()
+                let s = if n.is_finite() {
+                    let s = format!("{:.*}", precision.unwrap_or(6), n.abs());
+                    keep_point(s, &flags)
+                } else {
+                    not_finite(n)
+                };
+                (sign(is_negative(n), &flags) + &s).into_bytes()
             }
             'e' | 'E' => {
                 let n = format_num(ctx, args, i)?;
-                let s = c_exponent(n.abs(), precision.unwrap_or(6));
+                let s = keep_point(c_exponent(n.abs(), precision.unwrap_or(6)), &flags);
                 let s = if conv == 'E' { s.to_uppercase() } else { s };
-                (sign(n < 0.0, &flags) + &s).into_bytes()
+                (sign(is_negative(n), &flags) + &s).into_bytes()
             }
             'g' | 'G' => {
                 let n = format_num(ctx, args, i)?;
                 let s = c_general(n.abs(), precision.unwrap_or(6), flags.contains('#'));
+                let s = keep_point(s, &flags);
                 let s = if conv == 'G' { s.to_uppercase() } else { s };
-                (sign(n < 0.0, &flags) + &s).into_bytes()
+                (sign(is_negative(n), &flags) + &s).into_bytes()
             }
             's' => {
                 let v = arg(args, i, "format")?;
@@ -1682,9 +1727,17 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         if flags.contains('-') {
             out.extend_from_slice(&body);
             out.extend(std::iter::repeat_n(b' ', pad));
-        } else if flags.contains('0') && "dioxXuefgEG".contains(conv) {
+        } else if flags.contains('0')
+            // C drops the `0` when a whole number has a precision, and for `inf`
+            && match conv {
+                'd' | 'i' | 'u' | 'x' | 'X' | 'o' => precision.is_none(),
+                'e' | 'E' | 'f' | 'F' | 'g' | 'G' => body.iter().any(u8::is_ascii_digit),
+                _ => false,
+            }
+        {
             let (sign_part, digits) = match body.first() {
                 Some(b'-' | b'+' | b' ') => body.split_at(1),
+                _ if body.starts_with(b"0x") || body.starts_with(b"0X") => body.split_at(2),
                 _ => (&body[..0], &body[..]),
             };
             out.extend_from_slice(sign_part);
@@ -1710,14 +1763,40 @@ fn sign(negative: bool, flags: &str) -> String {
     }
 }
 
+/// Whether it gets a `-`. `-0` does, NaN doesn't.
+fn is_negative(n: f64) -> bool {
+    n.is_sign_negative() && !n.is_nan()
+}
+
+fn not_finite(n: f64) -> String {
+    if n.is_nan() { "nan" } else { "inf" }.into()
+}
+
+/// `digits` with zeros in front up to a whole number's precision. C prints
+/// nothing for 0 with a precision of 0.
+fn least_digits(digits: String, precision: Option<usize>) -> String {
+    match precision {
+        Some(0) if digits == "0" => String::new(),
+        Some(p) if p > digits.len() => "0".repeat(p - digits.len()) + &digits,
+        _ => digits,
+    }
+}
+
+/// `#` keeps the point even when there's nothing after it.
+fn keep_point(s: String, flags: &str) -> String {
+    if !flags.contains('#') || s.contains('.') || s.starts_with(['i', 'n']) {
+        return s;
+    }
+    match s.split_once('e') {
+        Some((m, e)) => format!("{m}.e{e}"),
+        None => s + ".",
+    }
+}
+
 /// C's `%e`: `1.500000e+02`.
 fn c_exponent(n: f64, precision: usize) -> String {
     if !n.is_finite() {
-        return if n.is_nan() {
-            "nan".into()
-        } else {
-            "inf".into()
-        };
+        return not_finite(n);
     }
     let s = format!("{:.*e}", precision, n);
     let (mantissa, exp) = s.split_once('e').expect("has an exponent");
@@ -1733,20 +1812,17 @@ fn c_exponent(n: f64, precision: usize) -> String {
 /// trailing zeros removed (unless `#`).
 fn c_general(n: f64, precision: usize, keep_zeros: bool) -> String {
     if !n.is_finite() {
-        return if n.is_nan() {
-            "nan".into()
-        } else {
-            "inf".into()
-        };
+        return not_finite(n);
     }
     let p = precision.max(1);
-    let exp = if n == 0.0 {
-        0
-    } else {
-        n.log10().floor() as i32
-    };
+    // the exponent once it's rounded, 999999.9 is 1e+06
+    let short = c_exponent(n, p - 1);
+    let exp: i32 = short
+        .split_once('e')
+        .and_then(|(_, e)| e.parse().ok())
+        .expect("has an exponent");
     let s = if exp < -4 || exp >= p as i32 {
-        c_exponent(n, p - 1)
+        short
     } else {
         format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, n)
     };
@@ -1878,18 +1954,31 @@ fn math_map(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![Value::Number(c + (x - a) * (d - c) / (b - a))])
 }
 
+/// The bigger one, `a` when neither is. Not `f64::max`, that skips NaN and can
+/// pick either zero. Luau keeps the first.
+#[inline]
+pub(crate) fn larger(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
+/// The smaller one, see [`larger`].
+#[inline]
+pub(crate) fn smaller(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+
 fn math_clamp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let (x, lo, hi) = (
         num(ctx, args, 0, "clamp")?,
         num(ctx, args, 1, "clamp")?,
         num(ctx, args, 2, "clamp")?,
     );
-    if lo > hi {
+    if lo > hi || lo.is_nan() || hi.is_nan() {
         return Err(
             "invalid argument #3 to 'clamp' (max must be greater than or equal to min)".into(),
         );
     }
-    Ok(smallvec![Value::Number(x.max(lo).min(hi))])
+    Ok(smallvec![Value::Number(smaller(larger(x, lo), hi))])
 }
 
 fn math_lerp(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
@@ -2036,8 +2125,9 @@ mod tests {
         assert_eq!(parse_number("-3.5e2"), Some(-350.0));
         assert_eq!(parse_number(".5"), Some(0.5));
         assert_eq!(parse_number("0x1F"), Some(31.0));
-        assert_eq!(parse_number("inf"), None);
-        assert_eq!(parse_number("nan"), None);
+        assert_eq!(parse_number("-inf"), Some(f64::NEG_INFINITY));
+        assert!(parse_number("nan").is_some_and(f64::is_nan));
+        assert_eq!(parse_number("0x1.8p1"), Some(3.0));
         assert_eq!(parse_number("12abc"), None);
         assert_eq!(parse_number(""), None);
     }
