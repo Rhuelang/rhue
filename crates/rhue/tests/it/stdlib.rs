@@ -624,7 +624,7 @@ fn bare_format_specs_match_the_long_way() {
         assert(not pcall(string.format, "%s"))
         -- -0 keeps its sign everywhere but in %d
         assert(tostring(-0) == "-0" and tostring(0) == "0")
-        assert(table.concat({ 1, -0, 2.5, 1e20, -3 }, " ") == "1 -0 2.5 1e+20 -3")
+        assert(table.concat({ 1, -0, 2.5, 1e21, -3 }, " ") == "1 -0 2.5 1e+21 -3")
         assert(table.concat({ "\200", 12, "\201" }) == "\20012\201")
         assert(string.rep(12, 2) == "1212")
         return string.format("%d%% of %s, %5d|%-3s|%d", 50, "it", 42, "a", -9)

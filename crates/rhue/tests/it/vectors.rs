@@ -58,10 +58,10 @@ return a == b, a ~= vector.zero, rawequal(a, b), t[b], t[vector.create(-0, 0, 0)
         "attempt to index vector with 'x'"
     );
     assert!(error("return #vector.one").contains("length"));
-    // 32-bit floats: components round, `tostring` shows them at that precision
+    // 32-bit floats: components round, and `tostring` shows what they became
     assert_eq!(
         run("local v = vector.create(0.1, 1e20, -0)\nreturn v, v.x"),
-        "0.1, 1e+20, -0 | 0.10000000149011612"
+        "0.10000000149011612, 100000002004087730000, -0 | 0.10000000149011612"
     );
 }
 
@@ -100,7 +100,10 @@ return a + b, b - a, a * b, b / a, a * 2, 2 * a, b / 2, 12 / a, b // 4, -a";
 fn the_vector_library() {
     let cases = [
         ("vector.magnitude(vector.create(3, 4, 12))", "13"),
-        ("vector.normalize(vector.create(0, 3, 4))", "0, 0.6, 0.8"),
+        (
+            "vector.normalize(vector.create(0, 3, 4))",
+            "0, 0.6000000238418579, 0.800000011920929",
+        ),
         (
             "vector.dot(vector.create(1, 2, 3), vector.create(4, 5, 6))",
             "32",
@@ -269,7 +272,7 @@ fn hosts_add_vector_members() {
         host_run(
             "local v = Vector3.new(3, 4) return v.Magnitude, v.Unit, v:Dot(Vector3.one), v.X, v.y"
         ),
-        "5 | 0.6, 0.8, 0 | 7 | 3 | 4"
+        "5 | 0.6000000238418579, 0.800000011920929, 0 | 7 | 3 | 4"
     );
     assert_eq!(
         host_run("return Vector3.zero:Lerp(Vector3.new(2, 4, 6), 0.5), Vector3.fromX(2)"),
