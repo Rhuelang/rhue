@@ -217,6 +217,16 @@ pub struct CallThen {
 }
 
 impl CallThen {
+    /// A call whose results go through as they are.
+    fn pass(func: Value, args: &[Value]) -> Self {
+        let then: Then = Box::new(|_, values| Ok(Rets::from_slice(values)));
+        CallThen {
+            func,
+            args: Rets::from_slice(args),
+            then: Rc::new(Cell::new(Some(then))),
+        }
+    }
+
     /// The function and its arguments, and the continuation (`None` once a
     /// copy of this already ran it).
     fn take(self) -> (Value, Rets, Option<Then>) {
@@ -3784,6 +3794,7 @@ impl Vm {
                     slot: func_slot,
                     want,
                     catch: coroutine::Catch::None,
+                    around: 0,
                 };
                 let end = match self.resume_from(f, pc, special, bound, func_slot, nargs, call)? {
                     Some(results) => self.place_results(func_slot, &results, want),
@@ -3848,6 +3859,7 @@ impl Vm {
                             slot: func_slot,
                             want,
                             catch: coroutine::Catch::None,
+                            around: 0,
                         }));
                         Err(Thrown::yield_signal())
                     }
@@ -3885,6 +3897,7 @@ impl Vm {
                     slot: func_slot,
                     want,
                     catch: coroutine::Catch::None,
+                    around: 0,
                 };
                 self.call_then(f, pc, *ct, dest, top)
             }
@@ -3967,8 +3980,13 @@ impl Vm {
         if nargs == 0 {
             return Err(self.throw(f, pc, "missing argument #1 to 'pcall'".into()));
         }
-        let catch = coroutine::Catch::Pcall;
-        self.protected_call(f, pc, func_slot, nargs - 1, want, top, catch)
+        let dest = coroutine::Parked {
+            slot: func_slot,
+            want,
+            catch: coroutine::Catch::Pcall,
+            around: 0,
+        };
+        self.protected_call(f, pc, nargs - 1, dest, top)
     }
 
     /// `xpcall(g, handler, ...)`, `pcall` with the error value going through
@@ -3996,29 +4014,37 @@ impl Vm {
         self.stack[func_slot] = handler;
         self.stack
             .copy_within(func_slot + 3..func_slot + 1 + nargs, func_slot + 2);
-        let catch = coroutine::Catch::Xpcall;
-        self.protected_call(f, pc, func_slot, nargs - 2, want, top, catch)
+        let dest = coroutine::Parked {
+            slot: func_slot,
+            want,
+            catch: coroutine::Catch::Xpcall,
+            around: 0,
+        };
+        self.protected_call(f, pc, nargs - 2, dest, top)
     }
 
     /// The shared part of `pcall` and `xpcall`: calls the function at
-    /// `func_slot + 1` with `nargs` arguments above it, and puts `true` and its
-    /// results, or what the error turned into, at `func_slot`. Lua functions
+    /// `dest.slot + 1` with `nargs` arguments above it, and puts `true` and its
+    /// results, or what the error turned into, at `dest`. Lua functions
     /// and plain natives run right here, so they can yield like any call.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "stack slots and pcs stay far under u32 (the stack and code are capped), opcodes are a byte"
     )]
-    #[allow(clippy::too_many_arguments)]
     fn protected_call(
         &mut self,
         f: &mut Frame,
         pc: usize,
-        func_slot: usize,
         nargs: usize,
-        want: Option<usize>,
+        dest: coroutine::Parked,
         top: &mut usize,
-        catch: coroutine::Catch,
     ) -> Result<(), Thrown> {
+        let coroutine::Parked {
+            slot: func_slot,
+            want,
+            catch,
+            around,
+        } = dest;
         let target_slot = func_slot + 1;
         // a callable table runs through its `__call`, like any call
         let nargs = self.resolve_call(target_slot, nargs).unwrap_or(nargs);
@@ -4033,6 +4059,13 @@ impl Vm {
             // a Lua function runs in this dispatch loop, in a protected frame
             // whose results go to the protected call's own slot
             Value::Function(r) if matches!(self.heap.function(r), Function::Lua(_)) => {
+                // a frame only has room for one of them, so the rest of the
+                // `true`s wait with a `call_then`
+                if around > 0 {
+                    let args = &self.stack[target_slot + 1..target_slot + 1 + nargs];
+                    let ct = CallThen::pass(target, args);
+                    return self.call_then(f, pc, ct, dest, top);
+                }
                 let r = self.call(f, pc, target_slot, nargs, want, top, true);
                 if r.is_ok() {
                     f.ret_to = func_slot as u32;
@@ -4050,11 +4083,7 @@ impl Vm {
                     Ok(()) => {
                         let args = &self.stack[target_slot + 1..target_slot + 1 + nargs];
                         self.yielded = few(args);
-                        self.yield_dest = Some(coroutine::Pending::Call(coroutine::Parked {
-                            slot: func_slot,
-                            want,
-                            catch,
-                        }));
+                        self.yield_dest = Some(coroutine::Pending::Call(dest));
                         return Err(Thrown::yield_signal());
                     }
                     Err(m) => {
@@ -4070,19 +4099,14 @@ impl Vm {
                         ArgBuf::from_slice(&self.stack[target_slot + 1..target_slot + 1 + nargs]);
                     match self.native_from(f, &func, &args) {
                         Ok(mut values) => {
-                            values.insert(0, Value::Bool(true));
+                            dest.succeeded(&mut values);
                             finish(self, &values, top);
                             return Ok(());
                         }
                         Err(NativeError::Yield(values)) => match self.check_yield() {
                             Ok(()) => {
                                 self.yielded = values;
-                                self.yield_dest =
-                                    Some(coroutine::Pending::Call(coroutine::Parked {
-                                        slot: func_slot,
-                                        want,
-                                        catch,
-                                    }));
+                                self.yield_dest = Some(coroutine::Pending::Call(dest));
                                 return Err(Thrown::yield_signal());
                             }
                             Err(m) => {
@@ -4091,11 +4115,6 @@ impl Vm {
                             }
                         },
                         Err(NativeError::CallThen(ct)) => {
-                            let dest = coroutine::Parked {
-                                slot: func_slot,
-                                want,
-                                catch,
-                            };
                             return self.call_then(f, pc, *ct, dest, top);
                         }
                         // like a native that called it, so `pcall(error, "x")`
@@ -4113,15 +4132,10 @@ impl Vm {
                     ..
                 }) => {
                     let (special, bound) = (*special, *bound);
-                    let call = coroutine::Parked {
-                        slot: func_slot,
-                        want,
-                        catch,
-                    };
-                    match self.resume_caught(f, pc, special, bound, target_slot, nargs, call) {
+                    match self.resume_caught(f, pc, special, bound, target_slot, nargs, dest) {
                         Ok(values) => {
                             let mut values = self.resumed(special, values);
-                            values.insert(0, Value::Bool(true));
+                            dest.succeeded(&mut values);
                             finish(self, &values, top);
                             return Ok(());
                         }
@@ -4129,15 +4143,22 @@ impl Vm {
                         Err(t) => t,
                     }
                 }
-                // the other specials (pcall itself included) run nested, to
-                // the end
+                // `pcall(pcall, g)`: only the inner one can catch anything, so
+                // `g` gets called right here too
                 _ => {
+                    if around == 0
+                        && let Some((nargs, dest)) = self.nested_protected(nargs, dest)
+                    {
+                        return self.protected_call(f, pc, nargs, dest, top);
+                    }
+                    // the inner one's arguments are wrong (or it's too many
+                    // of them). nested, it says so
                     self.park(f);
                     let result = self.invoke_at(target_slot, nargs);
                     self.unpark(f);
                     match result {
                         Ok(mut values) => {
-                            values.insert(0, Value::Bool(true));
+                            dest.succeeded(&mut values);
                             finish(self, &values, top);
                             return Ok(());
                         }
@@ -4157,14 +4178,67 @@ impl Vm {
         if !caught.catchable() {
             return Err(caught);
         }
-        let values = if catch == coroutine::Catch::Xpcall {
+        let mut values = if catch == coroutine::Catch::Xpcall {
             let handler = self.stack[func_slot];
             self.run_handler(f, handler, caught.value())?
         } else {
             smallvec![Value::Bool(false), caught.value()]
         };
+        if around > 0 {
+            dest.wrap(&mut values);
+        }
         finish(self, &values, top);
         Ok(())
+    }
+
+    /// `pcall` or `xpcall` around more of them. Goes in to the innermost, moves
+    /// what that one calls to `dest.slot + 1`, and gives back how many arguments
+    /// it has and the new `dest`. `None` if the first one in can't be called
+    /// like that.
+    #[cold]
+    #[inline(never)]
+    fn nested_protected(
+        &mut self,
+        mut nargs: usize,
+        mut dest: coroutine::Parked,
+    ) -> Option<(usize, coroutine::Parked)> {
+        let first = dest.slot + 1;
+        let mut at = first;
+        while usize::from(dest.around) < MAX_NATIVE_DEPTH {
+            let Value::Function(r) = self.stack[at] else {
+                break;
+            };
+            let Function::Native(native) = self.heap.function(r) else {
+                break;
+            };
+            match native.special {
+                Some(Special::Pcall) if nargs > 0 => {
+                    at += 1;
+                    nargs -= 1;
+                    dest.catch = coroutine::Catch::Pcall;
+                }
+                Some(Special::Xpcall)
+                    if nargs > 1 && matches!(self.stack[at + 2], Value::Function(_)) =>
+                {
+                    // the handler goes where `xpcall` keeps it, and what it
+                    // calls takes its place
+                    self.stack[dest.slot] = self.stack[at + 2];
+                    self.stack[at + 2] = self.stack[at + 1];
+                    at += 2;
+                    nargs -= 2;
+                    dest.catch = coroutine::Catch::Xpcall;
+                }
+                _ => break,
+            }
+            dest.around += 1;
+            // a callable table might be there, its `__call` could be a `pcall`
+            nargs = self.resolve_call(at, nargs).unwrap_or(nargs);
+        }
+        if at == first {
+            return None;
+        }
+        self.stack.copy_within(at..at + 1 + nargs, first);
+        Some((nargs, dest))
     }
 
     /// `xpcall`'s handler on error value `value`, nested. Gives back what

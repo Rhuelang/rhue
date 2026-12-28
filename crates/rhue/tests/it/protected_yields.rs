@@ -175,19 +175,136 @@ fn xpcall_errors() {
     assert_eq!(got, [Value::Bool(false), s("h e")]);
 }
 
+// ─ Inside Each Other ─────────────────────────────────────────────────────────
+
+/// Everything `src` yields and returns on a coroutine that gets 10, 20, ...
+/// each time it's resumed.
+fn steps(src: &str) -> String {
+    let src = format!(
+        "local yield = coroutine.yield
+        local function h(e) return 'h ' .. tostring(e) end
+        local function twice(a) return yield(a), a end
+        local function fails(a) error('e' .. yield(a), 0) end
+        local co = coroutine.create(function() {src} end)
+        local out, n = {{}}, 0
+        while coroutine.status(co) ~= 'dead' do
+            local got = table.pack(coroutine.resume(co, n))
+            for i = 1, got.n do got[i] = tostring(got[i]) end
+            table.insert(out, table.concat(got, ' ', 2))
+            n += 10
+        end
+        return table.concat(out, ' | ')"
+    );
+    engine().eval_as(&src).unwrap()
+}
+
+#[test]
+fn pcall_in_pcall_yields() {
+    for (src, want) in [
+        ("return pcall(pcall, yield, 1)", "1 | true true 10"),
+        (
+            "return pcall(pcall, pcall, yield, 1, 2)",
+            "1 2 | true true true 10",
+        ),
+        ("return xpcall(pcall, h, yield, 1)", "1 | true true 10"),
+        ("return pcall(xpcall, yield, h, 1)", "1 | true true 10"),
+        ("return xpcall(xpcall, h, yield, h, 1)", "1 | true true 10"),
+        ("return pcall(pcall, twice, 7)", "7 | true true 10 7"),
+        ("return pcall(pcall, fails, 7)", "7 | true false e10"),
+        ("return xpcall(pcall, h, fails, 7)", "7 | true false e10"),
+        ("return pcall(xpcall, fails, h, 7)", "7 | true false h e10"),
+        (
+            "return pcall(pcall, xpcall, fails, h, 7)",
+            "7 | true true false h e10",
+        ),
+        (
+            "local a = pcall(pcall, yield, 1) return a, (pcall(pcall, yield, 2))",
+            "1 | 2 | true true",
+        ),
+        // through a `__call`, and a coroutine in the middle
+        (
+            "local c = setmetatable({}, { __call = function(_, a) return yield(a) end })
+            return pcall(pcall, c, 4)",
+            "4 | true true 10",
+        ),
+        (
+            "return pcall(pcall, coroutine.wrap(function(a) yield(a) return 'w' end), 3)",
+            "true true 3",
+        ),
+        // the upvalues it had get closed
+        (
+            "local get
+            pcall(pcall, function() local n = 5 get = function() n += 1 return n end yield(1) error('x') end)
+            return get(), get()",
+            "1 | 6 7",
+        ),
+    ] {
+        assert_eq!(steps(src), want, "{src}");
+    }
+    // deeper than natives get to nest
+    let deep = "local function r(k) if k == 0 then return yield('deep') end return pcall(pcall, r, k - 1) end
+        return select('#', r(1000))";
+    assert_eq!(steps(deep), "deep | 2001");
+}
+
+#[test]
+fn wrong_calls_in_a_pcall_say_so() {
+    for (src, start, message) in [
+        (
+            "return pcall(pcall)",
+            "false ",
+            "missing argument #1 to 'pcall'",
+        ),
+        (
+            "return pcall(pcall, pcall)",
+            "true false ",
+            "missing argument #1 to 'pcall'",
+        ),
+        (
+            "return pcall(xpcall, print)",
+            "false ",
+            "missing argument #2 to 'xpcall'",
+        ),
+        (
+            "return pcall(pcall, 5)",
+            "true false ",
+            "attempt to call a number value",
+        ),
+        ("return pcall(pcall, error, 'x')", "true false ", "x"),
+        ("return pcall(pcall, math.max, 1, 5, 3)", "true true ", "5"),
+    ] {
+        let got = steps(src);
+        assert!(
+            got.starts_with(start) && got.ends_with(message),
+            "{src}: {got}"
+        );
+    }
+}
+
+#[test]
+fn natives_wait_inside_two_pcalls() {
+    let mut e = engine();
+    let mut t = e.spawn("t.rhue", "return pcall(pcall, pause)").unwrap();
+    assert!(matches!(t.state(), TaskState::Suspended(_)));
+    e.resume(&mut t, vec![n(3.0)]).unwrap();
+    assert_eq!(finished(&t), [Value::Bool(true), Value::Bool(true), n(3.0)]);
+
+    // failing at the call goes to the inner one
+    let mut t = e.spawn("t.rhue", "return pcall(pcall, pause)").unwrap();
+    e.resume_error(&mut t, s("late")).unwrap();
+    let got = finished(&t);
+    assert_eq!(got[..2], [Value::Bool(true), Value::Bool(false)]);
+    assert!(text(&got[2]).contains("late"), "{}", got[2]);
+}
+
 // ─ What Stays an Error ───────────────────────────────────────────────────────
 
 #[test]
 fn yields_that_still_cant_happen() {
     let mut e = engine();
-    // pcall(pcall, native) runs the inner pcall nested
-    let mut t = e.spawn("t.rhue", "return pcall(pcall, pause)").unwrap();
-    let got = finished(&t);
-    assert_eq!(got[..2], [Value::Bool(true), Value::Bool(false)]);
-    assert!(text(&got[2]).contains("R-call boundary"), "{}", got[2]);
     // an xpcall handler can't yield
     let src = "return xpcall(function() error('x', 0) end, function(err) pause() return err end)";
-    t = e.spawn("t.rhue", src).unwrap();
+    let mut t = e.spawn("t.rhue", src).unwrap();
     let got = finished(&t);
     assert_eq!(got[0], Value::Bool(false));
     assert!(text(&got[1]).contains("R-call boundary"), "{}", got[1]);

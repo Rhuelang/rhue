@@ -30,3 +30,4 @@
 - Fix: `\u{41}` works in an interpolated string, the `{` got read as a hole.
 - Fix: `\u{D800}` and the other surrogates are allowed in strings.
 - Feat: `const x = 5` and `const function f()`, a `local` you can't assign to again. From newer Luau.
+- Fix: You can yield inside a `pcall` or `xpcall` that's called by another one, `pcall(pcall, coroutine.yield, 1)`. It was an R-call boundary error.

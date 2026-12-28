@@ -64,6 +64,28 @@ pub(crate) struct Parked {
     pub(crate) want: Option<usize>,
     /// Whether `pcall` or `xpcall` sits right around the call.
     pub(crate) catch: Catch,
+    /// How many more of them sit around that one (`pcall(pcall, f)`). They've
+    /// got nothing left to catch, so each is just another `true` in front.
+    pub(crate) around: u8,
+}
+
+impl Parked {
+    /// What a call that worked gives its caller.
+    pub(crate) fn succeeded(&self, values: &mut Rets) {
+        if self.catch != Catch::None {
+            values.insert(0, Value::Bool(true));
+            if self.around > 0 {
+                self.wrap(values);
+            }
+        }
+    }
+
+    /// Puts the outer calls' `true`s in front of what the innermost gave.
+    #[cold]
+    pub(crate) fn wrap(&self, values: &mut Rets) {
+        let trues = std::iter::repeat_n(Value::Bool(true), self.around.into());
+        values.insert_many(0, trues);
+    }
 }
 
 /// Why a thread is waiting somewhere other than a `yield` (see
@@ -463,6 +485,9 @@ impl Vm {
                     let mut values = Rets::with_capacity(args.len() + 1);
                     values.push(Value::Bool(true));
                     values.extend_from_slice(args);
+                    if parked.around > 0 {
+                        parked.wrap(&mut values);
+                    }
                     self.place_results(parked.slot, &values, parked.want)
                 };
                 self.run(f, if parked.want.is_none() { end } else { 0 })
@@ -494,9 +519,7 @@ impl Vm {
         match self.resume_in(&mut f, pc, special, co, &[], Resumer::Outer, call) {
             Ok(values) => {
                 let mut values = self.resumed(special, values);
-                if call.catch != Catch::None {
-                    values.insert(0, Value::Bool(true));
-                }
+                call.succeeded(&mut values);
                 let end = self.place_results(call.slot, &values, call.want);
                 match meta {
                     None | Some(MetaDest::Discard) => {}
@@ -539,12 +562,15 @@ impl Vm {
         match parked.catch {
             Catch::None => self.unwind(&mut f, &mut top, thrown)?,
             catch => {
-                let values = if catch == Catch::Xpcall {
+                let mut values = if catch == Catch::Xpcall {
                     let handler = self.stack[parked.slot];
                     self.run_handler(&mut f, handler, thrown.value())?
                 } else {
                     smallvec![Value::Bool(false), thrown.value()]
                 };
+                if parked.around > 0 {
+                    parked.wrap(&mut values);
+                }
                 let end = self.place_results(parked.slot, &values, parked.want);
                 if parked.want.is_none() {
                     top = end;
@@ -573,6 +599,7 @@ impl Vm {
             slot: func_slot,
             want,
             catch: Catch::None,
+            around: 0,
         }));
         Err(Thrown::yield_signal())
     }

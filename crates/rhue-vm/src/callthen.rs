@@ -125,9 +125,7 @@ impl Vm {
         let result = self.run_then(then, values, Some(&mut *f));
         let thrown = match result {
             Ok(mut results) => {
-                if dest.catch != Catch::None {
-                    results.insert(0, Value::Bool(true));
-                }
+                dest.succeeded(&mut results);
                 let end = self.place_results(dest.slot, &results, dest.want);
                 match meta {
                     None if dest.want.is_none() => *top = end,
@@ -179,7 +177,7 @@ impl Vm {
         handled: Option<Rets>,
         top: &mut usize,
     ) -> Result<(), Thrown> {
-        let values = match handled {
+        let mut values = match handled {
             Some(values) => values,
             None if dest.catch == Catch::Xpcall => {
                 let handler = self.stack[dest.slot];
@@ -187,6 +185,9 @@ impl Vm {
             }
             None => smallvec![Value::Bool(false), thrown.value()],
         };
+        if dest.around > 0 {
+            dest.wrap(&mut values);
+        }
         let end = self.place_results(dest.slot, &values, dest.want);
         if dest.want.is_none() {
             *top = end;
