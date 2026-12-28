@@ -193,4 +193,5 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `a < b` works when only one side has a `__lt`, or they have different ones. Luau wants the same one on both, and so do `<=` without a `__le` and `table.sort` here.
 - `string.gsub` with a table looks things up raw, so an `__index` on it does nothing.
 - `tonumber("-10", 2)` is -2, and a number too big for 64 bits is nil. Luau wraps the first one around to 18446744073709551616 and gives you the same for the second.
+- `@native`, `@checked` and `@deprecated` before a function parse but don't do anything here. There's no native code, and only `@deprecated` in a `.d.rhue` file gives you a warning.
 - The REPL keeps `local`s between entries.

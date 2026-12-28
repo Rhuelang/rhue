@@ -968,3 +968,31 @@ fn numbers_as_strings_everywhere() {
         "1:49 2:50 "
     );
 }
+
+#[test]
+fn escapes_like_luau() {
+    for (src, want) in [
+        ("return \"a\\z\n\n   b\"", "ab"),
+        ("return \"a\\z\r\n   b\"", "ab"),
+        ("return \"a\\\r\nb\"", "a\nb"),
+        ("return `a\\z\n   b{1}\\z  \n`", "ab1"),
+        ("return `{\"a\\z\n b\"}`", "ab"),
+        ("return `\\u{41}{1}\\u{42}`, `{`\\u{43}`}`", "A1B, C"),
+        ("return `\\{\\`\\\"\\w`", "{`\"w"),
+        ("return '\\q\\-\\X41'", "q-X41"),
+        ("return ('\\u{D800}'):byte(1, -1)", "237, 160, 128"),
+    ] {
+        assert_eq!(run(src), want, "{src}");
+    }
+    assert!(error("return `\\u{{41}}`").contains("unterminated"));
+}
+
+#[test]
+fn attributes_run() {
+    assert_eq!(
+        run("@native function f() return 1 end
+            @[deprecated{use = 'f'}] local function g() return 2 end
+            return f(), g(), (@checked function() return 3 end)()"),
+        "1, 2, 3"
+    );
+}
