@@ -60,6 +60,18 @@ end
 
 Rust functions you register show up to the checker with types from their signatures, so `|a: f64, b: Option<String>| -> Vec<String>` is `(number, string?) -> {string}`. `#[derive(UserData)]` types become typed classes, and `engine.declare("name", "type")` covers anything else.
 
+## Constants
+
+`const` works like `local`, except you can't assign to it after. It's Luau's.
+
+```lua
+const limit = 10
+const function double(n) return n * 2 end
+limit = 20                   -- error: `limit` is a constant
+```
+
+It's the name that's constant, not what's in it, so `const t = {}` and then `t.x = 1` is fine. Use `table.freeze` for the table. It needs a value right there, `const x` on its own is an error.
+
 ## Classes and metatables
 
 ```lua
@@ -194,4 +206,4 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `string.gsub` with a table looks things up raw, so an `__index` on it does nothing.
 - `tonumber("-10", 2)` is -2, and a number too big for 64 bits is nil. Luau wraps the first one around to 18446744073709551616 and gives you the same for the second.
 - `@native`, `@checked` and `@deprecated` before a function parse but don't do anything here. There's no native code, and only `@deprecated` in a `.d.rhue` file gives you a warning.
-- The REPL keeps `local`s between entries.
+- The REPL keeps `local`s between entries, and `const`s too, but you can assign to those after.

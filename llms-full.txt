@@ -637,6 +637,7 @@ Rhue is Luau. Same syntax, same gradual types, same standard library where it ma
 --!strict
 local name = "Aalto"                     -- locals, always prefer them
 local n = 10
+const limit = 10                         -- a local you can't assign to again
 n += 1                                   -- compound assignment: += -= *= /= //= %= ^= ..=
 print(`hello {name}, n is {n}`)          -- string interpolation with backticks
 print("a" .. "b", #"abc", 7 // 2, 7 % 3, 2 ^ 10)   -- ab  3  3  1  1024

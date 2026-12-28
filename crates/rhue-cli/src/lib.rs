@@ -396,7 +396,7 @@ pub(crate) fn run(
 fn starts_with_statement(src: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "return", "local", "function", "if", "while", "for", "repeat", "do", "break", "continue",
-        "export", "type",
+        "export", "type", "const",
     ];
     let word: String = src
         .trim_start()

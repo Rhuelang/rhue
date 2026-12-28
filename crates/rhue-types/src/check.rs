@@ -1072,6 +1072,7 @@ impl<'a> Checker<'a> {
                 names,
                 types,
                 values,
+                ..
             } => self.local_stmt(names, types, values),
             StmtKind::Assign { targets, values }
                 if targets.len() == 1
@@ -1102,7 +1103,7 @@ impl<'a> Checker<'a> {
                 self.assert_narrowing(call);
             }
             StmtKind::Function { target, func } => self.function_stmt(target, func),
-            StmtKind::LocalFunction { name, func } => {
+            StmtKind::LocalFunction { name, func, .. } => {
                 // its signature is visible inside its own body (recursion)
                 let sig = self.signature(func);
                 self.declare(name, Type::function(sig));

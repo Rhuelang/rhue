@@ -391,7 +391,11 @@ impl Walker<'_, '_> {
                 names,
                 types,
                 values,
+                constant,
             } => {
+                if let Some(c) = constant {
+                    self.token(*c, TokenKind::Keyword, false, false);
+                }
                 for v in values {
                     self.expr(v, false);
                 }
@@ -499,7 +503,14 @@ impl Walker<'_, '_> {
                 self.target(target, true);
                 self.function(func);
             }
-            StmtKind::LocalFunction { name, func } => {
+            StmtKind::LocalFunction {
+                name,
+                func,
+                constant,
+            } => {
+                if let Some(c) = constant {
+                    self.token(*c, TokenKind::Keyword, false, false);
+                }
                 self.declare(name, TokenKind::Function);
                 self.function(func);
             }
@@ -883,7 +894,7 @@ fn symbols(b: &Block, res: &Resolution, paths: &Paths, top: bool) -> Vec<Symbol>
                     out.push(sym);
                 }
             }
-            StmtKind::LocalFunction { name, func } => {
+            StmtKind::LocalFunction { name, func, .. } => {
                 let mut sym = symbol(&name.text, SymbolKind::Function, s.span, name.span);
                 sym.children = symbols(&func.body, res, paths, false);
                 out.push(sym);

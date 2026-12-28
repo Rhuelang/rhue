@@ -333,7 +333,7 @@ fn functions() {
     assert_eq!(sexpr("function(a, b, ...) end"), "(function (a b ...))");
     assert_eq!(sexpr("function() return 1 end"), "(function ())");
     let c = chunk("local function fact(n) if n <= 1 then return 1 end return n * fact(n - 1) end");
-    let StmtKind::LocalFunction { name, func } = &c.body.stmts[0].kind else {
+    let StmtKind::LocalFunction { name, func, .. } = &c.body.stmts[0].kind else {
         panic!()
     };
     assert_eq!(&*name.text, "fact");
@@ -784,4 +784,54 @@ fn attributes_before_functions() {
         chunk_errs("@bad function f() end\n@worse function g() end").len(),
         2
     );
+}
+
+#[test]
+fn const_declarations() {
+    for src in [
+        "const x = 5",
+        "const x: number, y = 1, 2",
+        "const a, b, c = f()",
+        "const a, b = 1, t:m()",
+        "const a, b = ...",
+        "const function f() end",
+        "@native const function f() end",
+        // just a name everywhere else
+        "const = 1",
+        "const, x = 1, 2",
+        "const += 1",
+        "const(1)",
+        "const 'x'",
+        "const.x = 1",
+        "local const = 1",
+        "const const = 1",
+    ] {
+        chunk(src);
+    }
+    let c = chunk("local a = 1 const b = 2 const function f() end");
+    let consts: Vec<bool> = c
+        .body
+        .stmts
+        .iter()
+        .map(|s| match &s.kind {
+            StmtKind::Local { constant, .. } | StmtKind::LocalFunction { constant, .. } => {
+                constant.is_some()
+            }
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(consts, [false, true, true]);
+
+    for (src, want) in [
+        ("const x", "`x` needs a value"),
+        ("const a, b = 1", "`b` needs a value"),
+        ("const a, b = (f())", "`b` needs a value"),
+        ("const a = 1, 2", "more values than names"),
+        (
+            "@native const x = 1",
+            "expected a function after the attribute, found identifier",
+        ),
+    ] {
+        assert_eq!(chunk_errs(src), [want], "{src}");
+    }
 }
