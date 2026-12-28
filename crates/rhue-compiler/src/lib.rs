@@ -551,7 +551,7 @@ impl Compiler<'_> {
             StmtKind::GenericFor {
                 names, exprs, body, ..
             } => self.generic_for(names, exprs, body, stmt.span),
-            StmtKind::LocalFunction { name, func } => {
+            StmtKind::LocalFunction { name, func, .. } => {
                 // declare it first so the body can refer to itself (as an
                 // upvalue)
                 let reg = self.alloc_reg(name.span)?;

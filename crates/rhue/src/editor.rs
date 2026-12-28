@@ -162,7 +162,7 @@ impl Analysis {
 // ─ Completions ───────────────────────────────────────────────────────────────
 
 const KEYWORDS: &[&str] = &[
-    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for",
+    "and", "break", "const", "continue", "do", "else", "elseif", "end", "export", "false", "for",
     "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
     "type", "typeof", "until", "while",
 ];

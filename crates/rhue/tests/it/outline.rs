@@ -325,6 +325,22 @@ fn outline_tokens_are_ordered_and_classified() {
 }
 
 #[test]
+fn const_is_a_keyword_token() {
+    let src = "const x = 1\n@native const function f() end\nlocal const = 2\n";
+    let o = rhue::outline(src);
+    let consts: Vec<TokenKind> = o
+        .tokens
+        .iter()
+        .filter(|t| slice(src, t.span) == "const")
+        .map(|t| t.kind)
+        .collect();
+    assert_eq!(
+        consts,
+        [TokenKind::Keyword, TokenKind::Keyword, TokenKind::Variable]
+    );
+}
+
+#[test]
 fn requires_by_path_are_paths() {
     let src = "local Shared = script.Parent:WaitForChild(\"Shared\")
 local util = require(script.Parent.Util)

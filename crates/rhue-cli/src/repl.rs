@@ -46,11 +46,14 @@ pub fn is_incomplete(engine: &mut Engine, src: &str) -> bool {
 
 /// An entry starting with a plain `local` declaration, rewritten to declare
 /// globals so later entries can see them: `local x, y = 1, 2` and `local
-/// function f()` lose their `local`. Declarations with annotations or
-/// attributes get left alone.
+/// function f()` lose their `local`, and `const` the same (so you can assign to
+/// it after). Declarations with annotations or attributes get left alone.
 pub fn promote_locals(entry: &str) -> Option<String> {
     let start = entry.len() - entry.trim_start().len();
-    let rest = entry[start..].strip_prefix("local")?;
+    let entry_text = &entry[start..];
+    let rest = entry_text
+        .strip_prefix("local")
+        .or_else(|| entry_text.strip_prefix("const"))?;
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }

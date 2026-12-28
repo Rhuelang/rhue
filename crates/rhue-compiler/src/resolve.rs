@@ -54,6 +54,8 @@ pub struct LocalInfo {
     /// Set when anything reads it (an assignment to it isn't a read, `x += 1`
     /// is).
     pub read: bool,
+    /// Declared with `const`.
+    pub constant: bool,
 }
 
 /// How a local got declared, for lints.
@@ -222,6 +224,7 @@ impl Resolver {
             init: init.map(key),
             kind,
             read: false,
+            constant: false,
         });
         self.out.names[name.id as usize] = Binding::Local(id);
         self.scopes
@@ -275,7 +278,22 @@ impl Resolver {
         if let ExprKind::Name(n) = &t.kind
             && let Binding::Local(id) = self.out.names[n.id as usize]
         {
-            self.out.locals[id as usize].assigned = true;
+            let local = &mut self.out.locals[id as usize];
+            local.assigned = true;
+            if local.constant {
+                self.errors.push(
+                    Diagnostic::error(format!("`{}` is a constant", n.text), n.span)
+                        .with_label("can't assign to it")
+                        .with_secondary(local.span, "declared with `const` here"),
+                );
+            }
+        }
+    }
+
+    /// Marks a local that just got declared as a `const`.
+    fn set_constant(&mut self, name: &Name) {
+        if let Binding::Local(id) = self.out.names[name.id as usize] {
+            self.out.locals[id as usize].constant = true;
         }
     }
 
@@ -448,6 +466,7 @@ impl Resolver {
                 names,
                 types,
                 values,
+                constant,
             } => {
                 // `local x = x` reads the outer `x`, so resolve values first
                 for v in values {
@@ -462,6 +481,9 @@ impl Resolver {
                         _ => None,
                     };
                     self.declare_with(n, init, LocalKind::Local);
+                    if constant.is_some() {
+                        self.set_constant(n);
+                    }
                 }
             }
             StmtKind::Assign { targets, values } => {
@@ -483,9 +505,16 @@ impl Resolver {
                 self.target(target);
                 self.function(func);
             }
-            StmtKind::LocalFunction { name, func } => {
+            StmtKind::LocalFunction {
+                name,
+                func,
+                constant,
+            } => {
                 // declared first so the body can call itself
                 self.declare_with(name, Some(func), LocalKind::Function);
+                if constant.is_some() {
+                    self.set_constant(name);
+                }
                 self.function(func);
                 // the body captured it before the closure got stored in it
                 let Binding::Local(id) = self.out.names[name.id as usize] else {

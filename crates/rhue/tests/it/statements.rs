@@ -428,3 +428,35 @@ fn runtime_error_spans_point_at_the_operation() {
         err.render(false)
     );
 }
+
+#[test]
+fn consts_cant_be_assigned() {
+    let mut e = Engine::new();
+    let ok: f64 = e
+        .eval_as(
+            "const x, t = 1, {}
+            t.n = x
+            const function fact(n) return if n < 2 then 1 else n * fact(n - 1) end
+            const f = function() return x end
+            do local x = 5 x += 1 t.n += x end
+            return t.n + fact(4) + f()",
+        )
+        .unwrap();
+    assert_eq!(ok, 32.0);
+    for src in [
+        "const x = 1 x = 2",
+        "const x = 1 x += 2",
+        "const x, y = 1, 2 local z z, x = 1, 2",
+        "const x = 1 local function f() x = 2 end",
+        "const x = 1 function x() end",
+        "const function x() end x = nil",
+        "const function x() x = nil end",
+    ] {
+        let err = e.eval(src).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Compile, "{src}");
+        assert!(
+            err.to_string().contains("`x` is a constant"),
+            "{src}: {err}"
+        );
+    }
+}

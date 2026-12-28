@@ -103,6 +103,7 @@ impl Hints<'_> {
                     names,
                     types,
                     values,
+                    ..
                 } => {
                     for v in values {
                         self.expr(v);

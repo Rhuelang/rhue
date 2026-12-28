@@ -525,21 +525,26 @@ impl<'s> Parser<'s> {
             span: t.span.to(end),
         };
         match t.token {
-            Token::Local => {
+            Token::Local | Token::Ident if t.token == Token::Local || self.const_starts() => {
                 self.bump();
+                let constant = (t.token != Token::Local).then_some(t.span);
+                let context = |local, const_| if constant.is_some() { const_ } else { local };
                 if self.eat(Token::Function).is_some() {
-                    let name = self.name("after `local function`")?;
+                    let name =
+                        self.name(context("after `local function`", "after `const function`"))?;
                     let func = self.function_body(Some(name.text.clone()), t, false)?;
                     let span = func.span;
                     return Ok(stmt(
                         StmtKind::LocalFunction {
                             name,
                             func: Rc::new(func),
+                            constant,
                         },
                         span,
                     ));
                 }
-                let (names, types) = self.binding_list("after `local`")?;
+                let (names, types) =
+                    self.binding_list(context("after `local`", "after `const`"))?;
                 let values = if self.eat(Token::Eq).is_some() {
                     self.expr_list()?
                 } else {
@@ -554,11 +559,33 @@ impl<'s> Parser<'s> {
                     },
                     |e| e.span,
                 );
+                // a call or `...` at the end can fill in any number of them
+                let open = matches!(
+                    values.last().map(|v| &v.kind),
+                    Some(
+                        ExprKind::Call { .. }
+                            | ExprKind::MethodCall { .. }
+                            | ExprKind::Vararg
+                            | ExprKind::Error(_)
+                    )
+                );
+                if constant.is_some() && !open && values.len() != names.len() {
+                    let d = if values.len() < names.len() {
+                        let n = &names[values.len()];
+                        error(format!("`{}` needs a value", n.text), n.span)
+                            .with_label_boxed("a `const` can't be set later")
+                    } else {
+                        error("more values than names", values[names.len()].span)
+                            .with_label_boxed("no `const` for this one")
+                    };
+                    self.report(d);
+                }
                 Ok(stmt(
                     StmtKind::Local {
                         names,
                         types,
                         values,
+                        constant,
                     },
                     end,
                 ))
@@ -652,8 +679,9 @@ impl<'s> Parser<'s> {
             Token::At => {
                 self.function_attributes()?;
                 let next = self.peek();
+                let local = next.token == Token::Local || self.const_starts();
                 if next.token != Token::Function
-                    && !(next.token == Token::Local && self.peek_nth(1).token == Token::Function)
+                    && !(local && self.peek_nth(1).token == Token::Function)
                 {
                     return Err(error(
                         format!(
@@ -763,6 +791,15 @@ impl<'s> Parser<'s> {
         } else {
             error("attributes only take literals", span).with_label_boxed("not a literal")
         })
+    }
+
+    /// `const` is only a keyword in front of a name or `function`, `const = 1`
+    /// and `const(...)` are about a variable called that.
+    fn const_starts(&self) -> bool {
+        let t = self.peek();
+        t.token == Token::Ident
+            && self.text(t.span) == "const"
+            && matches!(self.peek_nth(1).token, Token::Ident | Token::Function)
     }
 
     /// `continue` is only a keyword in context in Luau. It's a statement unless

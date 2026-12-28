@@ -65,6 +65,8 @@ pub enum StmtKind {
         /// One per name, `None` where it's unannotated.
         types: Vec<Option<TypeExpr>>,
         values: Vec<Expr>,
+        /// The `const`, if it has that instead of `local`.
+        constant: Option<Span>,
     },
     /// `a, b = b, a`
     Assign {
@@ -114,6 +116,8 @@ pub enum StmtKind {
     LocalFunction {
         name: Name,
         func: Rc<FunctionBody>,
+        /// The `const`, if it has that instead of `local`.
+        constant: Option<Span>,
     },
     /// `for k, v in explist do ... end`. The list gives an iterator function, a
     /// state and a starting control value. Luau's generalized iteration (`for

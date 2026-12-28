@@ -39,6 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `\z` skips new lines too, so a string can go over a few lines with it. A `\` at the end of a line works in files with Windows line endings.
 - Fix: `\u{41}` works in an interpolated string, the `{` got read as a hole.
 - Fix: `\u{D800}` and the other surrogates are allowed in strings.
+- Feat: `const x = 5` and `const function f()`, a `local` you can't assign to again. From newer Luau.
 
 ## [3.15.3] - 2026-12-26
 
