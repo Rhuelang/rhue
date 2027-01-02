@@ -174,9 +174,27 @@ fn pack_unpack_and_packsize() {
             "-2, 17",
         ),
         (
-            r#"return string.unpack("<j J", string.pack("<j J", -5, 2^53))"#,
+            r#"return string.unpack("<l L", string.pack("<l L", -5, 2^53))"#,
             "-5, 9007199254740992, 17",
         ),
+        // 4 bytes, and so is the length of an `s`
+        (
+            r#"return string.unpack("<j J T", string.pack("<j J T", -5, 2^32 - 1, 7))"#,
+            "-5, 4294967295, 7, 13",
+        ),
+        (
+            r#"return string.packsize("j"), string.packsize("J"), string.packsize("T"), string.packsize("l"), string.packsize("!bj")"#,
+            "4, 4, 4, 8, 8",
+        ),
+        (
+            r#"return string.pack("<s", "ab") == "\2\0\0\0ab", string.pack(">s", "ab") == "\0\0\0\2ab""#,
+            "true, true",
+        ),
+        (r#"return string.unpack("s", "\3\0\0\0abcd")"#, "abc, 8"),
+        // a start before the string is its start
+        (r#"return string.unpack("b", "abc", 0)"#, "97, 2"),
+        (r#"return string.unpack("b", "abc", -10)"#, "97, 2"),
+        (r#"return string.unpack("", "abc", 4)"#, "4"),
         (r#"return string.unpack("c3", "abcdef", 2)"#, "bcd, 5"),
         (r#"return string.unpack("c3", "abcdef", -3)"#, "def, 7"),
         (
@@ -204,6 +222,14 @@ fn pack_unpack_and_packsize() {
         (
             "string.pack('i1', 200)",
             "invalid argument #2 to 'pack' (integer overflow)",
+        ),
+        (
+            "string.pack('j', 2^31)",
+            "invalid argument #2 to 'pack' (integer overflow)",
+        ),
+        (
+            "string.pack('T', 2^32)",
+            "invalid argument #2 to 'pack' (unsigned overflow)",
         ),
         (
             "string.pack('I1', -1)",
@@ -331,4 +357,13 @@ fn checker_takes_byte_literals_as_strings() {
         .check("t.rhue", "--!strict\ntype T = \"\\xff\"")
         .unwrap_err();
     assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+}
+
+/// On purpose, Luau goes by byte here. Anything that isn't UTF-8 does go by byte.
+#[test]
+fn string_functions_go_by_character() {
+    let mut e = Engine::new();
+    let src = r#"return ("é"):upper(), ("É"):lower(), ("aé"):reverse(), #("aé"):split(""),
+        ("%3s|%.1s"):format("é", "éa"), #"é", ("\xe9a"):reverse() == "a\xe9", #("\xe9a"):split("")"#;
+    assert_eq!(run(&mut e, src), "É, é, éa, 2,   é|é, 2, true, 2");
 }

@@ -214,6 +214,7 @@ Small list so far. If you hit something else that behaves differently, it's eith
 - `string.format` writes NaN as `nan` on every system. Luau gives you whatever C has there, like `-nan(ind)` on Windows.
 - `a < b` works when only one side has a `__lt`, or they have different ones. Luau wants the same one on both, and so do `<=` without a `__le` and `table.sort` here.
 - `string.gsub` with a table looks things up raw, so an `__index` on it does nothing.
+- `upper`, `lower`, `reverse`, `split("")` and the widths in `string.format` go by character, so `("é"):upper()` is `É`. Luau goes by byte, so `upper` and `lower` skip the `é` and the others cut it in half. `#`, `sub`, `byte` and patterns are bytes in both.
 - `tonumber("-10", 2)` is -2, and a number too big for 64 bits is nil. Luau wraps the first one around to 18446744073709551616 and gives you the same for the second.
 - `@native`, `@checked` and `@deprecated` before a function parse but don't do anything here. There's no native code, and only `@deprecated` in a `.d.rhue` file gives you a warning.
 - The REPL keeps `local`s between entries, and `const`s too, but you can assign to those after.

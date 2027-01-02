@@ -1,8 +1,8 @@
 //! `string.pack`, `string.unpack` and `string.packsize`, ported from Lua 5.3's
 //! `lstrlib.c` like Luau's. Numbers are doubles, so integer options take the
-//! number truncated toward zero and give back a double. Native sizes are the
-//! 64-bit ones (`l`, `j`, `T` and `s` are 8 bytes, `i` is 4) and native order is
-//! little-endian.
+//! number truncated toward zero and give back a double. Sizes are Luau's on
+//! every machine (`l` is 8 bytes, `j`, `T`, `i` and the length of `s` are 4) and
+//! native order is little-endian.
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -114,13 +114,15 @@ impl<'a> Format<'a> {
             b'B' => int(false, 1),
             b'h' => int(true, 2),
             b'H' => int(false, 2),
-            b'l' | b'j' => int(true, 8),
-            b'L' | b'J' | b'T' => int(false, 8),
+            b'l' => int(true, 8),
+            b'L' => int(false, 8),
+            b'j' => int(true, 4),
+            b'J' | b'T' => int(false, 4),
             b'f' => (Kind::Float, 4),
             b'd' | b'n' => (Kind::Double, 8),
             b'i' => int(true, self.int_size(4)?),
             b'I' => int(false, self.int_size(4)?),
-            b's' => (Kind::Sized, self.int_size(8)?),
+            b's' => (Kind::Sized, self.int_size(4)?),
             b'c' => {
                 let start = self.at;
                 let n = self.number(0).unwrap_or(0);
@@ -362,8 +364,9 @@ pub(crate) fn string_unpack(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     ctx.root(Value::String(data));
     let init = opt_int(ctx, args, 2, "unpack", 1)?;
     let len = ctx.heap().bytes(data).len() as i64;
-    let start = if init < 0 { len + init + 1 } else { init } - 1;
-    if !(0..=len).contains(&start) {
+    // before the start is the start
+    let start = (if init < 0 { len + init + 1 } else { init } - 1).max(0);
+    if start > len {
         return Err("invalid argument #3 to 'unpack' (initial position out of string)".into());
     }
     let mut pos = start as usize;
