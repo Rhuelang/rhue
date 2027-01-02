@@ -189,6 +189,9 @@ impl<'a> Context<'a> {
 
     /// Kills a suspended coroutine, like `coroutine.close` (closing a dead one
     /// does nothing).
+    ///
+    /// Its `coroutine.finally` callbacks run before this returns, and if one
+    /// fails that's the error.
     pub fn close_thread(&mut self, co: &Thread) -> Result<(), ScriptError> {
         self.check_owner(&co.pin);
         self.vm().close_thread(co.r).map_err(ScriptError::new)

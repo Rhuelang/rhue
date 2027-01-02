@@ -369,6 +369,7 @@ const BUILTINS: &[(&str, &str)] = &[
             running: () -> thread,
             isyieldable: () -> boolean,
             close: (thread) -> (boolean, any?),
+            finally: (thread, (\"finished\" | \"error\" | \"cancelled\", ...any) -> ...any) -> (),
         }",
     ),
 ];

@@ -891,7 +891,7 @@ Base functions: `print`, `type`, `typeof`, `tostring`, `tonumber`, `pairs`, `ipa
 
 Libraries, exactly what's in them:
 
-- `coroutine`: close, create, isyieldable, resume, running, status, wrap, yield
+- `coroutine`: close, create, finally, isyieldable, resume, running, status, wrap, yield
 - `table`: clear, clone, concat, create, find, freeze, insert, isfrozen, move, pack, remove, sort, unpack
 - `string`: byte, char, find, format, gmatch, gsub, len, lower, match, pack, packsize, rep, reverse, split, sub, unpack, upper
 - `math`: abs, acos, asin, atan, atan2, ceil, clamp, cos, cosh, deg, e, exp, floor, fmod, frexp, huge, isfinite, isinf, isnan, ldexp, lerp, log, log10, map, max, min, modf, nan, noise, phi, pi, pow, rad, random, randomseed, round, sign, sin, sinh, sqrt, sqrt2, tan, tanh, tau

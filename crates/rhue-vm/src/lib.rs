@@ -214,6 +214,10 @@ pub struct CallThen {
     func: Value,
     args: Rets,
     then: Rc<Cell<Option<Then>>>,
+    /// Set when the native catches errors itself, like `coroutine.resume`: it
+    /// gives `true` and the results, or `false` and the error. What's in here
+    /// stays alive until then.
+    caught: Option<Value>,
 }
 
 impl CallThen {
@@ -224,6 +228,7 @@ impl CallThen {
             func,
             args: Rets::from_slice(args),
             then: Rc::new(Cell::new(Some(then))),
+            caught: None,
         }
     }
 
@@ -270,6 +275,7 @@ impl NativeError {
             func,
             args: Rets::from_slice(args),
             then: Rc::new(Cell::new(Some(Box::new(then)))),
+            caught: None,
         }))
     }
 }
@@ -1370,6 +1376,11 @@ pub struct Vm {
     /// Where the suspended `yield` call's results go, or where a paused
     /// thread picks up again.
     yield_dest: Option<coroutine::Pending>,
+    /// The `coroutine.finally` callbacks of the coroutine that just finished.
+    /// Only good right after `resume_thread`.
+    finalizing: Option<TableRef>,
+    /// Their first call, for the `resume` that has to make it.
+    finalize_call: Option<Box<CallThen>>,
     /// A thread just paused, and whoever's waiting on it pauses too, up to the
     /// one the host resumed.
     pausing: bool,
@@ -1485,6 +1496,8 @@ impl Vm {
             depth: 0,
             yielded: Rets::new(),
             yield_dest: None,
+            finalizing: None,
+            finalize_call: None,
             pausing: false,
             pause_on_budget: false,
             marked: 0,
@@ -3796,9 +3809,10 @@ impl Vm {
                     catch: coroutine::Catch::None,
                     around: 0,
                 };
-                let end = match self.resume_from(f, pc, special, bound, func_slot, nargs, call)? {
-                    Some(results) => self.place_results(func_slot, &results, want),
-                    None => self.place_yielded(func_slot, special == Special::Resume, want),
+                let end = match self.resume_from(f, pc, special, bound, func_slot, nargs, call) {
+                    Ok(Some(results)) => self.place_results(func_slot, &results, want),
+                    Ok(None) => self.place_yielded(func_slot, special == Special::Resume, want),
+                    Err(t) => return self.resume_ended(f, pc, t, call, top),
                 };
                 if want.is_none() {
                     *top = end;
@@ -4139,7 +4153,9 @@ impl Vm {
                             finish(self, &values, top);
                             return Ok(());
                         }
-                        Err(t) if t.yielding() => return Err(t),
+                        Err(t) if t.yielding() => {
+                            return self.resume_ended(f, pc, t, dest, top);
+                        }
                         Err(t) => t,
                     }
                 }

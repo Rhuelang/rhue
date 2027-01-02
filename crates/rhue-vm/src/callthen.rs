@@ -31,9 +31,34 @@ impl Vm {
         dest: Parked,
         top: &mut usize,
     ) -> Result<(), Thrown> {
-        self.call_then_to(f, pc, ct, dest, None, top)
+        self.call_then_for(f, pc, ct, dest, None, top)
     }
 
+    /// [`call_then`](Self::call_then) for a native that might be a metamethod.
+    pub(crate) fn call_then_for(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        ct: CallThen,
+        mut dest: Parked,
+        meta: Option<MetaDest>,
+        top: &mut usize,
+    ) -> Result<(), Thrown> {
+        // like there's a `pcall` right around it. an `xpcall` further out has
+        // nothing left to handle, so its handler's slot is free
+        if let Some(keep) = ct.caught {
+            if dest.catch != Catch::None {
+                dest.around += 1;
+            }
+            dest.catch = Catch::Pcall;
+            self.stack[dest.slot] = keep;
+        }
+        self.call_then_to(f, pc, ct, dest, meta, top)
+    }
+
+    /// Makes the call, and the ones its continuation asks for. That's a loop
+    /// and not a call back into here, since a chain of natives can be as long
+    /// as it wants.
     fn call_then_to(
         &mut self,
         f: &mut Frame,
@@ -43,6 +68,37 @@ impl Vm {
         meta: Option<MetaDest>,
         top: &mut usize,
     ) -> Result<(), Thrown> {
+        let mut ct = ct;
+        loop {
+            let thrown = match self.start_then(f, pc, ct, dest, meta) {
+                // its frame's running now
+                Ok(None) => return Ok(()),
+                Ok(Some((wait, values))) => match self.after_then(f, pc, wait, &values, top)? {
+                    Some(next) => {
+                        ct = next;
+                        continue;
+                    }
+                    None => return Ok(()),
+                },
+                Err(t) => t,
+            };
+            if dest.catch == Catch::None || !thrown.catchable() {
+                return Err(thrown);
+            }
+            return self.catch_then(f, dest, thrown, None, top);
+        }
+    }
+
+    /// Calls `ct`'s function. A script one gets a frame (that's the `None`),
+    /// anything else runs to the end and its continuation is up next.
+    fn start_then(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        ct: CallThen,
+        dest: Parked,
+        meta: Option<MetaDest>,
+    ) -> Result<Option<(ThenWait, Rets)>, Thrown> {
         let (func, args, then) = ct.take();
         let Some(then) = then else {
             return Err(self.throw(f, pc, SPENT_THEN.into()));
@@ -57,6 +113,12 @@ impl Vm {
         let nargs = self
             .resolve_call(slot, args.len())
             .map_err(|m| self.throw(f, pc, m))?;
+        let mut wait = ThenWait {
+            then,
+            dest,
+            meta,
+            depth: 0,
+        };
         if let Value::Function(r) = self.stack[slot]
             && matches!(self.heap.function(r), Function::Lua(_))
         {
@@ -65,30 +127,15 @@ impl Vm {
                 .map_err(|m| self.throw(f, pc, m))?;
             frame.after = After::Then;
             self.frames.enter(f, frame);
-            let depth = self.frames.len();
-            self.thens().push(ThenWait {
-                then,
-                dest,
-                meta,
-                depth,
-            });
-            return Ok(());
+            wait.depth = self.frames.len();
+            self.thens().push(wait);
+            return Ok(None);
         }
         // a native (or a special) runs nested, to the end
         self.park(f);
         let result = self.invoke_at(slot, nargs);
         self.unpark(f);
-        let wait = ThenWait {
-            then,
-            dest,
-            meta,
-            depth: 0,
-        };
-        match result {
-            Ok(values) => self.finish_then(f, pc, wait, &values, top),
-            Err(t) if dest.catch == Catch::None || !t.catchable() => Err(t),
-            Err(t) => self.catch_then(f, dest, t, None, top),
-        }
+        result.map(|values| Some((wait, values)))
     }
 
     /// A `call_then` frame returned (its results at `ret_to..top`, `f` its
@@ -109,8 +156,6 @@ impl Vm {
         self.finish_then(f, pc, wait, &values, top)
     }
 
-    /// Runs the continuation and puts what it returns where the native's
-    /// results go.
     fn finish_then(
         &mut self,
         f: &mut Frame,
@@ -119,6 +164,23 @@ impl Vm {
         values: &[Value],
         top: &mut usize,
     ) -> Result<(), Thrown> {
+        let (dest, meta) = (wait.dest, wait.meta);
+        match self.after_then(f, pc, wait, values, top)? {
+            Some(next) => self.call_then_to(f, pc, next, dest, meta, top),
+            None => Ok(()),
+        }
+    }
+
+    /// Runs the continuation and puts what it returns where the native's
+    /// results go, unless it wants another call first.
+    fn after_then(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        wait: ThenWait,
+        values: &[Value],
+        top: &mut usize,
+    ) -> Result<Option<CallThen>, Thrown> {
         let ThenWait {
             then, dest, meta, ..
         } = wait;
@@ -136,11 +198,9 @@ impl Vm {
                         self.finish_cond(f, result, expect)?;
                     }
                 }
-                return Ok(());
+                return Ok(None);
             }
-            Err(NativeError::CallThen(ct)) => {
-                return self.call_then_to(f, pc, *ct, dest, meta, top);
-            }
+            Err(NativeError::CallThen(ct)) => return Ok(Some(*ct)),
             Err(NativeError::Yield(values)) if meta.is_none() => match self.check_yield() {
                 Ok(()) => {
                     self.yielded = values;
@@ -162,7 +222,8 @@ impl Vm {
         if dest.catch == Catch::None || !thrown.catchable() {
             return Err(thrown);
         }
-        self.catch_then(f, dest, thrown, None, top)
+        self.catch_then(f, dest, thrown, None, top)?;
+        Ok(None)
     }
 
     /// An error reached a `call_then` that `pcall` or `xpcall` sits around:
@@ -198,8 +259,21 @@ impl Vm {
     /// Makes a `call_then` nested, for a native the host or another native
     /// called (nothing to wait on a frame for it).
     #[cold]
-    pub(crate) fn settle_here(&mut self, ct: CallThen) -> Result<Rets, Thrown> {
-        let mut ct = ct;
+    pub(crate) fn settle_here(&mut self, mut ct: CallThen) -> Result<Rets, Thrown> {
+        if let Some(keep) = ct.caught.take() {
+            let roots = self.native_roots.len();
+            self.native_roots.push(keep);
+            let result = self.settle_here(ct);
+            self.native_roots.truncate(roots);
+            return match result {
+                Ok(mut values) => {
+                    values.insert(0, Value::Bool(true));
+                    Ok(values)
+                }
+                Err(t) if t.catchable() => Ok(smallvec![Value::Bool(false), t.value()]),
+                Err(t) => Err(t),
+            };
+        }
         loop {
             let (func, args, then) = ct.take();
             let Some(then) = then else {
@@ -222,6 +296,12 @@ impl Vm {
         pc: usize,
         ct: CallThen,
     ) -> Result<Rets, Thrown> {
+        if ct.caught.is_some() {
+            self.park(f);
+            let result = self.settle_here(ct);
+            self.unpark(f);
+            return result;
+        }
         let mut ct = ct;
         loop {
             let (func, args, then) = ct.take();

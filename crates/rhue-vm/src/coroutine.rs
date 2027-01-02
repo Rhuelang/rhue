@@ -41,7 +41,7 @@ use crate::heap::{CoStatus, Mark, Thread, ThreadEnd, ThreadRef, ThreadState};
 use crate::meta::MetaDest;
 use crate::{
     CANCELLED, Frame, Function, KILLED, MAX_NATIVE_DEPTH, Native, NativeCtx, NativeError, Rethrown,
-    Rets, Special, Table, Thrown, Upvalue, Value, Vm,
+    Rets, Special, Table, TableRef, Thrown, Upvalue, Value, Vm,
 };
 
 type R = Result<Rets, NativeError>;
@@ -218,6 +218,17 @@ impl Vm {
         // a native resumed it, and something killed that native's thread
         if self.current_mark() == Mark::Kill {
             return Err(Rethrown(self.stop_thrown(None)));
+        }
+        // it's done, so nobody else is left to run these
+        if let Ok(Ok(Some(_)) | Err(_)) = &outcome
+            && let Some(list) = self.finalizing.take()
+        {
+            let finalizers = match &outcome {
+                Ok(Ok(Some(values))) => Finalizers::new(self, list, FINISHED, values),
+                Ok(Err(t)) => Finalizers::new(self, list, FAILED, &[t.value()]),
+                _ => unreachable!("checked above"),
+            };
+            self.run_finalizers(finalizers).map_err(Rethrown)?;
         }
         match outcome {
             Ok(Ok(values)) => Ok(values
@@ -399,6 +410,10 @@ impl Vm {
         };
         match end {
             Some(end) => {
+                // what the host stopped doesn't get to run anything else
+                let catchable = result.as_ref().err().is_none_or(Thrown::catchable);
+                let list = self.heap.thread_mut(co).finalizers.take();
+                self.finalizing = list.filter(|_| catchable);
                 self.close_upvalues(0);
                 let state = self.take_state();
                 self.keep_spare(state);
@@ -530,6 +545,13 @@ impl Vm {
                     }
                 }
                 self.run(f, if call.want.is_none() { end } else { 0 })
+            }
+            // it's done, and what `finally` left runs before this goes on
+            Err(t) if t.yielding() && self.finalize_call.is_some() => {
+                let ct = *self.finalize_call.take().expect("checked above");
+                let mut top = 0;
+                self.call_then_for(&mut f, pc, ct, call, meta, &mut top)?;
+                self.run(f, top)
             }
             // it paused again
             Err(t) if t.yielding() => {
@@ -879,17 +901,21 @@ impl Vm {
         if self.current_mark() == Mark::Kill {
             return Err(self.stop_thrown(None));
         }
-        let values = self
-            .finish_resume(special, outcome)
-            .map_err(|e| e.unwrap_or_else(|m| self.throw_here(m)))?;
-        Ok(self.resumed(special, values))
+        match self.finish_resume(special, outcome) {
+            Ok(values) => Ok(self.resumed(special, values)),
+            Err(e) => match self.finalize_call.take() {
+                Some(ct) => self.settle_here(*ct),
+                None => Err(e.unwrap_or_else(|m| self.throw_here(m))),
+            },
+        }
     }
 
     /// `resume` reports the outcome as `true, ...` / `false, error`, a `wrap`
     /// function returns the values or raises the error. Errors scripts can't
     /// catch always propagate. `None` is still a yield, whoever takes the values
     /// adds the `true` ([`resumed`](Self::resumed)). `Err(Err(m))` is a message
-    /// to raise at the call site.
+    /// to raise at the call site. With `coroutine.finally` callbacks to run
+    /// first, `finalize_call` is the call to make and the error a yield signal.
     fn finish_resume(
         &mut self,
         special: Special,
@@ -897,6 +923,9 @@ impl Vm {
     ) -> Result<Option<Rets>, Result<Thrown, String>> {
         match (special, outcome) {
             (_, Ok(Ok(None))) => Ok(None),
+            (_, Ok(outcome)) if self.finalizing.is_some() => {
+                Err(self.finalize_resumed(special, outcome))
+            }
             (Special::Wrapped, Ok(Ok(values))) => Ok(values),
             (Special::Wrapped, Err(m)) => Err(Err(m)),
             (_, Ok(Ok(Some(mut values)))) => {
@@ -914,6 +943,80 @@ impl Vm {
         }
     }
 
+    /// A coroutine a script resumed is done and it's got `coroutine.finally`
+    /// callbacks. Sets up the first one's call in `finalize_call`, or gives
+    /// back why not.
+    #[cold]
+    #[inline(never)]
+    fn finalize_resumed(
+        &mut self,
+        special: Special,
+        outcome: Result<Option<Rets>, Thrown>,
+    ) -> Result<Thrown, String> {
+        let list = self.finalizing.take().expect("the caller checked");
+        // it gives back values or raises, there's no room for how these went
+        if special == Special::Wrapped {
+            return Err("cannot run finalizers from a wrapped coroutine".into());
+        }
+        let finalizers = match &outcome {
+            Ok(values) => {
+                let values = values.as_deref().unwrap_or_default();
+                Finalizers::new(self, list, FINISHED, values)
+            }
+            Err(t) => Finalizers::new(self, list, FAILED, &[t.value()]),
+        };
+        match finalizers.start(self) {
+            NativeError::CallThen(ct) => {
+                self.finalize_call = Some(ct);
+                Ok(Thrown::yield_signal())
+            }
+            e => Ok(self.native_throw_here(e)),
+        }
+    }
+
+    /// A `resume` call in `f` came back with an error: the coroutine paused,
+    /// it's a real one, or there are `coroutine.finally` callbacks to run
+    /// before its results go where `call` says.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn resume_ended(
+        &mut self,
+        f: &mut Frame,
+        pc: usize,
+        thrown: Thrown,
+        call: Parked,
+        top: &mut usize,
+    ) -> Result<(), Thrown> {
+        match self.finalize_call.take() {
+            Some(ct) => self.call_then(f, pc, *ct, call, top),
+            None => Err(thrown),
+        }
+    }
+
+    /// Runs them all right here, for the host (or a native) that ended the
+    /// coroutine. The first one to fail is the last one to run.
+    #[cold]
+    fn run_finalizers(&mut self, mut finalizers: Finalizers) -> Result<(), Thrown> {
+        let outermost = !self.is_running();
+        let roots = self.native_roots.len();
+        self.native_roots.push(Value::Table(finalizers.list));
+        let mut result = Ok(());
+        while result.is_ok() && finalizers.left > 0 {
+            result = match finalizers.next(self) {
+                Ok((func, args)) => self.invoke(func, &args).map(|_| ()),
+                Err(e) => Err(self.native_throw_here(e)),
+            };
+        }
+        self.native_roots.truncate(roots);
+        if outermost {
+            // same as after any call from the host
+            self.close_upvalues(0);
+            self.frames.clear();
+            self.stack_top = 0;
+        }
+        result
+    }
+
     /// The error a coroutine died of, if it did and nothing closed it since. It
     /// stays in the dead thread's stack, so the collector already finds it.
     pub(crate) fn thread_error(&self, co: ThreadRef) -> Option<Value> {
@@ -925,8 +1028,24 @@ impl Vm {
     }
 
     /// `coroutine.close`, kills a suspended (or dead) coroutine and closes the
-    /// upvalues still open on its stack.
+    /// upvalues still open on its stack. What `coroutine.finally` left on a
+    /// suspended one runs then, and an error in there is the one this gives.
     pub fn close_thread(&mut self, co: ThreadRef) -> Result<(), String> {
+        if !self.is_running() {
+            self.reset_budget();
+        }
+        match self.end_thread(co)? {
+            Some(finalizers) => self
+                .run_finalizers(finalizers)
+                .map_err(|t| t.into_error().message),
+            None => Ok(()),
+        }
+    }
+
+    /// [`close_thread`](Self::close_thread) up to the callbacks, which it gives
+    /// back.
+    fn end_thread(&mut self, co: ThreadRef) -> Result<Option<Finalizers>, String> {
+        let list = self.heap.thread(co).finalizers;
         match self.heap.thread(co).status {
             CoStatus::Suspended => self.end_parked(co, ThreadEnd::Killed),
             CoStatus::Dead => {
@@ -935,7 +1054,7 @@ impl Vm {
             }
             s => return Err(format!("cannot close a {} coroutine", s.name())),
         }
-        Ok(())
+        Ok(list.map(|list| Finalizers::new(self, list, CLOSED, &[])))
     }
 
     /// Kills thread `t`, in any state. A suspended one dies right away without
@@ -1038,6 +1157,7 @@ impl Vm {
         let th = self.heap.thread_mut(t);
         th.status = CoStatus::Dead;
         th.end = Some(end);
+        th.finalizers = None;
         if th.mark != Mark::None {
             if th.mark == Mark::Kill {
                 self.kills -= 1;
@@ -1119,16 +1239,123 @@ fn resume_arg_error(got: Value, nargs: usize) -> String {
     format!("invalid argument #1 to 'resume' (thread expected, got {got})")
 }
 
+// ─ coroutine.finally ─────────────────────────────────────────────────────────
+
+/// How a coroutine ended, the first argument its callbacks get.
+const FINISHED: &str = "finished";
+const FAILED: &str = "error";
+const CLOSED: &str = "cancelled";
+
+/// The `coroutine.finally` callbacks of a coroutine that's done, newest first.
+struct Finalizers {
+    /// The callbacks, and then the values, which is only to keep those alive.
+    /// Whoever runs these has to root it.
+    list: TableRef,
+    /// How many still have to run.
+    left: usize,
+    status: &'static str,
+    /// What it returned, or its error.
+    values: Rc<[Value]>,
+}
+
+impl Finalizers {
+    fn new(vm: &mut Vm, list: TableRef, status: &'static str, values: &[Value]) -> Self {
+        let left = vm.heap.table(list).len();
+        vm.spend(values.len() as u64);
+        vm.heap.with_table(list, |t| {
+            for &v in values.iter().filter(|v| **v != Value::Nil) {
+                let _ = t.push(v);
+            }
+        });
+        Finalizers {
+            list,
+            left,
+            status,
+            values: values.into(),
+        }
+    }
+
+    /// The next one to call, with its arguments. Costs what copying those
+    /// does, a native callback wouldn't charge for anything itself.
+    fn next(&mut self, vm: &mut Vm) -> Result<(Value, Rets), NativeError> {
+        vm.charge(1 + self.values.len() as u64)?;
+        let func = vm.heap.table(self.list).get_int(self.left);
+        self.left -= 1;
+        let mut args = Rets::with_capacity(1 + self.values.len());
+        args.push(vm.string(self.status));
+        args.extend_from_slice(&self.values);
+        Ok((func, args))
+    }
+
+    /// The first call, for a `resume` or `close` that gives back `true` and the
+    /// coroutine's results, or `false` and an error (a callback's goes first).
+    fn start(self, vm: &mut Vm) -> NativeError {
+        let keep = Value::Table(self.list);
+        match self.step(vm) {
+            Err(NativeError::CallThen(mut ct)) => {
+                ct.caught = Some(keep);
+                NativeError::CallThen(ct)
+            }
+            Err(e) => e,
+            Ok(_) => unreachable!("there's always at least one"),
+        }
+    }
+
+    fn step(mut self, vm: &mut Vm) -> R {
+        if self.left > 0 {
+            let (func, args) = self.next(vm)?;
+            return Err(NativeError::call_then(func, &args, move |ctx, _| {
+                self.step(ctx.vm())
+            }));
+        }
+        if self.status == FAILED {
+            return Err(NativeError::Raise {
+                value: self.values[0],
+                level: 0,
+            });
+        }
+        Ok(Rets::from_slice(&self.values))
+    }
+}
+
+/// `coroutine.finally(co, callback)`
+fn finally(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let co = thread_arg(args, "finally")?;
+    let callback = args.get(1).copied().unwrap_or(Value::Nil);
+    if callback == Value::Nil {
+        return Err("missing argument #2 to 'finally'".into());
+    }
+    let vm = ctx.vm();
+    if vm.is_main_thread(co) {
+        return Err("cannot register a finalizer on the main thread".into());
+    }
+    let thread = vm.heap.thread(co);
+    if thread.status == CoStatus::Dead {
+        return Err("cannot register a finalizer on dead coroutine".into());
+    }
+    let list = match thread.finalizers {
+        Some(list) => list,
+        None => {
+            let list = vm.heap.alloc_table(Table::default());
+            vm.heap.thread_mut(co).finalizers = Some(list);
+            list
+        }
+    };
+    let _ = vm.heap.with_table(list, |t| t.push(callback));
+    Ok(Rets::new())
+}
+
 // ─ The Library ───────────────────────────────────────────────────────────────
 
 pub(crate) fn install(vm: &mut Vm) {
     let mut table = Table::default();
-    let entries: [(&str, crate::NativeFn); 6] = [
+    let entries: [(&str, crate::NativeFn); 7] = [
         ("create", Rc::new(create)),
         ("status", Rc::new(status)),
         ("running", Rc::new(running)),
         ("isyieldable", Rc::new(isyieldable)),
         ("close", Rc::new(close)),
+        ("finally", Rc::new(finally)),
         ("wrap", Rc::new(wrap)),
     ];
     for (name, func) in entries {
@@ -1197,7 +1424,10 @@ fn isyieldable(ctx: &mut NativeCtx<'_>, _args: &[Value]) -> R {
 fn close(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = thread_arg(args, "close")?;
     let error = ctx.vm().thread_error(t);
-    ctx.vm().close_thread(t)?;
+    let vm = ctx.vm();
+    if let Some(finalizers) = vm.end_thread(t)? {
+        return Err(finalizers.start(vm));
+    }
     Ok(match error {
         Some(e) => smallvec![Value::Bool(false), e],
         None => smallvec![Value::Bool(true)],
