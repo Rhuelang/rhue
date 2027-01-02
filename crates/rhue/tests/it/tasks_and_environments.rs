@@ -636,6 +636,77 @@ fn a_native_knows_its_callers_environment() {
     assert!(a != b && a == a.clone());
 }
 
+#[test]
+fn a_native_run_as_a_coroutine_knows_who_made_it() {
+    let mut e = Engine::new();
+    e.open_tasks();
+    let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let log = seen.clone();
+    e.register("owner", move |cx: &mut Context<'_>| {
+        let env = cx.caller_environment();
+        log.borrow_mut().push(
+            env.and_then(|env| env.data::<String>())
+                .map(|n| n.to_string()),
+        );
+    });
+    e.register("run", |cx: &mut Context<'_>, f: Function| {
+        let t = cx.create_thread(&f);
+        cx.resume::<Value>(&t, ()).map(drop)
+    });
+    e.eval("shared = {}").unwrap();
+    let (a, b) = (e.create_environment(), e.create_environment());
+    a.set_data("a".to_string());
+    b.set_data("b".to_string());
+    for src in [
+        "owner()",
+        "pcall(owner)",
+        "coroutine.wrap(owner)()",
+        "coroutine.resume(coroutine.create(owner))",
+        "coroutine.wrap(coroutine.wrap(owner))()",
+        "coroutine.wrap(pcall)(owner)",
+        "coroutine.wrap(coroutine.wrap)(owner)()",
+        "coroutine.wrap(function() coroutine.wrap(owner)() end)()",
+        "task.spawn(owner)",
+        "task.defer(owner)",
+        "task.delay(0, owner)",
+        "task.defer(task.defer, owner)",
+        "task.defer(pcall, owner)",
+        "run(owner)",
+    ] {
+        // once with a script on the main thread, once with the host resuming
+        e.eval_in(&a, src).unwrap();
+        e.step(0.1);
+        e.spawn_in(&a, "a", src).unwrap();
+        e.step(0.1);
+        assert_eq!(seen.take(), vec![Some("a".to_string()); 2], "{src}");
+        e.eval(src).unwrap();
+        e.step(0.1);
+        assert_eq!(seen.take(), [None], "{src}");
+    }
+
+    // whoever made it, not whoever runs it
+    let held = "shared.f = coroutine.wrap(owner) shared.co = coroutine.create(owner)";
+    let run = "shared.f() coroutine.resume(shared.co)";
+    e.eval_in(&a, held).unwrap();
+    e.eval_in(&b, run).unwrap();
+    e.eval_in(&a, held).unwrap();
+    e.eval(run).unwrap();
+    assert_eq!(seen.take(), vec![Some("a".to_string()); 4]);
+
+    // it keeps the environment around until it's run
+    for incremental in [false, true] {
+        e.set_incremental_gc(incremental);
+        let gone = e.create_environment();
+        gone.set_data("gone".to_string());
+        e.eval_in(&gone, held).unwrap();
+        drop(gone);
+        e.gc();
+        e.gc();
+        e.eval(run).unwrap();
+        assert_eq!(seen.take(), vec![Some("gone".to_string()); 2]);
+    }
+}
+
 /// `owner()` gives what's hung on the caller's environment.
 fn with_owner(e: &mut Engine) {
     e.register("owner", |cx: &mut rhue::Context<'_>| -> Option<String> {

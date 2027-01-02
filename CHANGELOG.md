@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 - Fix: Every environment has its own random numbers, `math.randomseed` only changes them for the one calling it. A new environment gets its first seed from the engine's, so seed the engine before making them. One that's already there keeps its numbers.
+- Fix: `caller_environment()` finds the caller of a native that's run as a coroutine or a task (`coroutine.wrap(native)()`, `task.defer(native)`). It used to give `None`, same as the engine's own globals.
 
 ## [3.16.0] - 2027-01-02
 

@@ -5,8 +5,6 @@
 //! too, and the seeds of new environments come from its seed (not its numbers,
 //! making an environment doesn't change those).
 
-use std::rc::Rc;
-
 use crate::hash::FxHashMap;
 use crate::{NativeCtx, TableRef, Vm};
 
@@ -102,7 +100,7 @@ impl From<Option<TableRef>> for Whose {
 fn whose(ctx: &NativeCtx<'_>) -> Whose {
     match &ctx.caller {
         Some(f) => f.cl.env.into(),
-        None => ctx.vm.script_behind(),
+        None => ctx.vm.script_behind().map_or(Whose::Nobody, Whose::from),
     }
 }
 
@@ -111,20 +109,6 @@ impl Vm {
     /// that never got any does on its first `math.random`.
     pub fn seed_env(&mut self, env: TableRef) {
         self.heap.random.of_env(env);
-    }
-
-    /// The innermost script function, looking past this thread into the ones
-    /// that resumed it. `coroutine.wrap(math.randomseed)(1)` has no script in
-    /// its own thread.
-    #[cold]
-    #[inline(never)]
-    fn script_behind(&self) -> Whose {
-        let outer = self.resumers.iter().rev();
-        std::iter::once(&self.frames)
-            .chain(outer.map(|&t| &self.heap.thread(t).state.frames))
-            .flat_map(|frames| frames.iter().rev())
-            .find(|f| !Rc::ptr_eq(&f.cl, &self.placeholder))
-            .map_or(Whose::Nobody, |f| f.cl.env.into())
     }
 }
 

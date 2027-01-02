@@ -228,7 +228,12 @@ impl<'a> Context<'a> {
 
     /// The environment of the script function that called this native, if it
     /// runs in one (see [`Engine::create_environment`](crate::Engine::create_environment)).
-    /// `None` on the engine's own globals, or outside a native.
+    /// Calling it through a coroutine or `task.defer` counts as calling it, so
+    /// for `coroutine.wrap(native)` that's the function that made the coroutine.
+    ///
+    /// `None` on the engine's own globals, outside a native, or when there's no
+    /// telling (a script gave you the native itself as a callback, and you're
+    /// the one calling it). So don't take `None` as a caller to trust.
     pub fn caller_environment(&mut self) -> Option<crate::Environment> {
         let table = self.vm().caller_env()?;
         crate::environment::find(self, table)

@@ -444,7 +444,7 @@ engine.eval_in(&a, "greet()")?;        // hi from A
 
 Reads fall back to the engine's globals, writes stay in the environment. `math.random` is separate per environment as well: `math.randomseed` only affects the caller's, and new environments get a seed from the engine's, so seed the engine before creating them. Also `compile_in`, `run_in`, `spawn_in`, `spawn_chunk_in`, and `env.globals()` for the table.
 
-Who's calling: `env.set_data(x)` hangs anything on an environment, `cx.caller_environment()` finds the one the calling function was defined in, then `env.data::<T>()`. Threads get `cx.set_thread_data` / `cx.thread_data`.
+Who's calling: `env.set_data(x)` hangs anything on an environment, `cx.caller_environment()` finds the one the calling function was defined in, then `env.data::<T>()`. `None` means the engine's globals or unknown (a native handed to the host as a callback), never treat it as trusted. Threads get `cx.set_thread_data` / `cx.thread_data`.
 
 ```rust
 engine.register("delete_save", |cx: &mut Context<'_>| -> Result<(), ScriptError> {

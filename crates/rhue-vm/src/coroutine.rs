@@ -168,7 +168,19 @@ impl Vm {
             frames,
             ..ThreadState::default()
         };
-        Value::Thread(self.heap.alloc_thread(state, CoStatus::Suspended))
+        let t = self.heap.alloc_thread(state, CoStatus::Suspended);
+        if let Value::Function(f) = body
+            && matches!(self.heap.function(f), Function::Native(_))
+        {
+            self.remember_maker(t);
+        }
+        Value::Thread(t)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remember_maker(&mut self, t: ThreadRef) {
+        self.heap.thread_mut(t).maker = self.script_behind();
     }
 
     /// Keeps a finished thread's stack and frame list for the next
@@ -259,15 +271,29 @@ impl Vm {
     }
 
     /// The environment table of the innermost script function that's
-    /// running, which inside a native is the function that called it. `None`
-    /// for one on the VM's own globals, or with no script running.
+    /// running, which inside a native is the function that called it. A native
+    /// that's a coroutine's whole body goes by whoever made the coroutine.
+    /// `None` for one on the VM's own globals, or with no script behind it.
     pub fn caller_env(&self) -> Option<crate::TableRef> {
-        let frame = self
-            .frames
-            .iter()
-            .rev()
-            .find(|f| !Rc::ptr_eq(&f.cl, &self.placeholder))?;
-        frame.cl.env
+        self.script_behind().flatten()
+    }
+
+    /// [`caller_env`](Self::caller_env), but the outer `None` is no script at
+    /// all. Goes from this thread out through the ones that resumed it.
+    pub(crate) fn script_behind(&self) -> Option<Option<crate::TableRef>> {
+        let innermost = |frames: &crate::frames::Frames| {
+            let mut frames = frames.iter().rev();
+            let frame = frames.find(|f| !Rc::ptr_eq(&f.cl, &self.placeholder))?;
+            Some(frame.cl.env)
+        };
+        innermost(&self.frames)
+            .or_else(|| self.heap.thread(self.current).maker)
+            .or_else(|| {
+                self.resumers.iter().rev().find_map(|&t| {
+                    let t = self.heap.thread(t);
+                    innermost(&t.state.frames).or(t.maker)
+                })
+            })
     }
 
     /// `coroutine.status`, from the running thread's point of view.
@@ -1164,6 +1190,7 @@ impl Vm {
         th.status = CoStatus::Dead;
         th.end = Some(end);
         th.finalizers = None;
+        th.maker = None;
         if th.mark != Mark::None {
             if th.mark == Mark::Kill {
                 self.kills -= 1;
