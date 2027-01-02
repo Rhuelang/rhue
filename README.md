@@ -117,18 +117,18 @@ Add `--write` and the times go in `bench/results.json`, then `cargo xtask gen` p
 <!-- bench-table:start (generated from bench/results.json by `cargo xtask gen`) -->
 | Script | Rhue ms | Luau ms | Rhai ms | Luau vs Rhue | Rhai vs Rhue |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `arrays` | 3.0 | 3.2 | 39.1 | 1.1× slower | 13× slower |
-| `callbacks` | 8.2 | 4.9 | 86.5 | 1.7× faster | 11× slower |
-| `classes` | 178 | 140 | 1666 | 1.3× faster | 9.4× slower |
-| `closures` | 38.2 | 23.0 | 424 | 1.7× faster | 11× slower |
-| `coroutines` | 50.8 | 36.8 | 285 | 1.4× faster | 5.6× slower |
-| `fib` | 18.2 | 13.7 | 272 | 1.3× faster | 15× slower |
-| `instances` | 34.6 | 55.4 | 176 | 1.6× slower | 5.1× slower |
-| `loops` | 63.6 | 83.1 | 1349 | 1.3× slower | 21× slower |
-| `methods` | 77.7 | 72.0 | 630 | 1.1× faster | 8.1× slower |
-| `patterns` | 117 | 108 | 3058 | 1.1× faster | 26× slower |
-| `strings` | 37.5 | 42.6 | 426 | 1.1× slower | 11× slower |
-| `tables` | 31.2 | 33.2 | 368 | 1.1× slower | 12× slower |
+| `arrays` | 1.8 | 2.1 | 25.6 | 1.2× slower | 14× slower |
+| `callbacks` | 5.5 | 3.6 | 58.0 | 1.5× faster | 11× slower |
+| `classes` | 124 | 95.1 | 1197 | 1.3× faster | 9.7× slower |
+| `closures` | 25.8 | 15.6 | 284 | 1.7× faster | 11× slower |
+| `coroutines` | 35.7 | 24.9 | 192 | 1.4× faster | 5.4× slower |
+| `fib` | 12.8 | 8.7 | 193 | 1.5× faster | 15× slower |
+| `instances` | 24.7 | 38.9 | 132 | 1.6× slower | 5.3× slower |
+| `loops` | 39.6 | 56.6 | 957 | 1.4× slower | 24× slower |
+| `methods` | 52.6 | 47.2 | 411 | 1.1× faster | 7.8× slower |
+| `patterns` | 86.9 | 69.7 | 2111 | 1.2× faster | 24× slower |
+| `strings` | 28.2 | 32.5 | 295 | 1.2× slower | 10× slower |
+| `tables` | 21.3 | 23.6 | 252 | 1.1× slower | 12× slower |
 <!-- bench-table:end -->
 
 You can find the latest performance on [rhue.dev/#Performance](https://rhue.dev/#Performance). Every release also comes with its own [benchmark workflow](https://github.com/Rhuelang/rhue/actions/workflows/bench-results.yml) run for comparisons.

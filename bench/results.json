@@ -1,20 +1,20 @@
 {
-  "measured": "3.15.3",
+  "measured": "3.16.0",
   "note": "Fastest of 15 runs on a GitHub ubuntu-latest runner, made by bench-results.yml. Wall times drift between runs and machines, so compare ratios, not raw ms.",
   "luau": "Luau 0.709 (mlua, interpreter at -O2)",
   "rhai": "Rhai 1.27 (hand ports, integers)",
   "rows": [
-    { "name": "arrays", "stresses": "table.create, table.move, table.insert, shifting a window (Rhai: pad, extract, shift)", "rhue": 3.0, "luau": 3.2, "rhai": 39.1 },
-    { "name": "callbacks", "stresses": "closures made in a hot loop", "rhue": 8.2, "luau": 4.9, "rhai": 86.5 },
-    { "name": "classes", "stresses": "setmetatable classes, inherited methods, operator metamethods (Rhai: function pointers on maps, no operators)", "rhue": 178, "luau": 140, "rhai": 1666 },
-    { "name": "closures", "stresses": "upvalues, closure creation, small calls", "rhue": 38.2, "luau": 23.0, "rhai": 424 },
-    { "name": "coroutines", "stresses": "a wrap generator, resume/yield ping-pong (Rhai: closures, no coroutines)", "rhue": 50.8, "luau": 36.8, "rhai": 285 },
-    { "name": "fib", "stresses": "recursive calls and returns", "rhue": 18.2, "luau": 13.7, "rhai": 272 },
-    { "name": "instances", "stresses": "host objects, their methods and natives that take them", "rhue": 34.6, "luau": 55.4, "rhai": 176 },
-    { "name": "loops", "stresses": "numeric for, arithmetic, comparisons", "rhue": 63.6, "luau": 83.1, "rhai": 1349 },
-    { "name": "methods", "stresses": "obj:method(), field reads and writes, small tables", "rhue": 77.7, "luau": 72.0, "rhai": 630 },
-    { "name": "patterns", "stresses": "match, gmatch and gsub over 40,000 lines (Rhai: hand-rolled scans)", "rhue": 117, "luau": 108, "rhai": 3058 },
-    { "name": "strings", "stresses": "concatenation, interning, string.*", "rhue": 37.5, "luau": 42.6, "rhai": 426 },
-    { "name": "tables", "stresses": "arrays, records, pairs/ipairs", "rhue": 31.2, "luau": 33.2, "rhai": 368 }
+    { "name": "arrays", "stresses": "table.create, table.move, table.insert, shifting a window (Rhai: pad, extract, shift)", "rhue": 1.8, "luau": 2.1, "rhai": 25.6 },
+    { "name": "callbacks", "stresses": "closures made in a hot loop", "rhue": 5.5, "luau": 3.6, "rhai": 58.0 },
+    { "name": "classes", "stresses": "setmetatable classes, inherited methods, operator metamethods (Rhai: function pointers on maps, no operators)", "rhue": 124, "luau": 95.1, "rhai": 1197 },
+    { "name": "closures", "stresses": "upvalues, closure creation, small calls", "rhue": 25.8, "luau": 15.6, "rhai": 284 },
+    { "name": "coroutines", "stresses": "a wrap generator, resume/yield ping-pong (Rhai: closures, no coroutines)", "rhue": 35.7, "luau": 24.9, "rhai": 192 },
+    { "name": "fib", "stresses": "recursive calls and returns", "rhue": 12.8, "luau": 8.7, "rhai": 193 },
+    { "name": "instances", "stresses": "host objects, their methods and natives that take them", "rhue": 24.7, "luau": 38.9, "rhai": 132 },
+    { "name": "loops", "stresses": "numeric for, arithmetic, comparisons", "rhue": 39.6, "luau": 56.6, "rhai": 957 },
+    { "name": "methods", "stresses": "obj:method(), field reads and writes, small tables", "rhue": 52.6, "luau": 47.2, "rhai": 411 },
+    { "name": "patterns", "stresses": "match, gmatch and gsub over 40,000 lines (Rhai: hand-rolled scans)", "rhue": 86.9, "luau": 69.7, "rhai": 2111 },
+    { "name": "strings", "stresses": "concatenation, interning, string.*", "rhue": 28.2, "luau": 32.5, "rhai": 295 },
+    { "name": "tables", "stresses": "arrays, records, pairs/ipairs", "rhue": 21.3, "luau": 23.6, "rhai": 252 }
   ]
 }
