@@ -505,6 +505,8 @@ engine.eval_in(&plugin_b, "name = 'B'")?;     // its own `name`; `greet` is nil 
 engine.eval_in(&plugin_a, "greet()")?;         // hi from A
 ```
 
+Random numbers are separate too. `math.randomseed` only changes the ones of the environment calling it, and a new environment gets its first seed from the engine's. So seed the engine once before you make any (`engine.eval("math.randomseed(os.time())")`) and they're all different on every run. Without that they're different from each other, but the same every run.
+
 A chunk isn't tied to the environment it was compiled in, so copies of a script can share one: compile it once, then `spawn_chunk_in` (or `load_in`) per copy. Errors would all blame the name it was compiled under, so `env.set_name("Door2")` says what to call the code in this one. It covers everything that runs there, functions that get called later too, and it can change while they're running.
 
 ```rust
@@ -516,7 +518,7 @@ for door in doors {
 }
 ```
 
-A native can tell who's calling it. `env.set_data(...)` hangs anything on an environment and `cx.caller_environment()` finds the one the calling function runs in (the one it was defined in, wherever it's called from). Threads get the same with `cx.set_thread_data` and `cx.thread_data`, and a `Thread` works as a map key if you'd rather keep your own table.
+A native can tell who's calling it. `env.set_data(...)` hangs anything on an environment and `cx.caller_environment()` finds the one the calling function runs in (the one it was defined in, wherever it's called from). `None` can be the engine's own globals, but also a native that a script handed you as a callback, so don't trust it with anything. Threads get the same with `cx.set_thread_data` and `cx.thread_data`, and a `Thread` works as a map key if you'd rather keep your own table.
 
 An environment's data stays as long as anything uses the environment, so an event handler still has it after you've dropped your `Environment`. Just don't put one of the environment's own functions in there (or the `Environment` itself), they'd keep each other alive.
 

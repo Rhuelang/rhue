@@ -162,6 +162,9 @@ pub struct Thread {
     /// Whatever the host hung on it (see
     /// [`Vm::set_thread_data`](crate::Vm::set_thread_data)).
     pub(crate) host: Option<Rc<dyn std::any::Any>>,
+    /// Whose script made it, when its body is a native (a script function
+    /// says that itself). The inner `None` is the engine's globals.
+    pub(crate) maker: Option<Option<TableRef>>,
     /// The coroutine it's paused inside of, if it is.
     pub(crate) inside: Option<Box<crate::coroutine::Inside>>,
     /// What to call once it's done, in the order they got added (see
@@ -730,6 +733,8 @@ pub struct Heap {
     pub(crate) env_names: FxHashMap<TableRef, Rc<EnvName>>,
     /// What the host hung on environments, same deal.
     pub(crate) env_data: FxHashMap<TableRef, Rc<dyn std::any::Any>>,
+    /// Everyone's random numbers.
+    pub(crate) random: crate::random::Generators,
     /// Data whose environment just died. It's the host's, so it gets dropped
     /// after the collector is done with the heap and not halfway through.
     pub(crate) dead_env_data: Vec<Rc<dyn std::any::Any>>,
@@ -788,6 +793,7 @@ impl Default for Heap {
             objects: FxHashMap::default(),
             env_names: FxHashMap::default(),
             env_data: FxHashMap::default(),
+            random: crate::random::Generators::default(),
             dead_env_data: Vec::new(),
             mode_key: None,
             bytes: 0,
@@ -1244,6 +1250,7 @@ impl Heap {
             inside: None,
             finalizers: None,
             host: None,
+            maker: None,
             mark: Mark::None,
             end: None,
         });
@@ -1605,6 +1612,9 @@ impl Heap {
                 if let Some(finalizers) = t.finalizers {
                     marks.value(Value::Table(finalizers));
                 }
+                if let Some(Some(env)) = t.maker {
+                    marks.value(Value::Table(env));
+                }
                 t.bytes
             }
         }
@@ -1644,6 +1654,7 @@ impl Heap {
         let marks = &self.marks;
         self.env_names
             .retain(|&env, _| marks.reached(Value::Table(env)));
+        self.random.keep(|env| marks.reached(Value::Table(env)));
         let dead = &mut self.dead_env_data;
         self.env_data.retain(|&env, data| {
             let alive = marks.reached(Value::Table(env));
