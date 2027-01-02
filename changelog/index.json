@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.16.0.md",
+      "tag": "3.16.0",
+      "title": "Much closer to Luau",
+      "version": "3.16.0",
+      "date": "2027-01-02"
+    },
+    {
       "file": "v3.15.3.md",
       "tag": "3.15.3",
       "title": "os.time fix, and closer to Luau",
