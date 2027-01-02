@@ -103,25 +103,27 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 /// `os.time([t])`, now or the UTC time a date table describes (fields can be
-/// out of range: `{year = 2026, month = 13, day = 1}` is January 2027).
+/// out of range: `{year = 2026, month = 13, day = 1}` is January 2027). `nil`
+/// for a day before 1970, or a field that doesn't fit in C's `int`.
 fn os_time(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = match args.first().copied() {
         None | Some(Value::Nil) => return Ok(smallvec![Value::Number(now(ctx)?)]),
         Some(Value::Table(t)) => t,
         Some(other) => return Err(bad_arg(1, "time", "table", other)),
     };
+    let mut fits = true;
+    // anything that isn't a number counts as missing, like Luau's
     let mut field = |name: &str, default: Option<i64>| -> Result<i128, NativeError> {
         let key = ctx.string(name);
-        match ctx.heap().table(t).get(key) {
-            Value::Nil => default.map(i128::from).ok_or_else(|| {
+        let v = ctx.heap().table(t).get(key);
+        match crate::stdlib::to_number(ctx.heap(), v) {
+            Some(n) => {
+                fits &= (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&n.trunc());
+                Ok((n as i64).into())
+            }
+            None => default.map(i128::from).ok_or_else(|| {
                 NativeError::Message(format!("field '{name}' missing in date table"))
             }),
-            v => match crate::stdlib::to_number(ctx.heap(), v) {
-                Some(n) => Ok((n as i64).into()),
-                None => Err(NativeError::Message(format!(
-                    "field '{name}' is not a number"
-                ))),
-            },
         }
     };
     let year = field("year", None)?;
@@ -137,6 +139,9 @@ fn os_time(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     );
     let days = days_from_civil(year, month, 1) + day - 1;
     let secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+    if !fits || days < 0 || secs < 0 {
+        return Ok(smallvec![Value::Nil]);
+    }
     Ok(smallvec![Value::Number(secs as f64)])
 }
 
@@ -195,19 +200,27 @@ const MONTHS: [&str; 12] = [
 
 /// `os.date([format [, time]])`, always UTC (a leading `!` is fine). `*t` gives
 /// a table, otherwise `strftime`-style `%` directives: `a A b B c d H I j m M p
-/// S w x X y Y %`.
+/// S U w W x X y Y z Z %`. `nil` for a time it can't do: a year
+/// past about 30 million, or one before 1970 without the `!`.
 fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let fmt = match args.first() {
         None | Some(Value::Nil) => "%c".to_string(),
         Some(_) => text_arg(ctx, args, 0, "date")?,
     };
-    let fmt = fmt.strip_prefix('!').unwrap_or(&fmt);
-    let t = match args.get(1) {
-        None | Some(Value::Nil) => now(ctx)? as i64,
-        Some(_) => opt_int(ctx, args, 1, "date", 0)?,
+    let (utc, fmt) = match fmt.strip_prefix('!') {
+        Some(rest) => (true, rest),
+        None => (false, fmt.as_str()),
     };
-    let d = date_parts(t);
-    if fmt.starts_with("*t") {
+    let t = match args.get(1) {
+        None | Some(Value::Nil) => now(ctx)?,
+        Some(_) => crate::stdlib::num(ctx, args, 1, "date")?.trunc(),
+    };
+    // about the year 30 million, so the sums below can't overflow
+    if !(-1e15..=1e15).contains(&t) || (t < 0.0 && !utc) {
+        return Ok(smallvec![Value::Nil]);
+    }
+    let d = date_parts(t as i64);
+    if fmt == "*t" {
         let mut table = Table::with_capacity(0, 9);
         for (name, v) in [
             ("year", d.year),
@@ -262,6 +275,9 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             Some('M') => out.push_str(&format!("{:02}", d.min)),
             Some('p') => out.push_str(if d.hour < 12 { "AM" } else { "PM" }),
             Some('S') => out.push_str(&format!("{:02}", d.sec)),
+            // weeks of the year, from its first Sunday (`W` is Monday)
+            Some('U') => out.push_str(&format!("{:02}", (d.yday + 7 - d.wday) / 7)),
+            Some('W') => out.push_str(&format!("{:02}", (d.yday + 6 - (d.wday + 5) % 7) / 7)),
             Some('w') => out.push_str(&(d.wday - 1).to_string()),
             Some('x') => out.push_str(&format!(
                 "{:02}/{:02}/{:02}",
@@ -272,13 +288,15 @@ fn os_date(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             Some('X') => out.push_str(&format!("{:02}:{:02}:{:02}", d.hour, d.min, d.sec)),
             Some('y') => out.push_str(&format!("{:02}", d.year.rem_euclid(100))),
             Some('Y') => out.push_str(&d.year.to_string()),
-            Some('%') => out.push('%'),
+            Some('z') => out.push_str("+0000"),
+            Some('Z') => out.push_str("GMT"),
+            // one at the very end is just a `%`
+            Some('%') | None => out.push('%'),
             Some(other) => {
                 return Err(NativeError::Message(format!(
                     "invalid conversion specifier '%{other}'"
                 )));
             }
-            None => return Err("invalid conversion specifier '%'".into()),
         }
     }
     Ok(smallvec![ctx.string(&out)])

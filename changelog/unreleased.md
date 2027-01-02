@@ -32,3 +32,6 @@
 - Feat: `const x = 5` and `const function f()`, a `local` you can't assign to again. From newer Luau.
 - Fix: You can yield inside a `pcall` or `xpcall` that's called by another one, `pcall(pcall, coroutine.yield, 1)`. It was an R-call boundary error.
 - Feat: `coroutine.finally(co, callback)` runs `callback` once `co` is done, with `"finished"`, `"error"` or `"cancelled"` and the results. From newer Luau.
+- Fix: `os.time` gives `nil` for a date before 1970 or one that's way too big, like Luau's. So does `os.date` for a time it can't do.
+- Fix: `string.format`'s `%d %i %u %x %X %o %c` take numbers that don't fit in 64 bits, they were an error.
+- Feat: `%U`, `%W`, `%z` and `%Z` in `os.date`.

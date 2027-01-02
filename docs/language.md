@@ -204,7 +204,8 @@ engine.eval(r#"--!strict
 
 Small list so far. If you hit something else that behaves differently, it's either a bug or it belongs here, so open an issue.
 
-- `os` only has `time`, `clock`, `date` and `difftime`, and dates are UTC since there's no time zone database. Nothing touches files, processes or the environment.
+- `os` only has `time`, `clock`, `date` and `difftime`, and dates are UTC since there's no time zone database. `os.time` gives `nil` for a date before 1970, and for a field too big for a 32-bit int (Luau's answer for those depends on the machine). Nothing touches files, processes or the environment.
+- `string.format("%d", n)` with a number past 64 bits prints the closest one that fits, and 0 for `nan`. Luau's depends on the CPU.
 - There's no `io`, and `require` never reads files by itself, the host decides where modules come from.
 - `--!strict` code with a type error doesn't run, the error comes back from `compile` or `eval` like a syntax error would.
 - `#` on a list with holes is only the same as Luau's when the list was made that way (`{1, nil, 3}`, `table.pack`). Once a script sets things to nil itself it can be a different one of the spots before a hole.

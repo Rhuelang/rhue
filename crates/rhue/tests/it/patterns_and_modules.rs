@@ -637,23 +637,69 @@ fn require_paths_go_through_assert() {
 fn os_time_takes_any_date() {
     let mut e = Engine::new();
     let src = "
-        local n = 0
+        local out = {}
         for _, field in {'year', 'month', 'day', 'hour', 'min', 'sec'} do
-            for _, v in {1e15, -1e15, 2^53, 2^62, -2^63, 1e300, -1e300} do
+            for _, v in {1e15, -1e15, 2^31, 2^53, 2^62, -2^63, 1e300, -1e300, 0/0} do
                 local t = {year = 2020, month = 1, day = 1}
                 t[field] = v
-                assert(type(os.time(t)) == 'number')
-                n += 1
+                table.insert(out, tostring(os.time(t)))
             end
         end
-        for _, v in {1e15, -1e15, 2^62, -2^63, 1e300, -1e300} do pcall(os.date, '!*t', v) n += 1 end
-        return n";
-    assert_eq!(run(&mut e, src), "48");
+        for _, v in {1e16, -1e16, 2^62, -2^63, 1e300, -1e300, 0/0} do
+            table.insert(out, tostring(os.date('!*t', v)))
+        end
+        return #out, (table.concat(out):gsub('nil', ''))";
+    assert_eq!(run(&mut e, src), "61 ");
+    // the biggest ones that fit, and a day before 1970
+    let src = "
+        local function at(y, m, d, h, s) return os.time({year = y, month = m, day = d, hour = h, sec = s}) end
+        return at(2^31 - 1, 1, 1), at(2020, 1, 2^31 - 1), at(1970, 1, 1, 0), at(1970, 1, 1, 0, -1),
+            at(1969, 12, 31, 24), at(1970, 1, 2, -24), at(2020, -3, 1), at(2020, 1, 1, 'x')";
     assert_eq!(
-        run(
-            &mut e,
-            "return os.time({year = 2020, month = 1, day = 1e15}) > 8e19"
-        ),
-        "true"
+        run(&mut e, src),
+        "67767976202040000 185544164894400 0 nil nil 0 1567339200 1577880000"
+    );
+    assert!(
+        fails(&mut e, "return os.time({year = 'x', month = 1, day = 1})")
+            .contains("field 'year' missing")
+    );
+}
+
+#[test]
+fn os_date_like_luau() {
+    let mut e = Engine::new();
+    let src = "
+        local weeks = {}
+        -- the 1st was a Monday, a Sunday, a Saturday
+        for _, year in {2024, 2023, 2022} do
+            for _, day in {1, 2, 3, 366} do
+                table.insert(weeks, os.date('!%U-%W', os.time({year = year, month = 1, day = day})))
+            end
+        end
+        return table.concat(weeks, ' '), os.date('!%z %Z', 0), os.date('!5%', 0), os.date('*tx', 0),
+            os.date('%Y', -1), os.date('!%Y', -1)";
+    assert_eq!(
+        run(&mut e, src),
+        "00-01 00-01 00-01 52-53 01-00 01-01 01-01 00-01 00-00 01-00 01-01 01-00 +0000 GMT 5% *tx nil 1969"
+    );
+}
+
+#[test]
+fn whole_number_formats_take_any_number() {
+    let mut e = Engine::new();
+    let src = "
+        local out = {}
+        for _, v in {2^62, 2^63, 2^70, -2^70, 1/0, 0/0, -1.9} do
+            table.insert(out, ('%d %i %u %x'):format(v, v, v, v))
+        end
+        return table.concat(out, '|')";
+    assert_eq!(
+        run(&mut e, src),
+        "4611686018427387904 4611686018427387904 4611686018427387904 4000000000000000\
+         |9223372036854775807 9223372036854775807 9223372036854775808 8000000000000000\
+         |9223372036854775807 9223372036854775807 18446744073709551615 ffffffffffffffff\
+         |-9223372036854775808 -9223372036854775808 9223372036854775808 8000000000000000\
+         |9223372036854775807 9223372036854775807 18446744073709551615 ffffffffffffffff\
+         |0 0 0 0|-1 -1 18446744073709551615 ffffffffffffffff"
     );
 }
