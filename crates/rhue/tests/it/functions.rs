@@ -570,6 +570,23 @@ fn error_function() {
     assert_eq!(err("error(42)").to_string(), "42");
 }
 
+/// A number gets its position like a string does, unless the level is 0.
+#[test]
+fn error_with_a_number() {
+    for (call, want) in [
+        ("error, 5", "string 5"),
+        ("function() error(5, 0) end", "number 5"),
+        ("function() error(true) end", "boolean true"),
+        ("function() assert(false, 5) end", "string at 5"),
+        ("function() error(1.5) end", "string at 1.5"),
+    ] {
+        let src = format!(
+            "local _, e = pcall({call}) return type(e) .. ' ' .. tostring(e):gsub('^.-:%d+: ', 'at ')"
+        );
+        assert_eq!(run(&src)[0].to_string(), want, "{call}");
+    }
+}
+
 #[test]
 fn calling_non_functions() {
     assert_eq!(

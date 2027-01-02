@@ -762,7 +762,20 @@ fn error(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             _ => return Err(bad_arg(2, "error", "number", v)),
         },
     };
+    let value = if level > 0 { raised(ctx, value) } else { value };
     Err(NativeError::Raise { value, level })
+}
+
+/// What a script's own error carries when it gets a position. That's text, so
+/// a number turns into it, like Luau's.
+fn raised(ctx: &mut NativeCtx<'_>, value: Value) -> Value {
+    match value {
+        Value::Number(_) => {
+            let text = value.display(ctx.heap());
+            ctx.string(&text)
+        }
+        v => v,
+    }
 }
 
 /// `xpcall(f, handler, ...)`, like `pcall` but the error value goes through
@@ -794,13 +807,16 @@ fn xpcall(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     }
 }
 
-fn assert(_ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+fn assert(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let v = arg(args, 0, "assert")?;
     if v.is_truthy() {
         Ok(Rets::from_slice(args))
     } else {
         match args.get(1) {
-            Some(&m) => Err(NativeError::Raise { value: m, level: 1 }),
+            Some(&m) => Err(NativeError::Raise {
+                value: raised(ctx, m),
+                level: 1,
+            }),
             None => Err("assertion failed!".into()),
         }
     }
@@ -1425,30 +1441,20 @@ fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     Ok(smallvec![ctx.string_from_bytes(&s[a..b])])
 }
 
+/// `string.rep(s, n)`. Lua's third argument, a separator, isn't in Luau.
 fn string_rep(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let s = bytes_arg(ctx, args, 0, "rep")?;
     let n = int(ctx, args, 1, "rep")?.max(0) as usize;
-    let sep = match args.get(2) {
-        None | Some(Value::Nil) => Vec::new(),
-        Some(_) => bytes_arg(ctx, args, 2, "rep")?,
-    };
-    let size = (s.len() + sep.len()).saturating_mul(n);
+    let size = s.len().saturating_mul(n);
     if size > 1 << 28 {
         return Err("resulting string too large".into());
     }
-    // ("", 1e12) is empty, and building it piece by piece would take forever
-    if size == 0 {
-        return Ok(smallvec![ctx.string("")]);
-    }
     ctx.reserve(size)?;
-    ctx.charge(n as u64 + size as u64 / 64)?;
-    let mut out = Vec::with_capacity(size);
-    for i in 0..n {
-        if i > 0 {
-            out.extend_from_slice(&sep);
-        }
-        out.extend_from_slice(&s);
+    // ("", 1e12) is empty, there's nothing to go over
+    if size > 0 {
+        ctx.charge(n as u64 + size as u64 / 64)?;
     }
+    let out = if size > 0 { s.repeat(n) } else { Vec::new() };
     Ok(smallvec![ctx.string_from_bytes(&out)])
 }
 

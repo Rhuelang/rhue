@@ -135,7 +135,7 @@ fn empty_and_bad_arguments_stay_cheap() {
         ""
     );
     assert_eq!(
-        e.eval_as::<String>(r#"return string.rep("", 1e12, "")"#)
+        e.eval_as::<String>(r#"return string.rep("", 1e12)"#)
             .unwrap(),
         ""
     );

@@ -109,12 +109,13 @@ pub(crate) fn install(vm: &mut Vm) {
                 // axis it's signed by which side of it the turn is on
                 let (x, y) = (vec_arg(a, 0, "angle")?, vec_arg(a, 1, "angle")?);
                 let c = cross(x, y);
-                let angle = magnitude(c).atan2(dot(x, y));
+                let angle = f64::from(dot(c, c)).sqrt().atan2(f64::from(dot(x, y)));
                 match a.get(2) {
-                    None | Some(Value::Nil) => number(angle),
+                    None | Some(Value::Nil) => Ok(smallvec![Value::Number(angle)]),
                     Some(_) => {
                         let axis = vec_arg(a, 2, "angle")?;
-                        number(if dot(c, axis) < 0.0 { -angle } else { angle })
+                        let angle = if dot(c, axis) < 0.0 { -angle } else { angle };
+                        Ok(smallvec![Value::Number(angle)])
                     }
                 }
             }),

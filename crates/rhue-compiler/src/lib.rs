@@ -989,7 +989,8 @@ impl Compiler<'_> {
 
     /// `{ ... }` into `base` (the top register). Positional values get gathered
     /// above the table and flushed 50 at a time with `SETLIST`, keyed fields
-    /// get stored as they come, so source order is kept.
+    /// get stored as they come. A computed key could be one of the positions,
+    /// so what's gathered goes in before it and source order is kept.
     ///
     /// When fields have constant string keys, the `NEWTABLE` turns into a
     /// `DUPTABLE` whose template already has those keys, so each `SETFIELD`
@@ -1042,7 +1043,7 @@ impl Compiler<'_> {
                     }
                 }
                 TableItem::Keyed { key, value } => {
-                    let mark = self.fs.free_reg;
+                    let mut mark = self.fs.free_reg;
                     let key = self.root(key);
                     let value = self.root(value);
                     match self.field_constant(&key)? {
@@ -1058,6 +1059,14 @@ impl Compiler<'_> {
                         }
                         None => {
                             templating = false;
+                            if pending > 0 {
+                                let more = ((stored + pending) as usize) < positional;
+                                self.set_list(base, pending, stored, more, value.span)?;
+                                stored += pending;
+                                pending = 0;
+                                self.free_to(base as u32 + 1);
+                                mark = self.fs.free_reg;
+                            }
                             let k = self.operand(&key, None)?;
                             let v = self.operand(&value, None)?;
                             self.emit(Instr::abc(Op::SetTable, base, k.reg, v.reg), value.span);
