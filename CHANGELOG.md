@@ -6,7 +6,9 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.16.1] - 2027-01-02
+
+A security fix for environments. Update if you run scripts you don't trust in their own environments, and seed the engine before making them if you use `math.randomseed`.
 
 - Fix: Every environment has its own random numbers, `math.randomseed` only changes them for the one calling it. A new environment gets its first seed from the engine's, so seed the engine before making them. One that's already there keeps its numbers.
 - Fix: `caller_environment()` finds the caller of a native that's run as a coroutine or a task (`coroutine.wrap(native)()`, `task.defer(native)`). It used to give `None`, same as the engine's own globals.

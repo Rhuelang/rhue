@@ -1,6 +1,13 @@
 {
   "entries": [
     {
+      "file": "v3.16.1.md",
+      "tag": "3.16.1",
+      "title": "Environments kept apart",
+      "version": "3.16.1",
+      "date": "2027-01-02"
+    },
+    {
       "file": "v3.16.0.md",
       "tag": "3.16.0",
       "title": "Much closer to Luau",
