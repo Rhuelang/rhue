@@ -1579,19 +1579,17 @@ fn format_num(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<f64, Nati
     }
 }
 
-/// A `%d`-style argument, with the fraction cut off. One past what fits in 64
-/// bits errors rather than printing as the nearest one that fits.
+/// The whole number `%d` prints. C leaves it open what one that doesn't fit
+/// turns into, here it's the closest that does (and 0 for `nan`), same as Luau
+/// on ARM.
 fn format_int(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<i64, NativeError> {
+    Ok(format_num(ctx, args, i)? as i64)
+}
+
+/// The one `%u`, `%x` and `%o` print, where a negative one wraps around.
+fn format_uint(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<u64, NativeError> {
     let n = format_num(ctx, args, i)?;
-    // -2^63 fits, 2^63 doesn't (both exact as floats)
-    let two_63 = -(i64::MIN as f64);
-    if !(-two_63..two_63).contains(&n) {
-        return Err(NativeError::Message(format!(
-            "invalid argument #{} to 'format' (number has no integer representation)",
-            i + 1
-        )));
-    }
-    Ok(n as i64)
+    Ok(if n < 0.0 { n as i64 as u64 } else { n as u64 })
 }
 
 /// The widest `string.format` pads something to, same as `string.rep`'s biggest
@@ -1703,19 +1701,19 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         ctx.reserve(out.len() + size)?;
         ctx.charge(size as u64 / 16)?;
         let body: Vec<u8> = match conv {
-            'd' | 'i' | 'u' => {
+            'u' => {
+                let n = format_uint(ctx, args, i)?;
+                least_digits(n.to_string(), precision).into_bytes()
+            }
+            'd' | 'i' => {
                 let n = format_int(ctx, args, i)?;
-                if conv == 'u' {
-                    least_digits((n as u64).to_string(), precision).into_bytes()
-                } else {
-                    let s = least_digits(n.unsigned_abs().to_string(), precision);
-                    (sign(n < 0, &flags) + &s).into_bytes()
-                }
+                let s = least_digits(n.unsigned_abs().to_string(), precision);
+                (sign(n < 0, &flags) + &s).into_bytes()
             }
             // a byte, like C's
             'c' => vec![format_int(ctx, args, i)? as u8],
             'x' | 'X' | 'o' => {
-                let n = format_int(ctx, args, i)?;
+                let n = format_uint(ctx, args, i)?;
                 let s = match conv {
                     'x' => format!("{:x}", n),
                     'X' => format!("{:X}", n),

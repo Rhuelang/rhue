@@ -606,7 +606,7 @@ fn bare_format_specs_match_the_long_way() {
     let mut e = Engine::new();
     let src = r##"
         --!nolint
-        local ints = { 0, -0, 7, -7, 1e15, 2^53, -2^53, 1e18, -2^63 }
+        local ints = { 0, -0, 7, -7, 1e15, 2^53, -2^53, 1e18, -2^63, 2^63, -1e300, 1/0, 0/0 }
         for _, n in ints do
             local quick, long = string.format("%d", n), string.format("%1d", n)
             assert(quick == long, quick .. " / " .. long)
@@ -615,7 +615,7 @@ fn bare_format_specs_match_the_long_way() {
             assert(string.format("<%s>", s) == string.format("<%1s>", s))
         end
         assert(string.format("%s", "") == "")
-        for _, bad in { 2^63, 0/0, "x", {} } do
+        for _, bad in { "x", {} } do
             -- on one line, it's in the message
             local e1, e2 = select(2, pcall(string.format, "%s%d", 1, bad)), select(2, pcall(string.format, "%s%1d", 1, bad))
             assert(e1 == e2 and e1:find("argument #3"), e1 .. " / " .. e2)
