@@ -8,6 +8,9 @@
 //! get called from. Type checking does the same, a chunk gets checked against
 //! the engine's globals plus the ones its own environment defined, not anyone
 //! else's.
+//!
+//! Random numbers are separate too. `math.randomseed` is for the environment
+//! that calls it, and a new one gets its first seed from the engine's.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -131,6 +134,7 @@ impl Context<'_> {
         let table = self.table_ref_of(&env.table);
         self.vm().name_env(table, env.shared.name.clone());
         self.vm().set_env_data(table, env.shared.clone());
+        self.vm().seed_env(table);
         env
     }
 

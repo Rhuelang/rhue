@@ -6,6 +6,10 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
+## [Unreleased]
+
+- Fix: Every environment has its own random numbers, `math.randomseed` only changes them for the one calling it. A new environment gets its first seed from the engine's, so seed the engine before making them. One that's already there keeps its numbers.
+
 ## [3.16.0] - 2027-01-02
 
 Rhue gives the same answers as Luau in a lot more places now, from numbers and dates to what counts as an error, plus `const` and `coroutine.finally` from newer Luau. Some scripts that ran before raise an error or get a different answer, so run yours before updating. The first four below are the likeliest.

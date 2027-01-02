@@ -1,0 +1,1 @@
+- Fix: Every environment has its own random numbers, `math.randomseed` only changes them for the one calling it. A new environment gets its first seed from the engine's, so seed the engine before making them. One that's already there keeps its numbers.

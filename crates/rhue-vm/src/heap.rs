@@ -730,6 +730,8 @@ pub struct Heap {
     pub(crate) env_names: FxHashMap<TableRef, Rc<EnvName>>,
     /// What the host hung on environments, same deal.
     pub(crate) env_data: FxHashMap<TableRef, Rc<dyn std::any::Any>>,
+    /// Everyone's random numbers.
+    pub(crate) random: crate::random::Generators,
     /// Data whose environment just died. It's the host's, so it gets dropped
     /// after the collector is done with the heap and not halfway through.
     pub(crate) dead_env_data: Vec<Rc<dyn std::any::Any>>,
@@ -788,6 +790,7 @@ impl Default for Heap {
             objects: FxHashMap::default(),
             env_names: FxHashMap::default(),
             env_data: FxHashMap::default(),
+            random: crate::random::Generators::default(),
             dead_env_data: Vec::new(),
             mode_key: None,
             bytes: 0,
@@ -1644,6 +1647,7 @@ impl Heap {
         let marks = &self.marks;
         self.env_names
             .retain(|&env, _| marks.reached(Value::Table(env)));
+        self.random.keep(|env| marks.reached(Value::Table(env)));
         let dead = &mut self.dead_env_data;
         self.env_data.retain(|&env, data| {
             let alive = marks.reached(Value::Table(env));

@@ -1157,3 +1157,99 @@ fn an_environments_name_outlives_the_handle_and_can_change() {
         assert_eq!(blamed(&mut e), "Door");
     }
 }
+
+const THREE: &str = "return math.random(1, 1e9), math.random(1, 1e9), math.random(1, 1e9)";
+
+#[test]
+fn environments_have_their_own_random_numbers() {
+    let mut e = Engine::new();
+    let [a, b, same_a, same_b] = {
+        let mut made = || {
+            e.eval("math.randomseed(5)").unwrap();
+            [e.create_environment(), e.create_environment()]
+        };
+        let ([a, b], [c, d]) = (made(), made());
+        [a, b, c, d]
+    };
+    let engines = e.eval(THREE).unwrap();
+    // different from each other and the engine's, the same again for the same seed
+    let first = e.eval_in(&a, THREE).unwrap();
+    let second = e.eval_in(&b, THREE).unwrap();
+    assert_ne!(first, second);
+    assert_ne!(first, engines);
+    assert_eq!(e.eval_in(&same_a, THREE).unwrap(), first);
+    assert_eq!(e.eval_in(&same_b, THREE).unwrap(), second);
+    // a seed means the same thing everywhere
+    let mut seeded = |env: Option<&rhue::Environment>| {
+        let src = format!("math.randomseed(9) {THREE}");
+        match env {
+            Some(env) => e.eval_in(env, &src).unwrap(),
+            None => e.eval(&src).unwrap(),
+        }
+    };
+    let nine = seeded(None);
+    assert_eq!(seeded(Some(&a)), nine);
+    assert_eq!(seeded(Some(&b)), nine);
+}
+
+#[test]
+fn seeding_one_environment_leaves_the_rest_alone() {
+    let run = |attack: Option<&str>| {
+        let mut e = Engine::new();
+        e.open_tasks();
+        let held: Rc<RefCell<Vec<Function>>> = Rc::default();
+        let h = held.clone();
+        e.register("later", move |f: Function| h.borrow_mut().push(f));
+        e.register(
+            "now",
+            |cx: &mut Context<'_>, f: Function, n: f64| -> Result<(), ScriptError> {
+                cx.call(&f, n)
+            },
+        );
+        let (bad, good) = (e.create_environment(), e.create_environment());
+        e.eval_in(&good, "function shared() return math.random(1, 1e9) end")
+            .unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            if let Some(src) = attack {
+                // running it as a task too, so the host is what resumes it
+                e.eval_in(&bad, src).unwrap();
+                e.spawn_in(&bad, "bad", src).unwrap();
+                e.step(0.1);
+                for f in held.take() {
+                    e.call::<Value>(&f, 1.0).unwrap();
+                }
+            }
+            seen.push(e.eval(THREE).unwrap());
+            seen.push(e.eval_in(&good, THREE).unwrap());
+            seen.push(e.eval_in(&good, "return shared()").unwrap());
+            let new = e.create_environment();
+            seen.push(e.eval_in(&new, THREE).unwrap());
+        }
+        seen
+    };
+    let alone = run(None);
+    for attack in [
+        "math.randomseed(1)",
+        "math.random() math.random(5)",
+        "return math.randomseed(1)",
+        "pcall(math.randomseed, 1)",
+        "pcall(pcall, math.randomseed, 1)",
+        "xpcall(math.randomseed, print, 1)",
+        "coroutine.wrap(math.randomseed)(1)",
+        "coroutine.wrap(coroutine.wrap(math.randomseed))(1)",
+        "coroutine.resume(coroutine.create(math.random))",
+        "coroutine.wrap(function() math.randomseed(1) end)()",
+        "task.spawn(math.randomseed, 1)",
+        "task.defer(math.randomseed, 1)",
+        "task.delay(0, math.randomseed, 1)",
+        "later(math.randomseed) later(math.random)",
+        "later(function() math.randomseed(1) end)",
+        "now(math.randomseed, 1)",
+        "setmetatable({}, { __index = math.randomseed }).x = 1",
+        "table.sort({ 3, 2, 1 }, function() math.randomseed(1) return false end)",
+        "('123'):gsub('%d', math.random)",
+    ] {
+        assert_eq!(run(Some(attack)), alone, "{attack}");
+    }
+}

@@ -11,7 +11,6 @@
     reason = "script numbers become indices and counts all over here, each one range-checked or clamped first"
 )]
 
-use std::cell::Cell;
 use std::f64::consts;
 use std::rc::Rc;
 
@@ -165,8 +164,6 @@ pub(crate) fn install(vm: &mut Vm) {
     vm.set_string_methods(string_ref);
     vm.set_global("string", string);
 
-    let seed = Rc::new(Cell::new(0x2545_F491_4F6C_DD1Du64));
-    let (s1, s2) = (seed.clone(), seed);
     let math = library(
         vm,
         &[
@@ -245,12 +242,12 @@ pub(crate) fn install(vm: &mut Vm) {
             ("clamp", Rc::new(math_clamp)),
             ("lerp", Rc::new(math_lerp)),
             ("noise", Rc::new(math_noise)),
-            ("random", Rc::new(move |ctx, a| math_random(ctx, &s1, a))),
+            ("random", Rc::new(math_random)),
             (
                 "randomseed",
-                Rc::new(move |ctx, a| {
+                Rc::new(|ctx, a| {
                     let x = num(ctx, a, 0, "randomseed")?;
-                    s2.set((x.to_bits() ^ 0x9E37_79B9_7F4A_7C15) | 1);
+                    crate::random::seed(ctx, x);
                     Ok(smallvec![])
                 }),
             ),
@@ -2161,14 +2158,8 @@ fn grad(hash: i32, x: f32, y: f32, z: f32) -> f32 {
     (if h & 1 != 0 { -u } else { u }) + (if h & 2 != 0 { -v } else { v })
 }
 
-/// xorshift64*. Small, fast, deterministic per seed. Not cryptographic.
-fn math_random(ctx: &NativeCtx<'_>, state: &Cell<u64>, args: &[Value]) -> R {
-    let mut x = state.get();
-    x ^= x >> 12;
-    x ^= x << 25;
-    x ^= x >> 27;
-    state.set(x);
-    let r = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64;
+fn math_random(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
+    let r = crate::random::next(ctx);
     match args.len() {
         0 => Ok(smallvec![Value::Number(r)]),
         3.. => Err("wrong number of arguments to 'random'".into()),

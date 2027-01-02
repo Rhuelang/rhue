@@ -47,6 +47,7 @@ pub mod heap;
 mod meta;
 mod oslib;
 pub mod pattern;
+mod random;
 mod regs;
 mod reload;
 mod stdlib;
