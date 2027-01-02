@@ -138,6 +138,11 @@ fn the_vector_library() {
     for (expr, want) in cases {
         assert_eq!(run(&format!("return {expr}")), want, "{expr}");
     }
+    // worked out as doubles, all of its digits are right
+    let quarter: f64 = Engine::new()
+        .eval_as("return vector.angle(vector.create(1, 0, 0), vector.create(1, 1, 0))")
+        .unwrap();
+    assert_eq!(quarter.to_string(), "0.7853981633974483");
     // angles: unsigned, or signed around an axis
     let pi = std::f64::consts::FRAC_PI_2;
     let mut e = Engine::new();

@@ -36,6 +36,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Fix: `string.unpack` and `utf8.codes` take a number as the string, like the rest of the library.
 - Fix: `j`, `J`, `T` and the length of an `s` are 4 bytes in `string.pack`, like Luau. They were 8, so unpack anything you saved with `l`, `L` and `s8` instead.
 - Fix: `string.unpack` with a start before the string starts at 1. It was an error.
+- Fix: `string.rep` ignores a third argument, like Luau. It went between the copies, use `table.concat` for that.
+- Fix: `{1, 2, [2] = 9, 3}` keeps the 9, fields go in in the order they're written.
+- Fix: `error(5)` says where it happened, like `error("5")` does, so what `pcall` gives back is a string. `error(5, 0)` still gives you the number.
+- Fix: `vector.angle` is worked out as doubles, like Luau's. It was off after about 7 digits.
 - Feat: Luau's function attributes parse, `@native`, `@checked`, `@deprecated` and the `@[...]` list. They don't change how anything runs.
 - Fix: An escape that doesn't mean anything is just the character, like Luau. `"\q"` is `q`.
 - Fix: `\z` skips new lines too, so a string can go over a few lines with it. A `\` at the end of a line works in files with Windows line endings.

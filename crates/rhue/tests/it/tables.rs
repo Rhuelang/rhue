@@ -90,8 +90,8 @@ fn constructors_and_indexing() {
     );
     assert_eq!(
         run("local t = {1, 2, [2] = 'x', 3} return t[2]"),
-        ["2"],
-        "positional wins over an earlier [2]"
+        ["\"x\""],
+        "[2] wins over an earlier position"
     );
     assert_eq!(one("local t = {{1, 2}, {3, 4}} return t[2][1]"), "3");
     assert_eq!(
@@ -355,8 +355,10 @@ fn string_methods() {
         run("return ('hello world'):find('o w', 1, true)"),
         ["5", "7"]
     );
-    assert_eq!(one("return ('ab'):rep(3, '-')"), "\"ab-ab-ab\"");
+    // no separator, like Luau
+    assert_eq!(one("return ('ab'):rep(3, '-')"), "\"ababab\"");
     assert_eq!(one("return ('stressed'):reverse()"), "\"desserts\"");
+    assert_eq!(one("return (''):rep(1e12)"), "\"\"");
     assert_eq!(
         one("return string.format('%5.2f|%-4d|%03d|%x|%s|%q', 3.14159, 7, 5, 255, nil, 'a\"b')"),
         "\" 3.14|7   |005|ff|nil|\\\"a\\\\\\\"b\\\"\""
@@ -1261,4 +1263,26 @@ fn a_weak_cache_lets_its_keys_go() {
     // so they go on the collection after the entries do
     e.gc();
     assert!(e.heap_stats().tables < 50, "{:?}", e.heap_stats());
+}
+
+/// The last one written wins, whichever way it's written.
+#[test]
+fn constructor_keys_and_positions_go_in_order() {
+    for (src, want) in [
+        ("{1, 2, [2] = 9, 3}", "1 9 3"),
+        ("{1, [1] = 5}", "5"),
+        ("{[1] = 5, 1}", "1"),
+        ("{10, [k] = 20, 30, [k + 1] = 40}", "20 40"),
+        ("{1, 2, [3] = 9, table.unpack({3, 4, 5})}", "1 2 3 4 5"),
+        ("{1, x = 1, 2, y = 2, 3}", "1 2 3"),
+        ("{f(1), [f(2)] = f(3), f(4)}", "1 4"),
+    ] {
+        let src =
+            format!("local k = 1 local function f(x) return x end return table.concat({src}, ' ')");
+        assert_eq!(one(&src), format!("{want:?}"), "{src}");
+    }
+    assert_eq!(
+        run("local t = {1, nil, [5] = 5, 3} return #t, t[3], t[5]"),
+        ["3", "3", "5"]
+    );
 }

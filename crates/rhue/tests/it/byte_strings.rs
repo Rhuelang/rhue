@@ -77,10 +77,7 @@ fn string_library_works_on_bytes() {
             r#"return #string.char(200, 255), string.char(200):byte()"#,
             "2, 200",
         ),
-        (
-            r#"return ("\xff"):rep(3, "\0") == "\xff\0\xff\0\xff""#,
-            "true",
-        ),
+        (r#"return ("\xff\0"):rep(2) == "\xff\0\xff\0""#, "true"),
         (
             r#"return ("a\xffb"):upper() == "A\xffB", ("A\xffB"):lower() == "a\xffb""#,
             "true, true",

@@ -176,6 +176,17 @@ fn resume_error_raises_where_it_paused() {
     assert_eq!(results(&task), [Value::Bool(false), s("t.rhue:1: stop")]);
 }
 
+/// Only a script's `error(5)` turns into text, the host's number stays one.
+#[test]
+fn resume_error_keeps_a_number() {
+    let mut e = pausing(1_000);
+    let mut task = e
+        .spawn("t.rhue", "return pcall(function() while true do end end)")
+        .unwrap();
+    e.resume_error(&mut task, 5).unwrap();
+    assert_eq!(results(&task), [Value::Bool(false), Value::Number(5.0)]);
+}
+
 #[test]
 fn a_paused_task_can_be_cancelled() {
     let mut e = pausing(1_000);
