@@ -453,7 +453,7 @@ Code that runs fine but probably isn't what was meant gets a warning with a code
 - `unused`: a local that's never read. Fix: rename it to `_name`, which also keeps it quiet.
 - `unused-parameter`: same for a parameter (not `self`), as `Severity::Information`.
 - `shadowed-global`: `local workspace = ...` hides the global.
-- `unreachable`: code after a `break`, `continue`, `error(...)` or `do return end` in the same block.
+- `unreachable`: code after an `error(...)` or `do return end` in the same block. After a `break` or `continue` it's a syntax error.
 - `deprecated`: something your definitions mark [`@deprecated`](#definitions-files).
 - `unknown-child`: a path [`set_path_lookup`](#whats-at-a-path) says isn't there.
 

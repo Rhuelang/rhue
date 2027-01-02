@@ -671,6 +671,8 @@ enum After {
     /// A metamethod frame for `__eq`/`__lt`/`__le`, its first result decides
     /// the caller's jump (`Cond(expected)`).
     Cond(bool),
+    /// A `__len` frame, its first result has to be a number.
+    Len,
     /// A `call_then`'s call, the native's continuation runs next (it's the
     /// last in the thread's `thens`).
     Then,
@@ -3457,6 +3459,7 @@ impl Vm {
                 let result = self.stack[ret_to].is_truthy();
                 self.finish_cond(f, result, expect)
             }
+            After::Len => self.finish_len(f, ret_to),
             After::Then => self.then_returned(f, ret_to, top),
         }
     }

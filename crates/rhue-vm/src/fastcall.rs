@@ -171,8 +171,7 @@ fn rawlen(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
 
 fn setmetatable(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
     let args = &vm.stack[args];
-    let (Value::Table(t), meta) = (*args.first()?, args.get(1).copied().unwrap_or(Value::Nil))
-    else {
+    let (Value::Table(t), meta) = (*args.first()?, *args.get(1)?) else {
         return None;
     };
     let meta = match meta {
@@ -235,7 +234,7 @@ fn string_sub(vm: &mut Vm, args: Range<usize>) -> Option<Fast> {
     let Value::String(s) = *args.first()? else {
         return None;
     };
-    let (i, j) = (int_or(args.get(1), 1)?, int_or(args.get(2), -1)?);
+    let (i, j) = (integer(*args.get(1)?)?, int_or(args.get(2), -1)?);
     let bytes = vm.heap.bytes(s);
     let (a, b) = crate::stdlib::byte_range(bytes.len(), i, j);
     if a == 0 && b == bytes.len() {

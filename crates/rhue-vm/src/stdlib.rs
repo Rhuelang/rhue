@@ -621,7 +621,7 @@ fn tostring(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 /// returns `t`. A metatable with a `__metatable` field is protected.
 fn setmetatable(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = writable_arg(ctx, args, 0, "setmetatable")?;
-    let meta = match args.get(1).copied().unwrap_or(Value::Nil) {
+    let meta = match arg(args, 1, "setmetatable")? {
         Value::Nil => None,
         Value::Table(m) => Some(m),
         other => return Err(bad_arg(2, "setmetatable", "nil or table", other)),
@@ -1162,7 +1162,11 @@ fn table_clear(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
 fn table_find(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     let t = table_arg(args, 0, "find")?;
     let needle = arg(args, 1, "find")?;
-    let start = opt_int(ctx, args, 2, "find", 1)?.max(1) as usize;
+    let start = opt_int(ctx, args, 2, "find", 1)?;
+    if start < 1 {
+        return Err("invalid argument #3 to 'find' (index out of range)".into());
+    }
+    let start = start as usize;
     let tbl = ctx.heap().table(t);
     let mut i = start;
     let found = loop {
@@ -1410,7 +1414,7 @@ pub(crate) fn byte_range(len: usize, i: i64, j: i64) -> (usize, usize) {
 fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
     // bytes, like Luau, so a cut through a character keeps the bytes it got
     if let Some(&Value::String(s)) = args.first() {
-        let i = opt_int(ctx, args, 1, "sub", 1)?;
+        let i = int(ctx, args, 1, "sub")?;
         let j = opt_int(ctx, args, 2, "sub", -1)?;
         let (a, b) = byte_range(ctx.heap().bytes(s).len(), i, j);
         ctx.spend_bytes(b - a);
@@ -1419,7 +1423,7 @@ fn string_sub(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
         )]);
     }
     let s = bytes_arg(ctx, args, 0, "sub")?;
-    let i = opt_int(ctx, args, 1, "sub", 1)?;
+    let i = int(ctx, args, 1, "sub")?;
     let j = opt_int(ctx, args, 2, "sub", -1)?;
     let (a, b) = byte_range(s.len(), i, j);
     Ok(smallvec![ctx.string_from_bytes(&s[a..b])])
@@ -1592,12 +1596,6 @@ fn format_uint(ctx: &NativeCtx<'_>, args: &[Value], i: usize) -> Result<u64, Nat
     Ok(if n < 0.0 { n as i64 as u64 } else { n as u64 })
 }
 
-/// The widest `string.format` pads something to, same as `string.rep`'s biggest
-/// result.
-const MAX_WIDTH: usize = 1 << 28;
-/// The most digits it prints. Rust's formatter panics past 65535.
-const MAX_PRECISION: usize = 1 << 15;
-
 /// `string.format` with `%d %i %u %c %x %X %o %e %E %f %g %G %q %s %%`,
 /// flags `-+ #0`, width and precision. Works in bytes, so strings that aren't
 /// UTF-8 go through as they are. Widths and `%.Ns` count characters for text
@@ -1650,41 +1648,43 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
             }
             _ => {}
         }
+        let spec = at;
         let mut flags = String::new();
         while let Some(f) = peek(at).filter(|f| b"-+ #0".contains(f)) {
             flags.push(f as char);
             at += 1;
         }
-        let mut width = 0usize;
-        while let Some(d) = peek(at).filter(u8::is_ascii_digit) {
-            width = width.saturating_mul(10).saturating_add((d - b'0') as usize);
-            at += 1;
+        if flags.len() > 5 {
+            return Err("invalid format (repeated flags)".into());
         }
+        // two digits at most for either, like C's Lua
+        let two_digits = |at: &mut usize| {
+            let mut n = 0usize;
+            for _ in 0..2 {
+                if let Some(d) = peek(*at).filter(u8::is_ascii_digit) {
+                    n = n * 10 + (d - b'0') as usize;
+                    *at += 1;
+                }
+            }
+            n
+        };
+        let width = two_digits(&mut at);
         let mut precision: Option<usize> = None;
         if peek(at) == Some(b'.') {
             at += 1;
-            let mut p = 0usize;
-            while let Some(d) = peek(at).filter(u8::is_ascii_digit) {
-                p = p.saturating_mul(10).saturating_add((d - b'0') as usize);
-                at += 1;
-            }
-            precision = Some(p);
+            precision = Some(two_digits(&mut at));
+        }
+        if peek(at).is_some_and(|d| d.is_ascii_digit()) {
+            return Err("invalid format (width or precision too long)".into());
         }
         let Some(conv) = peek(at) else {
             return Err("invalid conversion '%' to 'format'".into());
         };
         at += 1;
         let conv = conv as char;
-        if conv == '%' {
+        if conv == '%' && at == spec + 1 {
             out.push(b'%');
             continue;
-        }
-        if width > MAX_WIDTH {
-            return Err("invalid format (width too long)".into());
-        }
-        // `%s` only cuts with it, the rest prints that many digits
-        if conv != 's' && precision.is_some_and(|p| p > MAX_PRECISION) {
-            return Err("invalid format (precision too long)".into());
         }
         let i = argn;
         argn += 1;
@@ -1757,11 +1757,8 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 (sign(is_negative(n), &flags) + &s).into_bytes()
             }
             's' => {
-                let v = arg(args, i, "format")?;
-                let s = match v {
-                    Value::String(sr) => ctx.heap().bytes(sr).to_vec(),
-                    other => ctx.display(other).into_bytes(),
-                };
+                arg(args, i, "format")?;
+                let s = bytes_arg(ctx, args, i, "format")?;
                 match (precision, std::str::from_utf8(&s)) {
                     (Some(p), Ok(text)) => text.chars().take(p).collect::<String>().into_bytes(),
                     (Some(p), Err(_)) => s[..p.min(s.len())].to_vec(),
@@ -1769,11 +1766,8 @@ fn string_format(ctx: &mut NativeCtx<'_>, args: &[Value]) -> R {
                 }
             }
             'q' => {
-                let v = arg(args, i, "format")?;
-                match v {
-                    Value::String(sr) => quote(ctx.heap().bytes(sr)),
-                    other => ctx.display(other).into_bytes(),
-                }
+                arg(args, i, "format")?;
+                quote(&bytes_arg(ctx, args, i, "format")?)
             }
             '*' => return Err("'%*' doesn't take a width or flags".into()),
             other => return Err(format!("invalid conversion '%{other}' to 'format'").into()),
@@ -2171,6 +2165,7 @@ fn math_random(ctx: &NativeCtx<'_>, state: &Cell<u64>, args: &[Value]) -> R {
     let r = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64;
     match args.len() {
         0 => Ok(smallvec![Value::Number(r)]),
+        3.. => Err("wrong number of arguments to 'random'".into()),
         _ => {
             let (lo, hi) = if args.len() == 1 {
                 (1.0, num(ctx, args, 0, "random")?)

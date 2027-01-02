@@ -410,7 +410,11 @@ impl<'s> Parser<'s> {
         let mut stmts = Vec::new();
         let mut ret = None;
         while !self.block_follow() && self.errors.len() < MAX_ERRORS {
-            if self.eat(Token::Semi).is_some() {
+            if let Some(semi) = self.eat(Token::Semi) {
+                self.report(
+                    error("unexpected `;`", semi.span)
+                        .with_label_boxed("one goes after a statement, there isn't one here"),
+                );
                 continue;
             }
             if self.at(Token::Return) {
@@ -440,7 +444,11 @@ impl<'s> Parser<'s> {
             }
             let before = self.pos;
             match self.statement() {
-                Ok(s) => stmts.push(s),
+                Ok(s) => {
+                    self.eat(Token::Semi);
+                    self.loop_exit_is_last(&s);
+                    stmts.push(s);
+                }
                 Err(d) => {
                     self.report(d);
                     self.synchronize();
@@ -460,6 +468,32 @@ impl<'s> Parser<'s> {
             ret,
             span: start.to(end),
         }
+    }
+
+    /// Nothing can come after a `break` or `continue` in its block. Keeps
+    /// going if something does, the rest is still worth reading.
+    fn loop_exit_is_last(&mut self, s: &Stmt) {
+        let word = match s.kind {
+            StmtKind::Break => "break",
+            StmtKind::Continue => "continue",
+            _ => return,
+        };
+        if self.block_follow() {
+            return;
+        }
+        let t = self.peek();
+        self.report(
+            error(
+                format!(
+                    "expected end of block after `{word}`, found {}",
+                    t.token.describe()
+                ),
+                t.span,
+            )
+            .with_label_boxed(format!("`{word}` must be the last statement in a block")),
+        );
+        // that was about these too
+        while self.eat(Token::Semi).is_some() {}
     }
 
     /// Skips ahead to a token that could plausibly start or end a statement.

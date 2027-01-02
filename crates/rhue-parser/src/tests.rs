@@ -835,3 +835,47 @@ fn const_declarations() {
         assert_eq!(chunk_errs(src), [want], "{src}");
     }
 }
+
+#[test]
+fn semicolons_go_after_statements() {
+    for src in [
+        "local a = 1; local b = 2;",
+        "do end;",
+        "do return; end",
+        "return 1;",
+        "while true do break; end",
+        "while true do continue end",
+        "local t = {1; 2;}",
+    ] {
+        parse_chunk(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    }
+    for (src, want) in [
+        (";", "unexpected `;`"),
+        ("local a = 1;;", "unexpected `;`"),
+        ("do ; end", "unexpected `;`"),
+        ("if true then ; end", "unexpected `;`"),
+        (
+            "while true do break;; end",
+            "expected end of block after `break`, found `;`",
+        ),
+    ] {
+        assert_eq!(chunk_errs(src), [want], "{src}");
+    }
+}
+
+#[test]
+fn nothing_goes_after_a_break() {
+    for word in ["break", "continue"] {
+        let src = format!("while true do {word} local a = 1 local b = 2 end");
+        assert_eq!(
+            chunk_errs(&src),
+            [format!(
+                "expected end of block after `{word}`, found `local`"
+            )]
+        );
+        parse_chunk(&format!(
+            "while true do if x then {word} end local a = 1 end"
+        ))
+        .unwrap();
+    }
+}

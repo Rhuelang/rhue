@@ -29,6 +29,8 @@ use crate::{Frame, MAX_NATIVE_DEPTH, Rets, Thrown, Value, Vm, arith_values, comp
 pub(crate) enum MetaDest {
     /// This absolute stack slot (the instruction's `R(A)`).
     Reg(usize),
+    /// The same for `__len`, where it has to be a number.
+    Len(usize),
     /// Its truth decides the comparison's jump. `true` is the instruction's
     /// expected result (`A`).
     Cond(bool),
@@ -270,6 +272,11 @@ impl Vm {
             }
             match dest {
                 MetaDest::Reg(r) => f.ret_to = r as u32,
+                MetaDest::Len(r) => {
+                    f.ret_to = r as u32;
+                    f.after = crate::After::Len;
+                    f.plain = false;
+                }
                 MetaDest::Cond(expect) => {
                     f.after = crate::After::Cond(expect);
                     f.plain = false;
@@ -300,6 +307,10 @@ impl Vm {
             // `f` is the metamethod's frame now
             match dest {
                 MetaDest::Reg(r) => f.ret_to = r as u32,
+                MetaDest::Len(r) => {
+                    f.ret_to = r as u32;
+                    f.after = crate::After::Len;
+                }
                 MetaDest::Cond(expect) => f.after = crate::After::Cond(expect),
                 MetaDest::Discard => {}
             }
@@ -308,6 +319,10 @@ impl Vm {
         let v = self.stack[slot];
         match dest {
             MetaDest::Reg(r) => self.stack[r] = v,
+            MetaDest::Len(r) => {
+                self.stack[r] = v;
+                self.finish_len(f, r)?;
+            }
             MetaDest::Cond(expect) => self.finish_cond(f, v.is_truthy(), expect)?,
             MetaDest::Discard => {}
         }
@@ -559,8 +574,17 @@ impl Vm {
                 let m = format!("attempt to get length of a {} value", v.type_name());
                 Err(self.throw(f, pc, m))
             }
-            (h, _) => self.meta_call(f, pc, h, &[v], MetaDest::Reg(dest)),
+            (h, _) => self.meta_call(f, pc, h, &[v], MetaDest::Len(dest)),
         }
+    }
+
+    /// Checks what a `__len` put in `slot`, `f` is past the instruction.
+    pub(crate) fn finish_len(&mut self, f: &mut Frame, slot: usize) -> Result<(), Thrown> {
+        if let Value::Number(_) = self.stack[slot] {
+            return Ok(());
+        }
+        let pc = f.pc().saturating_sub(1);
+        Err(self.throw(f, pc, "'__len' must return a number".into()))
     }
 
     /// `l == r` for two values that aren't raw-equal (`expect` is the
@@ -626,26 +650,24 @@ impl Vm {
         (lt != Value::Nil && lt == self.metamethod(b, Event::Lt)).then_some(lt)
     }
 
-    /// Makes the value at `slot` callable. While it isn't a function its
-    /// `__call` takes its place and it becomes the first argument. Returns the
-    /// new argument count.
+    /// Makes the value at `slot` callable. If it isn't a function its `__call`
+    /// takes its place and it becomes the first argument. Returns the new
+    /// argument count. The `__call` has to be a function itself, like Luau's.
     pub(crate) fn resolve_call(&mut self, slot: usize, nargs: usize) -> Result<usize, String> {
-        for nargs in (nargs..).take(MAX_CHAIN) {
-            let callee = self.stack[slot];
-            if let Value::Function(_) = callee {
-                return Ok(nargs);
-            }
-            let handler = self.metamethod(callee, Event::Call);
-            if handler == Value::Nil {
-                return Err(format!("attempt to call a {} value", callee.type_name()));
-            }
-            if !self.ensure_stack(slot + nargs + 2) {
-                return Err("stack overflow".into());
-            }
-            self.stack.copy_within(slot..slot + 1 + nargs, slot + 1);
-            self.stack[slot] = handler;
+        let callee = self.stack[slot];
+        if let Value::Function(_) = callee {
+            return Ok(nargs);
         }
-        Err("'__call' chain too long; possible loop".into())
+        let handler = self.metamethod(callee, Event::Call);
+        if !matches!(handler, Value::Function(_)) {
+            return Err(format!("attempt to call a {} value", callee.type_name()));
+        }
+        if !self.ensure_stack(slot + nargs + 2) {
+            return Err("stack overflow".into());
+        }
+        self.stack.copy_within(slot..slot + 1 + nargs, slot + 1);
+        self.stack[slot] = handler;
+        Ok(nargs + 1)
     }
 
     /// For `for k, v in obj`: if `obj` has `__iter`, its results (iterator,

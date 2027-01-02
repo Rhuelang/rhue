@@ -358,8 +358,8 @@ fn string_methods() {
     assert_eq!(one("return ('ab'):rep(3, '-')"), "\"ab-ab-ab\"");
     assert_eq!(one("return ('stressed'):reverse()"), "\"desserts\"");
     assert_eq!(
-        one("return string.format('%5.2f|%-4d|%03d|%x|%s|%q', 3.14159, 7, 5, 255, nil, 'a\"b')"),
-        "\" 3.14|7   |005|ff|nil|\\\"a\\\\\\\"b\\\"\""
+        one("return string.format('%5.2f|%-4d|%03d|%x|%s|%q', 3.14159, 7, 5, 255, 1.5, 'a\"b')"),
+        "\" 3.14|7   |005|ff|1.5|\\\"a\\\\\\\"b\\\"\""
     );
     assert_eq!(one("return ('%d items'):format(3)"), "\"3 items\"");
     // the ends of 64 bits

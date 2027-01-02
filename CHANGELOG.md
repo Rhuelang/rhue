@@ -28,6 +28,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Feat: `%*` in `string.format` takes any value and prints it like `tostring`, `__tostring` included.
 - Fix: `7 // v` works on a vector, like `7 / v` already did.
 - Fix: `//` on vectors rounds down the exact result, like Luau. `vector.one // 0.1` is 9, and it was 10 because the division got rounded first.
+- Fix: Things Luau refuses are errors here too. If a script that ran before stops, it's probably one of these:
+  - `%s` and `%q` in `string.format` with something that isn't a string or a number. Use `%*`, or `tostring` it first.
+  - `setmetatable(t)`, `s:sub()` and `vector.create(x, y, nil)`, with an argument left out or nil where there has to be one.
+  - `math.random` with three arguments, and `table.find` starting before 1.
+  - Widths and precisions over 99, more than 5 flags, and `%5%` in `string.format`.
+  - A `__len` that doesn't return a number, and a `__call` that's a callable table and not a function.
+  - A `;` with no statement before it (`;;`), and code after a `break` or `continue` in the same block.
 - Feat: `<=` and `>=` use `__lt` when there's no `__le`, like Luau.
 - Feat: `table.sort` sorts objects that share a `__lt`, no function needed.
 - Fix: `__tostring` can return a number.
