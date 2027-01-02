@@ -71,7 +71,7 @@ pub(crate) fn install(vm: &mut Vm) {
             "create",
             Rc::new(|ctx, a| {
                 let z = match a.get(2) {
-                    None | Some(Value::Nil) => 0.0,
+                    None => 0.0,
                     Some(_) => num(ctx, a, 2, "create")?,
                 };
                 vector([

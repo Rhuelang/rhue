@@ -193,6 +193,10 @@ impl Vm {
                     None if dest.want.is_none() => *top = end,
                     None | Some(MetaDest::Discard) => {}
                     Some(MetaDest::Reg(r)) => self.stack[r] = self.stack[dest.slot],
+                    Some(MetaDest::Len(r)) => {
+                        self.stack[r] = self.stack[dest.slot];
+                        self.finish_len(f, r)?;
+                    }
                     Some(MetaDest::Cond(expect)) => {
                         let result = self.stack[dest.slot].is_truthy();
                         self.finish_cond(f, result, expect)?;

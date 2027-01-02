@@ -80,8 +80,8 @@ fn locals_that_hide_globals() {
 
 #[test]
 fn code_that_cant_run() {
-    let src = "while true do
-  break
+    let src = "if math then
+  error('yes')
   print(1)
   print(2)
 end

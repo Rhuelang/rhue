@@ -539,6 +539,12 @@ impl Vm {
                 match meta {
                     None | Some(MetaDest::Discard) => {}
                     Some(MetaDest::Reg(r)) => self.stack[r] = self.stack[call.slot],
+                    Some(MetaDest::Len(r)) => {
+                        self.stack[r] = self.stack[call.slot];
+                        if let Err(t) = self.finish_len(&mut f, r) {
+                            return self.land(f, call, t);
+                        }
+                    }
                     Some(MetaDest::Cond(expect)) => {
                         let result = self.stack[call.slot].is_truthy();
                         self.finish_cond(&mut f, result, expect)?;

@@ -255,7 +255,6 @@ fn results_are_checked_against_the_memory_limit_while_they_grow() {
         "return string.format(string.rep('%s', 7000), table.unpack(table.create(7000, s)))",
         "return string.split(string.rep(s, 32), '')",
         "print(table.unpack(table.create(7000, s)))",
-        "return string.format('%200000000d', 1)",
         "local t = setmetatable({}, {__tostring = function() return s end}) \
          return `{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}{t}`",
     ] {
@@ -275,6 +274,11 @@ fn huge_widths_and_precisions_are_errors() {
         "%.70000e",
         "%.70000g",
         "%.70000d",
+        "%.100d",
+        "%.001f",
+        "%.100s",
+        "%100s",
+        "%100d",
         "%99999999999999999999999d",
         "%99999999999999999999999s",
     ] {
@@ -283,16 +287,11 @@ fn huge_widths_and_precisions_are_errors() {
             .unwrap();
         assert!(!ok && message.contains("too long"), "{spec}: {message}");
     }
-    // cutting a string is fine with any, and there's room for a lot of digits
+    // two digits is the most, like in Luau
     assert_eq!(
-        e.eval_as::<String>("return string.format('%.99999999s', 'abc')")
+        e.eval_as::<f64>("return #string.format('%99.99f|%.99s|%99d', 1, 'abc', 7)")
             .unwrap(),
-        "abc"
-    );
-    assert_eq!(
-        e.eval_as::<f64>("return #string.format('%.30000f', 1) + #string.format('%.300d', 7)")
-            .unwrap(),
-        30302.0
+        205.0
     );
 }
 

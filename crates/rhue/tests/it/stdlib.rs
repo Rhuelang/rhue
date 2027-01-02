@@ -611,10 +611,13 @@ fn bare_format_specs_match_the_long_way() {
             local quick, long = string.format("%d", n), string.format("%1d", n)
             assert(quick == long, quick .. " / " .. long)
         end
-        for _, s in { "x", "\200\255", "héé", 12, 0.5, true, "nil" } do
+        for _, s in { "x", "\200\255", "héé", 12, 0.5, "nil" } do
             assert(string.format("<%s>", s) == string.format("<%1s>", s))
         end
         assert(string.format("%s", "") == "")
+        for _, s in { true, {}, print } do
+            assert(not pcall(string.format, "%s", s) and not pcall(string.format, "%1s", s))
+        end
         for _, bad in { "x", {} } do
             -- on one line, it's in the message
             local e1, e2 = select(2, pcall(string.format, "%s%d", 1, bad)), select(2, pcall(string.format, "%s%1d", 1, bad))
@@ -994,5 +997,83 @@ fn attributes_run() {
             @[deprecated{use = 'f'}] local function g() return 2 end
             return f(), g(), (@checked function() return 3 end)()"),
         "1, 2, 3"
+    );
+}
+
+/// Calls Luau doesn't take, even where it'd be easy to guess what they meant.
+#[test]
+fn refuses_what_luau_refuses() {
+    let mut e = Engine::new();
+    for (src, want) in [
+        ("setmetatable({})", "missing argument #2 to 'setmetatable'"),
+        (
+            "('hello'):sub()",
+            "invalid argument #2 to 'sub' (number expected, got nil)",
+        ),
+        (
+            "string.sub('hello', nil, 2)",
+            "invalid argument #2 to 'sub' (number expected, got nil)",
+        ),
+        (
+            "string.sub(12)",
+            "invalid argument #2 to 'sub' (number expected, got nil)",
+        ),
+        (
+            "math.random(1, 2, 3)",
+            "wrong number of arguments to 'random'",
+        ),
+        (
+            "table.find({1}, 1, 0)",
+            "invalid argument #3 to 'find' (index out of range)",
+        ),
+        (
+            "table.find({1}, 1, -5)",
+            "invalid argument #3 to 'find' (index out of range)",
+        ),
+        (
+            "vector.create(1, 2, nil)",
+            "invalid argument #3 to 'create' (number expected, got nil)",
+        ),
+        (
+            "('%s'):format(nil)",
+            "invalid argument #2 to 'format' (string expected, got nil)",
+        ),
+        (
+            "('%5s'):format(true)",
+            "invalid argument #2 to 'format' (string expected, got boolean)",
+        ),
+        (
+            "('%q'):format({})",
+            "invalid argument #2 to 'format' (string expected, got table)",
+        ),
+        ("('%s'):format()", "missing argument #2 to 'format'"),
+        ("('%5%'):format(1)", "invalid conversion '%%' to 'format'"),
+        ("('%------d'):format(1)", "invalid format (repeated flags)"),
+    ] {
+        // as a call the compiler knows, and as one it doesn't
+        for src in [
+            format!("return {src}"),
+            format!("return pcall(function() return {src} end)"),
+        ] {
+            let got = match e.eval(&src) {
+                Ok(values) => {
+                    assert_eq!(values[0], Value::Bool(false), "{src}");
+                    values[1].to_string()
+                }
+                Err(err) => err.to_string(),
+            };
+            assert!(got.ends_with(want), "{src}: {got}");
+        }
+    }
+    let fine = "return setmetatable({}, nil) ~= nil, ('hello'):sub(2), table.find({1, 2}, 2, 9),
+        vector.create(1, 2), ('%q %s %*'):format(5, 1.5, nil), ('%-+ #05d'):format(7)";
+    assert_eq!(
+        e.eval(fine)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("|"),
+        "true|ello|nil|1, 2, 0|\"5\" 1.5 nil|+7   "
     );
 }

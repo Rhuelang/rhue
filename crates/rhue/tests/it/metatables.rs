@@ -566,7 +566,7 @@ fn metamethods_take_any_number_of_parameters() {
                  __newindex = function(t, k, v, x) rawset(t, k, x == nil and v) end,
              })
              local rest = make({ __index = function(...) return select('#', ...) end })
-             local quiet = make({ __index = function() end, __len = function() return end })
+             local quiet = make({ __index = function() end, __len = function() return 3, 4 end })
              more.y = 5
              local a, b = none + 1, none.x
              local c, d, f = more + 1, more.x, more.y
@@ -574,7 +574,7 @@ fn metamethods_take_any_number_of_parameters() {
              local i, j = quiet.x, quiet[true]
              return a, b, c, d, f, g, h, i, j, #quiet",
         );
-        assert_eq!(out, "1 2 true x 5 2 2 nil nil nil");
+        assert_eq!(out, "1 2 true x 5 2 2 nil nil 3");
         // one that never stops runs out of stack, and the caller goes on
         let out = run(
             e,
@@ -584,6 +584,60 @@ fn metamethods_take_any_number_of_parameters() {
              return ok, m:find('stack overflow') ~= nil, a, b",
         );
         assert_eq!(out, "false true a b");
+    });
+}
+
+/// However the call gets there, and a `pcall` around it catches it.
+#[test]
+fn len_has_to_be_a_number() {
+    each(|e| {
+        for len in [
+            "function() return 'x' end",
+            "function() return '5' end",
+            "function() end",
+            "function(...) return ... end",
+            "tostring",
+            "pcall",
+        ] {
+            let out = run(
+                e,
+                &format!(
+                    "local o = setmetatable({{}}, {{ __len = {len} }})
+                     local ok, m = pcall(function() return #o + 1 end)
+                     return ok, m:find(\"'__len' must return a number\", 1, true) ~= nil"
+                ),
+            );
+            assert_eq!(out, "false true", "{len}");
+        }
+        // one that yielded first
+        let out = run(
+            e,
+            "local o = setmetatable({}, { __len = function() return coroutine.yield(1) end })
+             local function go(with)
+                 local co = coroutine.create(function() return pcall(function() return #o end) end)
+                 coroutine.resume(co)
+                 local _, ok, n = coroutine.resume(co, with)
+                 return ok, n
+             end
+             local a, b = go(7)
+             local c, d = go('x')
+             return a, b, c, d:find('must return a number') ~= nil",
+        );
+        assert_eq!(out, "true 7 false true");
+    });
+}
+
+#[test]
+fn call_has_to_be_a_function() {
+    each(|e| {
+        let out = run(
+            e,
+            "local callable = setmetatable({}, { __call = function() return 1 end })
+             local twice = setmetatable({}, { __call = callable })
+             local ok, m = pcall(function() return twice() end)
+             return callable(), ok, m:find('attempt to call a table value') ~= nil, (pcall(twice))",
+        );
+        assert_eq!(out, "1 false true false");
     });
 }
 
