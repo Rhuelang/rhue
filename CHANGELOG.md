@@ -6,8 +6,22 @@ This file is generated from [`changelog/`](changelog/) by `cargo xtask gen`, edi
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/). Only the `rhue` crate's API is meant to be stable, the other crates are its insides.
 
-## [Unreleased]
+## [3.16.0] - 2027-01-02
 
+Rhue gives the same answers as Luau in a lot more places now, from numbers and dates to what counts as an error, plus `const` and `coroutine.finally` from newer Luau. Some scripts that ran before raise an error or get a different answer, so run yours before updating. The first four below are the likeliest.
+
+- Fix: Things Luau refuses are errors here too. If a script that ran before stops, it's probably one of these:
+  - `%s` and `%q` in `string.format` with something that isn't a string or a number. Use `%*`, or `tostring` it first.
+  - `setmetatable(t)`, `s:sub()` and `vector.create(x, y, nil)`, with an argument left out or nil where there has to be one.
+  - `math.random` with three arguments, and `table.find` starting before 1.
+  - Widths and precisions over 99, more than 5 flags, and `%5%` in `string.format`.
+  - A `__len` that doesn't return a number, and a `__call` that's a callable table and not a function.
+  - A `;` with no statement before it (`;;`), and code after a `break` or `continue` in the same block.
+- Fix: `j`, `J`, `T` and the length of an `s` are 4 bytes in `string.pack`, like Luau. They were 8, so unpack anything you saved with `l`, `L` and `s8` instead.
+- Fix: `string.rep` ignores a third argument, like Luau. It went between the copies, use `table.concat` for that.
+- Fix: `error(5)` says where it happened, like `error("5")` does, so what `pcall` gives back is a string. `error(5, 0)` still gives you the number.
+- Feat: `const x = 5` and `const function f()`, a `local` you can't assign to again. From newer Luau.
+- Feat: `coroutine.finally(co, callback)` runs `callback` once `co` is done, with `"finished"`, `"error"` or `"cancelled"` and the results. From newer Luau.
 - Feat: Strings with a number in them work as numbers in arithmetic, `for` loops and the built-in functions, like in Luau. `"5" + 1` is 6 and `("x"):rep("3")` is `xxx`.
 - Fix: Built-in functions cut off a fraction where they need a whole number, like Luau, instead of raising an error. `("hello"):sub(1.9, 3.9)` is `hel`.
 - Fix: `#` counts past nils in a constructor, `{...}`, `table.pack`, `table.move` and lists from the host, the way Luau does. `#{1, nil, 3}` was 1 and it's 3 now, and `table.unpack` gives all three.
@@ -28,33 +42,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Feat: `%*` in `string.format` takes any value and prints it like `tostring`, `__tostring` included.
 - Fix: `7 // v` works on a vector, like `7 / v` already did.
 - Fix: `//` on vectors rounds down the exact result, like Luau. `vector.one // 0.1` is 9, and it was 10 because the division got rounded first.
-- Fix: Things Luau refuses are errors here too. If a script that ran before stops, it's probably one of these:
-  - `%s` and `%q` in `string.format` with something that isn't a string or a number. Use `%*`, or `tostring` it first.
-  - `setmetatable(t)`, `s:sub()` and `vector.create(x, y, nil)`, with an argument left out or nil where there has to be one.
-  - `math.random` with three arguments, and `table.find` starting before 1.
-  - Widths and precisions over 99, more than 5 flags, and `%5%` in `string.format`.
-  - A `__len` that doesn't return a number, and a `__call` that's a callable table and not a function.
-  - A `;` with no statement before it (`;;`), and code after a `break` or `continue` in the same block.
 - Feat: `<=` and `>=` use `__lt` when there's no `__le`, like Luau.
 - Feat: `table.sort` sorts objects that share a `__lt`, no function needed.
 - Fix: `__tostring` can return a number.
 - Fix: `table.clear` on the table you're looping over ends the loop. It raised `invalid key to 'next'`.
 - Fix: `tonumber` with a base takes numbers, and `0x` in base 16. Base 10 reads everything it does without one.
 - Fix: `string.unpack` and `utf8.codes` take a number as the string, like the rest of the library.
-- Fix: `j`, `J`, `T` and the length of an `s` are 4 bytes in `string.pack`, like Luau. They were 8, so unpack anything you saved with `l`, `L` and `s8` instead.
 - Fix: `string.unpack` with a start before the string starts at 1. It was an error.
-- Fix: `string.rep` ignores a third argument, like Luau. It went between the copies, use `table.concat` for that.
 - Fix: `{1, 2, [2] = 9, 3}` keeps the 9, fields go in in the order they're written.
-- Fix: `error(5)` says where it happened, like `error("5")` does, so what `pcall` gives back is a string. `error(5, 0)` still gives you the number.
 - Fix: `vector.angle` is worked out as doubles, like Luau's. It was off after about 7 digits.
 - Feat: Luau's function attributes parse, `@native`, `@checked`, `@deprecated` and the `@[...]` list. They don't change how anything runs.
 - Fix: An escape that doesn't mean anything is just the character, like Luau. `"\q"` is `q`.
 - Fix: `\z` skips new lines too, so a string can go over a few lines with it. A `\` at the end of a line works in files with Windows line endings.
 - Fix: `\u{41}` works in an interpolated string, the `{` got read as a hole.
 - Fix: `\u{D800}` and the other surrogates are allowed in strings.
-- Feat: `const x = 5` and `const function f()`, a `local` you can't assign to again. From newer Luau.
 - Fix: You can yield inside a `pcall` or `xpcall` that's called by another one, `pcall(pcall, coroutine.yield, 1)`. It was an R-call boundary error.
-- Feat: `coroutine.finally(co, callback)` runs `callback` once `co` is done, with `"finished"`, `"error"` or `"cancelled"` and the results. From newer Luau.
 - Fix: `os.time` gives `nil` for a date before 1970 or one that's way too big, like Luau's. So does `os.date` for a time it can't do.
 - Fix: `string.format`'s `%d %i %u %x %X %o %c` take numbers that don't fit in 64 bits, they were an error.
 - Feat: `%U`, `%W`, `%z` and `%Z` in `os.date`.
