@@ -164,6 +164,9 @@ pub struct Thread {
     pub(crate) host: Option<Rc<dyn std::any::Any>>,
     /// The coroutine it's paused inside of, if it is.
     pub(crate) inside: Option<Box<crate::coroutine::Inside>>,
+    /// What to call once it's done, in the order they got added (see
+    /// `coroutine.finally`).
+    pub(crate) finalizers: Option<TableRef>,
     /// A kill or cancel waiting to happen.
     pub(crate) mark: Mark,
     /// How it ended, once it's dead.
@@ -1239,6 +1242,7 @@ impl Heap {
             bytes,
             by_host: false,
             inside: None,
+            finalizers: None,
             host: None,
             mark: Mark::None,
             end: None,
@@ -1597,6 +1601,9 @@ impl Heap {
                 }
                 if let Some(inside) = &t.inside {
                     marks.value(Value::Thread(inside.co));
+                }
+                if let Some(finalizers) = t.finalizers {
+                    marks.value(Value::Table(finalizers));
                 }
                 t.bytes
             }

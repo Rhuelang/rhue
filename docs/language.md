@@ -122,6 +122,16 @@ print(coroutine.resume(co, 1))         -- true  6
 print(coroutine.status(co))            -- dead
 ```
 
+`coroutine.finally(co, callback)` is for cleaning up. The callback runs once `co` is done, with `"finished"` and what it returned, `"error"` and the error, or `"cancelled"` if something closed it:
+
+```lua
+local co = coroutine.create(function() return 5 end)
+coroutine.finally(co, function(status, ...) print(status, ...) end)
+coroutine.resume(co)                   -- finished  5
+```
+
+With a few of them the last one added goes first. They run in whoever resumed (or closed) the coroutine, before `resume` gives its results back, so they can yield there. If one fails the rest don't run, and `resume` gives `false` and that error. A `coroutine.wrap` function has nowhere to put that, so it raises an error instead of running them, same as Luau's.
+
 The whole `coroutine` library's there. You can yield inside `pcall` and metamethods, just not inside a callback a native is running (a `table.sort` comparator, for example). A native that yields right inside `pcall` or `xpcall` is fine too, and so are `pcall(coroutine.yield, x)` and `pcall(pcall, coroutine.yield, x)`. Hosts can drive them too:
 
 ```rust

@@ -19,6 +19,7 @@ mod embedding;
 mod expression_type;
 mod expressions;
 mod fast_paths;
+mod finally;
 mod functions;
 #[cfg(feature = "tooling")]
 mod half_typed;
