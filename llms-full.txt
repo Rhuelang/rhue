@@ -940,6 +940,7 @@ Matchers include `toBe`, `toEqual`, `toThrow`, `toBeCloseTo`, and `.never` to ne
 ## Differences from Luau
 
 - Strings are bytes, but the text in an interpolated string has to be UTF-8, an escape that isn't is a compile error.
+- `string.upper`, `lower`, `reverse`, `split(s, "")` and `string.format` widths go by character, Luau's go by byte. `#`, `sub`, `byte` and patterns are bytes in both.
 - `os` only has `time`, `clock`, `date`, `difftime`, and dates are UTC (no time zone database).
 - No `io`, no `load`/`loadstring`, no `getfenv`/`setfenv`, no `_G`. `require` never reads files on its own.
 - Strict code with a type error doesn't run, the error comes back from compile like a syntax error.
